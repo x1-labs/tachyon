@@ -21,6 +21,10 @@ rustdoc-args = ["--cfg=docsrs"]
 name = "solana-keygen"
 path = "src/keygen.rs"
 
+[[bin]]
+name = "x1-keygen"
+path = "src/keygen.rs"
+
 [features]
 default = ["remote-wallet-hidraw"]
 agave-unstable-api = []

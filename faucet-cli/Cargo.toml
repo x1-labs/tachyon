@@ -18,6 +18,10 @@ rustdoc-args = ["--cfg=docsrs"]
 name = "solana-faucet"
 path = "src/main.rs"
 
+[[bin]]
+name = "x1-faucet"
+path = "src/main.rs"
+
 [dependencies]
 agave-logger = { workspace = true }
 clap = { workspace = true }
