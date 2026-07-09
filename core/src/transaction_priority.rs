@@ -1,8 +1,7 @@
 use {
     agave_transaction_view::transaction_view::SanitizedTransactionView,
     solana_cost_model::cost_model::CostModel,
-    solana_fee::FeeFeatures,
-    solana_runtime::bank::{Bank, CollectorFeeDetails},
+    solana_runtime::bank::Bank,
     solana_runtime_transaction::{
         runtime_transaction::RuntimeTransaction,
         sanitize_config::sanitize_config,
@@ -36,15 +35,10 @@ pub(crate) fn calculate_priority_and_cost<Tx: TransactionMeta + SVMStaticMessage
     transaction_configuration: &TransactionConfiguration,
 ) -> (u64, u64) {
     let cost = CostModel::calculate_cost(transaction, &bank.feature_set).sum();
-    let fee_details = solana_fee::calculate_fee_details(
-        transaction,
-        bank.fee_structure().lamports_per_signature,
-        transaction_configuration.priority_fee_lamports,
-        FeeFeatures::from(bank.feature_set.as_ref()),
-    );
-    let reward = bank
-        .calculate_reward_and_burn_fee_details(&CollectorFeeDetails::from(fee_details))
-        .get_deposit();
+    // X1: rank by what the leader is actually paid. While
+    // reward_full_priority_fee is inactive that is the legacy split (50% of the
+    // total fee), not the SIMD-0123 split upstream ranks by.
+    let reward = bank.calculate_reward_for_transaction(transaction, transaction_configuration);
 
     // We need a multiplier here to avoid rounding down too aggressively.
     // For many transactions, the cost will be greater than the fees in terms of raw lamports.
@@ -188,5 +182,59 @@ mod tests {
             calculate_priority_and_cost(&bank, &runtime_tx, &transaction_configuration);
 
         assert_eq!(from_bytes, from_typed);
+    }
+
+    #[test]
+    fn priority_ranks_by_x1_legacy_reward_while_full_priority_fee_inactive() {
+        // X1: while reward_full_priority_fee is inactive the leader keeps
+        // (100 - burn_percent)% of the whole fee, base and priority alike, so
+        // the scheduler must rank by that, not by the SIMD-0123 split.
+        let GenesisConfigInfo {
+            mut genesis_config,
+            mint_keypair,
+            ..
+        } = create_genesis_config(u64::MAX);
+        genesis_config.fee_rate_governor = solana_fee_calculator::FeeRateGovernor::new(5_000, 0);
+        genesis_config
+            .accounts
+            .remove(&agave_feature_set::reward_full_priority_fee::id());
+        let (bank, _bank_forks) = Bank::new_with_bank_forks_for_tests(&genesis_config);
+        assert!(
+            !bank
+                .feature_set
+                .is_active(&agave_feature_set::reward_full_priority_fee::id())
+        );
+
+        let bytes = make_tx_bytes(&mint_keypair, bank.last_blockhash(), 1_000_000);
+        let view = SanitizedTransactionView::try_new_sanitized(
+            &bytes[..],
+            &sanitize_config(bank.feature_set.snapshot().limit_instruction_accounts),
+        )
+        .unwrap();
+        let runtime_tx = RuntimeTransaction::<SanitizedTransactionView<_>>::try_new(
+            view,
+            MessageHash::Compute,
+            None,
+        )
+        .unwrap();
+        let transaction_configuration = runtime_tx
+            .transaction_configuration(&bank.feature_set)
+            .unwrap();
+        let (priority, cost) =
+            calculate_priority_and_cost(&bank, &runtime_tx, &transaction_configuration);
+
+        let fee_details = solana_fee::calculate_fee_details(
+            &runtime_tx,
+            bank.fee_structure().lamports_per_signature,
+            transaction_configuration.priority_fee_lamports,
+            solana_fee::FeeFeatures::from(bank.feature_set.as_ref()),
+        );
+        assert!(fee_details.prioritization_fee() > 0);
+        // FeeRateGovernor::burn returns (kept, burned); the bank inherits the
+        // genesis governor (burn_percent 50).
+        let (legacy_reward, _burned) = genesis_config
+            .fee_rate_governor
+            .burn(fee_details.total_fee());
+        assert_eq!(priority, legacy_reward * 1_000_000 / (cost + 1));
     }
 }
