@@ -140,7 +140,7 @@ dependencies = [
  "ahash 0.8.12",
  "solana-epoch-schedule",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "solana-hash 4.4.0",
  "solana-keypair",
  "solana-pubkey 4.2.0",
@@ -280,7 +280,7 @@ version = "4.2.2"
 dependencies = [
  "agave-feature-set",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "solana-message",
  "solana-pubkey 4.2.0",
  "solana-sdk-ids",
@@ -493,7 +493,7 @@ dependencies = [
  "solana-connection-cache",
  "solana-epoch-schedule",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "solana-gossip",
  "solana-hash 4.4.0",
  "solana-keypair",
@@ -534,7 +534,7 @@ dependencies = [
  "solana-clock",
  "solana-epoch-schedule",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "solana-hash 4.4.0",
  "solana-pubkey 4.2.0",
  "solana-short-vec",
@@ -7005,7 +7005,7 @@ dependencies = [
  "solana-account-info",
  "solana-clock",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "solana-instruction-error",
  "solana-pubkey 4.2.0",
  "solana-sdk-ids",
@@ -7162,7 +7162,7 @@ dependencies = [
  "solana-epoch-schedule",
  "solana-fee-calculator",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "solana-hash 4.4.0",
  "solana-instruction",
  "solana-keypair",
@@ -7226,10 +7226,10 @@ dependencies = [
  "serde",
  "serde_derive",
  "sha2-const-stable",
- "solana-atomic-u64",
+ "solana-atomic-u64 3.0.1 (registry+https://github.com/rust-lang/crates.io-index)",
  "solana-define-syscall 5.1.0",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "solana-nullable",
  "solana-program-error",
  "solana-sanitize",
@@ -7261,6 +7261,14 @@ name = "solana-atomic-u64"
 version = "3.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "085db4906d89324cef2a30840d59eaecf3d4231c560ec7c9f6614a93c652f501"
+dependencies = [
+ "parking_lot 0.12.3",
+]
+
+[[package]]
+name = "solana-atomic-u64"
+version = "3.0.1"
+source = "git+https://github.com/x1-labs/x1-sdk?branch=x1-cluster-type%40v4.2.0#9bb439d159c3554c8585d5eb58aec868d8a68989"
 dependencies = [
  "parking_lot 0.12.3",
 ]
@@ -7387,7 +7395,7 @@ dependencies = [
  "serde",
  "solana-bloom",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "solana-hash 4.4.0",
  "solana-sanitize",
  "solana-sha256-hasher",
@@ -7416,7 +7424,7 @@ dependencies = [
  "serde_json",
  "serde_with",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "solana-signature",
  "solana-signer",
  "subtle",
@@ -7896,8 +7904,7 @@ dependencies = [
 [[package]]
 name = "solana-cluster-type"
 version = "3.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3a494cf8eda7d98d9f0144b288bb409c88308d2e86f15cc1045aa77b83304718"
+source = "git+https://github.com/x1-labs/x1-sdk?branch=x1-cluster-type%40v4.2.0#9bb439d159c3554c8585d5eb58aec868d8a68989"
 dependencies = [
  "serde",
  "serde_derive",
@@ -8095,7 +8102,7 @@ dependencies = [
  "solana-fee-calculator",
  "solana-fee-structure",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "solana-genesis-config",
  "solana-genesis-utils",
  "solana-geyser-plugin-manager",
@@ -8193,7 +8200,7 @@ dependencies = [
  "solana-compute-budget-program",
  "solana-cost-model",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "solana-hash 4.4.0",
  "solana-instruction",
  "solana-keypair",
@@ -8413,7 +8420,7 @@ dependencies = [
  "serde",
  "serde_derive",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "solana-get-sysvar",
  "solana-program-error",
  "solana-sdk-ids",
@@ -8528,7 +8535,7 @@ dependencies = [
  "serde",
  "serde_derive",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "wincode",
 ]
 
@@ -8557,8 +8564,7 @@ dependencies = [
 [[package]]
 name = "solana-frozen-abi"
 version = "3.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "038494fd91f75199a233ff12bc922b8e02da04bd6dd8fed26e710572733d39d5"
+source = "git+https://github.com/x1-labs/x1-sdk?branch=x1-cluster-type%40v4.2.0#9bb439d159c3554c8585d5eb58aec868d8a68989"
 dependencies = [
  "bincode",
  "boxcar",
@@ -8576,7 +8582,7 @@ dependencies = [
  "serde_derive",
  "serde_with",
  "sha2 0.10.9",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (git+https://github.com/x1-labs/x1-sdk?branch=x1-cluster-type%40v4.2.0)",
  "thiserror 2.0.18",
  "wincode",
 ]
@@ -8586,6 +8592,16 @@ name = "solana-frozen-abi-macro"
 version = "3.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ce2a1f17252391f44f620d4e47d1e3e0bec173f760a86ee7de2426db9ea7496"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
+]
+
+[[package]]
+name = "solana-frozen-abi-macro"
+version = "3.6.0"
+source = "git+https://github.com/x1-labs/x1-sdk?branch=x1-cluster-type%40v4.2.0#9bb439d159c3554c8585d5eb58aec868d8a68989"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -8768,7 +8784,7 @@ dependencies = [
  "solana-entry",
  "solana-epoch-schedule",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "solana-gossip",
  "solana-hash 4.4.0",
  "solana-keypair",
@@ -8829,7 +8845,7 @@ dependencies = [
  "serde",
  "serde_derive",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
@@ -8844,8 +8860,7 @@ dependencies = [
 [[package]]
 name = "solana-hash"
 version = "4.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe51db00ac3aa9f950d1e6201a126acfa26e6d81bc4a183ba64ec02effcad883"
+source = "git+https://github.com/x1-labs/x1-sdk?branch=x1-cluster-type%40v4.2.0#9bb439d159c3554c8585d5eb58aec868d8a68989"
 dependencies = [
  "borsh",
  "bytemuck",
@@ -8853,9 +8868,9 @@ dependencies = [
  "five8",
  "serde",
  "serde_derive",
- "solana-atomic-u64",
+ "solana-atomic-u64 3.0.1 (git+https://github.com/x1-labs/x1-sdk?branch=x1-cluster-type%40v4.2.0)",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (git+https://github.com/x1-labs/x1-sdk?branch=x1-cluster-type%40v4.2.0)",
  "solana-sanitize",
  "wincode",
 ]
@@ -8875,7 +8890,7 @@ dependencies = [
  "serde",
  "serde_derive",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
@@ -8904,7 +8919,7 @@ dependencies = [
  "serde",
  "serde_derive",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "solana-program-error",
  "wincode",
 ]
@@ -9092,7 +9107,7 @@ dependencies = [
  "solana-entry",
  "solana-epoch-schedule",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "solana-genesis-config",
  "solana-genesis-utils",
  "solana-hash 4.4.0",
@@ -9294,7 +9309,7 @@ dependencies = [
  "serde_derive",
  "solana-address 2.6.1",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "solana-hash 4.4.0",
  "solana-instruction",
  "solana-sanitize",
@@ -9459,7 +9474,7 @@ dependencies = [
  "serde_derive",
  "serde_with",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "solana-pubkey 4.2.0",
 ]
 
@@ -9487,7 +9502,7 @@ dependencies = [
  "serde",
  "solana-clock",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "solana-hash 4.4.0",
  "solana-keypair",
  "solana-message",
@@ -9734,7 +9749,7 @@ dependencies = [
  "solana-epoch-schedule",
  "solana-fee-structure",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "solana-hash 4.4.0",
  "solana-instruction",
  "solana-instruction-error",
@@ -9955,7 +9970,7 @@ dependencies = [
  "serde",
  "serde_derive",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "solana-get-sysvar",
  "solana-sdk-ids",
  "solana-sdk-macro",
@@ -10313,7 +10328,7 @@ dependencies = [
  "solana-fee-calculator",
  "solana-fee-structure",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "solana-genesis-config",
  "solana-hard-forks",
  "solana-hash 4.4.0",
@@ -10417,8 +10432,7 @@ dependencies = [
 [[package]]
 name = "solana-sanitize"
 version = "3.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dcf09694a0fc14e5ffb18f9b7b7c0f15ecb6eac5b5610bf76a1853459d19daf9"
+source = "git+https://github.com/x1-labs/x1-sdk?branch=x1-cluster-type%40v4.2.0#9bb439d159c3554c8585d5eb58aec868d8a68989"
 
 [[package]]
 name = "solana-sbpf"
@@ -10611,7 +10625,7 @@ checksum = "7d8250a4495aad49ad20556a607da53bdcb20de78da10b65afbf918b7f1de647"
 dependencies = [
  "serde_core",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "wincode",
 ]
 
@@ -10639,7 +10653,7 @@ dependencies = [
  "serde-big-array",
  "serde_derive",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "solana-sanitize",
  "wincode",
 ]
@@ -10750,7 +10764,7 @@ dependencies = [
  "solana-clock",
  "solana-cpi",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "solana-instruction",
  "solana-program-error",
  "solana-pubkey 4.2.0",
@@ -10780,7 +10794,7 @@ dependencies = [
  "smpl_jwt",
  "solana-clock",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "solana-hash 4.4.0",
  "solana-keypair",
  "solana-message",
@@ -10902,7 +10916,7 @@ dependencies = [
  "solana-fee-calculator",
  "solana-fee-structure",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "solana-hash 4.4.0",
  "solana-instruction",
  "solana-instruction-error",
@@ -11157,7 +11171,7 @@ dependencies = [
  "solana-epoch-schedule",
  "solana-fee-calculator",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "solana-hash 4.4.0",
  "solana-instruction",
  "solana-last-restart-slot",
@@ -11385,7 +11399,7 @@ dependencies = [
  "serde_derive",
  "solana-address 2.6.1",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "solana-hash 4.4.0",
  "solana-instruction",
  "solana-instruction-error",
@@ -11431,7 +11445,7 @@ dependencies = [
  "serde",
  "serde_derive",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "solana-instruction-error",
  "solana-sanitize",
  "wincode",
@@ -11643,7 +11657,7 @@ dependencies = [
  "semver 1.0.28",
  "serde",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "solana-sanitize",
  "solana-serde-varint",
  "solana-wincode-varint",
@@ -11667,7 +11681,7 @@ dependencies = [
  "solana-bls-signatures",
  "solana-clock",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "solana-hash 4.4.0",
  "solana-instruction",
  "solana-keypair",
@@ -11704,7 +11718,7 @@ dependencies = [
  "serde_with",
  "solana-clock",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "solana-hash 4.4.0",
  "solana-instruction",
  "solana-instruction-error",
@@ -11735,7 +11749,7 @@ dependencies = [
  "solana-epoch-schedule",
  "solana-fee-calculator",
  "solana-frozen-abi",
- "solana-frozen-abi-macro",
+ "solana-frozen-abi-macro 3.6.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "solana-hash 4.4.0",
  "solana-instruction",
  "solana-packet 4.1.0",
