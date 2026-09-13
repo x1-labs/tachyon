@@ -14,7 +14,7 @@ args=(
 )
 airdrops_enabled=1
 node_sol=500 # 500 SOL: number of SOL to airdrop the node for transaction fees and vote account rent exemption (ignored if airdrops_enabled=0)
-stake_sol= # If set, create a stake account funded with this many SOL and delegate it to the validator's vote account
+stake_sol= # If set, create a stake account funded with this many XNT and delegate it to the validator's vote account
 label=
 identity=
 vote_account=
@@ -39,8 +39,8 @@ OPTIONS:
   --init-complete-file FILE - create this file, if it doesn't already exist, once node initialization is complete
   --label LABEL             - Append the given label to the configuration files, useful when running
                               multiple validators in the same workspace
-  --node-sol SOL            - Number of SOL this node has been funded from the genesis config (default: $node_sol)
-  --stake-sol SOL           - If set, create a stake account funded with this many SOL and delegate it to the validator's vote account
+  --node-sol XNT            - Number of XNT this node has been funded from the genesis config (default: $node_sol)
+  --stake-sol XNT           - If set, create a stake account funded with this many XNT and delegate it to the validator's vote account
   --stake-account PATH      - Path to stake-account keypair file (default: <ledger>/stake-account.json)
   --no-voting               - start node without vote signer
   --rpc-port port           - custom RPC port for this node
@@ -329,7 +329,7 @@ setup_validator_accounts() {
 
     if [[ -n $stake_sol ]] && (( stake_sol > 0 )); then
       if ((airdrops_enabled)); then
-        echo "Transferring $stake_sol SOL to fund stake account:"
+        echo "Transferring $stake_sol XNT to fund stake account:"
         (
           set -x
           $solana_cli \

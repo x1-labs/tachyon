@@ -1305,7 +1305,7 @@ fn show_epoch_credits(
                 )?;
                 writeln!(
                     f,
-                    "  lamports earned: {} ({:.4} SOL)",
+                    "  lamports earned: {} ({:.4} XNT)",
                     ag.lamports_earned,
                     ag.lamports_earned as f64 / LAMPORTS_PER_SOL as f64
                 )?;
@@ -1678,7 +1678,7 @@ impl fmt::Display for CliStakeHistory {
                 if self.use_lamports_unit {
                     "lamports"
                 } else {
-                    "SOL"
+                    "XNT"
                 }
             )?;
         }
@@ -2357,7 +2357,7 @@ impl fmt::Display for CliAccountBalances {
                 "{:<44}  {}",
                 account.address,
                 &format!(
-                    "{} SOL",
+                    "{} XNT",
                     build_balance_message(account.lamports, false, false)
                 ),
             )?;
@@ -2397,13 +2397,13 @@ impl fmt::Display for CliSupply {
         writeln_name_value(
             f,
             "Total:",
-            &format!("{} SOL", build_balance_message(self.total, false, false)),
+            &format!("{} XNT", build_balance_message(self.total, false, false)),
         )?;
         writeln_name_value(
             f,
             "Circulating:",
             &format!(
-                "{} SOL",
+                "{} XNT",
                 build_balance_message(self.circulating, false, false)
             ),
         )?;
@@ -2411,7 +2411,7 @@ impl fmt::Display for CliSupply {
             f,
             "Non-Circulating:",
             &format!(
-                "{} SOL",
+                "{} XNT",
                 build_balance_message(self.non_circulating, false, false)
             ),
         )?;
@@ -3881,7 +3881,7 @@ mod tests {
         };
         #[rustfmt::skip]
         let expected_output_common =
-            "Account Balance: 0.00001 SOL\n\
+            "Account Balance: 0.00001 XNT\n\
              Validator Identity: 11111111111111111111111111111111\n\
              Vote Authority: None\n\
              Withdraw Authority: \n\
@@ -3891,7 +3891,7 @@ mod tests {
              Inflation Rewards Collector: \n\
              Block Revenue Collector: \n\
              Block Revenue Commission: 0 basis points\n\
-             Pending Delegator Rewards: 0 SOL\n\
+             Pending Delegator Rewards: 0 XNT\n\
              Root Slot: ~\n\
              Recent Timestamp: 1970-01-01T00:00:00Z from slot 0\n";
 

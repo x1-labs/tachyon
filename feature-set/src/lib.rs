@@ -2022,7 +2022,7 @@ pub static FEATURE_NAMES: LazyLock<AHashMap<Pubkey, &'static str>> = LazyLock::n
         ),
         (
             stake_raise_minimum_delegation_to_1_sol::id(),
-            "Raise minimum stake delegation to 1.0 SOL #24357",
+            "Raise minimum stake delegation to 1.0 XNT #24357",
         ),
         (
             add_set_compute_unit_price_ix::id(),

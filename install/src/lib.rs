@@ -142,7 +142,7 @@ pub fn main() -> Result<(), String> {
                         .help("Arguments to supply to the program"),
                 ),
         )
-        .subcommand(SubCommand::with_name("list").about("List installed versions of solana cli"))
+        .subcommand(SubCommand::with_name("list").about("List installed versions of x1 cli"))
         .get_matches();
 
     let config_file = matches.value_of("config_file").unwrap();
