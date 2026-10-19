@@ -25,6 +25,7 @@ use {
     solana_accounts_db::account_locks::validate_account_locks,
     solana_address_lookup_table_interface::state::estimate_last_valid_slot,
     solana_clock::{Epoch, Slot},
+    solana_ed25519_program as ed25519,
     solana_fee::FeeFeatures,
     solana_message::v0::LoadedAddresses,
     solana_pubkey::Pubkey,
@@ -36,8 +37,10 @@ use {
         runtime_transaction::RuntimeTransaction, sanitize_config::sanitize_config,
         transaction_meta::TransactionMeta, transaction_with_meta::TransactionWithMeta,
     },
+    solana_sdk_ids::{ed25519_program, secp256k1_program, secp256r1_program},
+    solana_secp256k1_program as secp256k1, solana_secp256r1_program as secp256r1,
     solana_svm::transaction_error_metrics::TransactionErrorMetrics,
-    solana_svm_transaction::svm_message::SVMMessage,
+    solana_svm_transaction::svm_message::{SVMMessage, SVMStaticMessage},
     solana_transaction::sanitized::MessageHash,
     solana_transaction_error::TransactionError,
     std::{collections::HashSet, sync::Arc, time::Instant},
@@ -501,6 +504,32 @@ pub(crate) fn implicit_read_locks_enabled(root_bank: &Bank) -> bool {
         .loaderv3_programdata_size_floor
 }
 
+/// Check that each precompile instruction can hold the claimed signature offset table.
+fn has_short_precompile_data(message: &impl SVMStaticMessage) -> bool {
+    message.program_instructions_iter().any(|(program_id, ix)| {
+        let (header_len, offset_len) = if *program_id == secp256k1_program::ID {
+            (
+                secp256k1::DATA_START - secp256k1::SIGNATURE_OFFSETS_SERIALIZED_SIZE,
+                secp256k1::SIGNATURE_OFFSETS_SERIALIZED_SIZE,
+            )
+        } else if *program_id == ed25519_program::ID {
+            (
+                ed25519::SIGNATURE_OFFSETS_START,
+                ed25519::SIGNATURE_OFFSETS_SERIALIZED_SIZE,
+            )
+        } else if *program_id == secp256r1_program::ID {
+            (
+                secp256r1::SIGNATURE_OFFSETS_START,
+                secp256r1::SIGNATURE_OFFSETS_SERIALIZED_SIZE,
+            )
+        } else {
+            return false;
+        };
+        let count = usize::from(ix.data.first().copied().unwrap_or_default());
+        ix.data.len() < header_len + count * offset_len
+    })
+}
+
 /// Perform sanitization checks and transition from data to an executable
 /// [`RuntimeTransaction`]. This additionally returns the minimum slot for
 /// ALT deactivation, if any. If no minimum slot, Slot::MAX is returned.
@@ -523,6 +552,10 @@ pub(crate) fn translate_to_runtime_view<D: TransactionData>(
     ) else {
         return Err(PacketHandlingError::Sanitization);
     };
+
+    if has_short_precompile_data(&view) {
+        return Err(PacketHandlingError::Sanitization);
+    }
 
     // Discard non-vote packets if in vote-only mode.
     if bank.vote_only_bank() && !view.is_simple_vote_transaction() {
@@ -610,7 +643,7 @@ mod tests {
         solana_leader_schedule::SlotLeader,
         solana_ledger::genesis_utils::GenesisConfigInfo,
         solana_message::{
-            AccountMeta, AddressLookupTableAccount, Instruction, VersionedMessage, v0,
+            AccountMeta, AddressLookupTableAccount, Instruction, Message, VersionedMessage, v0,
         },
         solana_packet::{Meta, PACKET_DATA_SIZE},
         solana_perf::packet::{Packet, PacketBatch, RecycledPacketBatch, to_packet_batches},
@@ -691,6 +724,46 @@ mod tests {
             .verify_transaction(transaction, TransactionVerificationMode::FullVerification)
             .unwrap();
         assert_eq!(replay.implicit_read_locks().is_empty(), working_active);
+    }
+
+    #[test]
+    fn test_try_handle_packet_drops_short_precompile_data() {
+        let (bank_forks, mint_keypair) = test_bank_forks();
+        let bank = bank_forks.read().unwrap().root_bank();
+
+        for program_id in [
+            secp256k1_program::ID,
+            ed25519_program::ID,
+            secp256r1_program::ID,
+        ] {
+            let instruction = Instruction {
+                program_id,
+                accounts: vec![],
+                data: vec![255],
+            };
+            let transaction = VersionedTransaction::try_new(
+                VersionedMessage::Legacy(Message::new(
+                    &[instruction],
+                    Some(&mint_keypair.pubkey()),
+                )),
+                &[&mint_keypair],
+            )
+            .unwrap();
+            let bytes: SharedBytes = Arc::new(wincode::serialize(&transaction).unwrap());
+
+            assert!(matches!(
+                TransactionViewReceiveAndBuffer::try_handle_packet(
+                    bytes,
+                    &bank,
+                    &bank,
+                    bank.get_transaction_account_lock_limit(),
+                    &sanitize_config(true),
+                    implicit_read_locks_enabled(&bank),
+                    &HashSet::new(),
+                ),
+                Err(PacketHandlingError::Sanitization)
+            ));
+        }
     }
 
     const TEST_CONTAINER_CAPACITY: usize = 100;
