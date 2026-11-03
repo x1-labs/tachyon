@@ -1995,8 +1995,10 @@ fn test_interleaving_locks() {
 #[test_case(false; "old_fee_only")]
 #[test_case(true; "simd186_fee_only")]
 fn test_load_and_execute_commit_transactions_fees_only(define_ltds_fee_only_semantics: bool) {
-    // Dynamic fee: system advance_nonce (150 CU) + BPF missing program (200,000 CU) = 200,150 × 10 = 2,001,500
-    let dynamic_fee = 2001500;
+    // Dynamic fee, with charge_granted_compute_budget active (genesis enables every
+    // feature): system advance_nonce (150 CU) + the granted budget, which is the BPF
+    // missing program (200,000 CU) plus 3,000 CU for the builtin = 203,150 × 10.
+    let dynamic_fee = 2031500;
     let GenesisConfigInfo {
         mut genesis_config, ..
     } = genesis_utils::create_genesis_config(100 * LAMPORTS_PER_SOL);
@@ -9453,6 +9455,8 @@ fn calculate_test_fee(message: &impl SVMMessage, fee_structure: &FeeStructure) -
             // exercising the currently-active mainnet fee behavior.
             enforce_minimum_transaction_fee: false,
             require_vote_submission_for_fee_exemption: false,
+            charge_granted_compute_budget: false,
+            bls_pubkey_management_in_vote_account: false,
         },
     )
 }

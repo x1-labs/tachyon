@@ -1,7 +1,8 @@
 #![cfg(feature = "agave-unstable-api")]
 use {
     agave_feature_set::{
-        FeatureSet, enable_secp256r1_precompile, enforce_minimum_transaction_fee,
+        FeatureSet, bls_pubkey_management_in_vote_account, charge_granted_compute_budget,
+        enable_secp256r1_precompile, enforce_minimum_transaction_fee,
         require_vote_submission_for_fee_exemption, validate_fee_vote_transaction_instructions,
     },
     log::{debug, trace},
@@ -57,6 +58,18 @@ pub struct FeeFeatures {
     /// instruction to be a genuine vote submission (`is_simple_vote`), not just
     /// any vote-program instruction.
     pub require_vote_submission_for_fee_exemption: bool,
+    /// When active, a transaction with at least one non-builtin instruction and
+    /// no compute unit limit is priced at the default compute budget the runtime
+    /// grants it, so the fee follows the same budget the runtime allocates. A
+    /// transaction that sets a compute unit limit is already priced at it.
+    pub charge_granted_compute_budget: bool,
+    /// SIMD-0387 removes the vote program from builtin cost modeling. Once
+    /// active, the runtime grants a vote-program instruction the BPF default
+    /// budget instead of `MAX_BUILTIN_ALLOCATION_COMPUTE_UNIT_LIMIT`, so
+    /// `charge_granted_compute_budget` must price that larger grant. The vote
+    /// program's own flat fee cost is pinned regardless (see
+    /// `get_builtin_instruction_cost`), and fee-exempt votes are unaffected.
+    pub bls_pubkey_management_in_vote_account: bool,
 }
 
 impl From<&FeatureSet> for FeeFeatures {
@@ -69,6 +82,10 @@ impl From<&FeatureSet> for FeeFeatures {
                 .is_active(&enforce_minimum_transaction_fee::ID),
             require_vote_submission_for_fee_exemption: feature_set
                 .is_active(&require_vote_submission_for_fee_exemption::ID),
+            charge_granted_compute_budget: feature_set
+                .is_active(&charge_granted_compute_budget::ID),
+            bls_pubkey_management_in_vote_account: feature_set
+                .is_active(&bls_pubkey_management_in_vote_account::ID),
         }
     }
 }
@@ -214,18 +231,50 @@ fn is_set_compute_unit_limit(program_id: &Pubkey, data: &[u8]) -> bool {
     }
 }
 
+/// Compute budget the runtime grants per builtin instruction when a transaction
+/// sets no compute unit limit (`MAX_BUILTIN_ALLOCATION_COMPUTE_UNIT_LIMIT` in
+/// `solana-program-runtime`, which this crate does not depend on).
+const MAX_BUILTIN_ALLOCATION_COMPUTE_UNIT_LIMIT: u64 = 3_000;
+
 /// Calculate the total compute units for a transaction.
-fn get_transaction_cost(message: &impl SVMStaticMessage) -> u64 {
+///
+/// Builtin instructions are priced from the flat builtin table. Non-builtin
+/// instructions are priced at the BPF default, or at the requested limit when the
+/// transaction sets one.
+///
+/// With `charge_granted_compute_budget`, a transaction with any non-builtin
+/// instruction and no requested limit is priced at the default limit the runtime
+/// grants: `MAX_BUILTIN_ALLOCATION_COMPUTE_UNIT_LIMIT` per builtin plus the BPF
+/// default per non-builtin, capped at `MAX_COMPUTE_UNIT_LIMIT`, the same default
+/// the runtime computes. Builtin-only transactions keep the flat price, since
+/// builtins do not use the extra budget.
+///
+/// That default grant is computed from this crate's own builtin classification
+/// and the bank's real migration state, not `process_compute_budget_instructions`
+/// with an all-enabled feature set. The vote program is the only migrating
+/// builtin: the runtime grants a vote-program instruction 3,000 CU until SIMD-0387
+/// (`bls_pubkey_management_in_vote_account`) activates and the BPF default after.
+/// The fee follows the same gate.
+fn get_transaction_cost(message: &impl SVMStaticMessage, fee_features: &FeeFeatures) -> u64 {
     // Use all features enabled for compute budget processing
     let feature_set = FeatureSet::all_enabled();
 
     let mut builtin_costs = 0u64;
+    let mut builtin_allocation = 0u64;
     let mut bpf_costs = 0u64;
     let mut has_custom_compute_limit = false;
 
     for (program_id, instruction) in message.program_instructions_iter() {
         if let Some(cost) = get_builtin_instruction_cost(program_id) {
             builtin_costs = builtin_costs.saturating_add(cost);
+            let allocation = if fee_features.bls_pubkey_management_in_vote_account
+                && vote::check_id(program_id)
+            {
+                u64::from(DEFAULT_INSTRUCTION_COMPUTE_UNIT_LIMIT)
+            } else {
+                MAX_BUILTIN_ALLOCATION_COMPUTE_UNIT_LIMIT
+            };
+            builtin_allocation = builtin_allocation.saturating_add(allocation);
             trace!("Builtin {program_id:?}: {cost} CU (total: {builtin_costs})");
         } else {
             bpf_costs = bpf_costs
@@ -247,6 +296,11 @@ fn get_transaction_cost(message: &impl SVMStaticMessage) -> u64 {
     {
         bpf_costs = u64::from(limits.compute_unit_limit);
         trace!("Custom compute limit: {bpf_costs} CU");
+    } else if bpf_costs > 0 && fee_features.charge_granted_compute_budget {
+        bpf_costs = bpf_costs
+            .saturating_add(builtin_allocation)
+            .min(MAX_COMPUTE_UNIT_LIMIT.into());
+        trace!("Granted default compute limit: {bpf_costs} CU");
     }
 
     let total = builtin_costs.saturating_add(bpf_costs);
@@ -306,7 +360,7 @@ pub fn calculate_fee_details(
         return FeeDetails::default();
     }
 
-    let compute_units = get_transaction_cost(message);
+    let compute_units = get_transaction_cost(message, &fee_features);
     let mut base_fee = compute_units.saturating_mul(BASE_FEE_MULTIPLIER);
     if fee_features.enforce_minimum_transaction_fee {
         // Apply the minimum base fee so a transaction computing zero compute
@@ -333,6 +387,7 @@ mod tests {
         agave_reserved_account_keys::ReservedAccountKeys,
         solana_compute_budget_interface::ComputeBudgetInstruction,
         solana_hash::Hash,
+        solana_instruction::Instruction,
         solana_keypair::Keypair,
         solana_message::{Message, SanitizedMessage},
         solana_native_token::LAMPORTS_PER_SOL,
@@ -451,9 +506,18 @@ mod tests {
             Some(&sender.pubkey()),
         ));
 
-        // System (150) + BPF memo (200,000) = 200,150 × 10 = 2,001,500
-        let fee = calculate_fee(&message, 5000, 0, (&FeatureSet::all_enabled()).into());
+        // Gate off: System (150) + BPF memo (200,000) = 200,150 × 10 = 2,001,500
+        let fee = calculate_fee(&message, 5000, 0, fee_features_granted(false));
         assert_eq!(fee, 2001500);
+
+        // Gate on: the memo can also spend the 3,000 CU the system instruction
+        // grants, so System (150) + granted (3,000 + 200,000) = 203,150 × 10.
+        let fee = calculate_fee(&message, 5000, 0, fee_features_granted(true));
+        assert_eq!(fee, 2031500);
+        assert_eq!(
+            fee,
+            calculate_fee(&message, 5000, 0, (&FeatureSet::all_enabled()).into())
+        );
     }
 
     #[test_case(20_003, 1_000_000, 224533; "20K limit, 1M price")]
@@ -507,6 +571,8 @@ mod tests {
             validate_fee_vote_transaction_instructions: enabled,
             enforce_minimum_transaction_fee: false,
             require_vote_submission_for_fee_exemption: false,
+            charge_granted_compute_budget: false,
+            bls_pubkey_management_in_vote_account: false,
         }
     }
 
@@ -703,6 +769,8 @@ mod tests {
             validate_fee_vote_transaction_instructions: validate_instructions,
             enforce_minimum_transaction_fee: minimum_fee,
             require_vote_submission_for_fee_exemption: require_submission,
+            charge_granted_compute_budget: false,
+            bls_pubkey_management_in_vote_account: false,
         }
     }
 
@@ -897,5 +965,224 @@ mod tests {
             0,
             "TowerSync must remain fee-exempt with the opcode gate active"
         );
+    }
+
+    // charge_granted_compute_budget: the fee follows the default granted budget.
+
+    const BUILTIN_ALLOCATION: u64 = MAX_BUILTIN_ALLOCATION_COMPUTE_UNIT_LIMIT;
+
+    /// Feature set the runtime grants the budget under: every gate on, with the
+    /// vote program's SIMD-0387 eviction matching `fee_features`. The eviction is
+    /// inactive on X1 mainnet and testnet today, so the tests must not default to
+    /// the all-enabled set, which would hide a fee that ignores the gate.
+    fn runtime_feature_set(fee_features: &FeeFeatures) -> FeatureSet {
+        let mut feature_set = FeatureSet::all_enabled();
+        if !fee_features.bls_pubkey_management_in_vote_account {
+            feature_set.deactivate(&agave_feature_set::bls_pubkey_management_in_vote_account::id());
+        }
+        feature_set
+    }
+
+    /// Live X1 fee gates, with `charge_granted_compute_budget` as given.
+    fn fee_features_granted(charge_granted_compute_budget: bool) -> FeeFeatures {
+        FeeFeatures {
+            charge_granted_compute_budget,
+            ..fee_features(true, true, true)
+        }
+    }
+
+    /// A minimal ed25519 precompile instruction (a builtin with a flat cost).
+    fn precompile_instruction() -> Instruction {
+        Instruction::new_with_bytes(solana_sdk_ids::ed25519_program::ID, &[0, 0], vec![])
+    }
+
+    fn memo() -> Instruction {
+        build_memo(&spl_memo_interface::v3::id(), b"memo", &[])
+    }
+
+    /// Fee and the compute budget the runtime grants for the same message.
+    fn fee_and_granted(
+        instructions: &[Instruction],
+        payer: &Pubkey,
+        fee_features: FeeFeatures,
+    ) -> (u64, u64) {
+        let message = new_sanitized_message(Message::new(instructions, Some(payer)));
+        let fee = calculate_fee(&message, 5000, 0, fee_features);
+        let granted = process_compute_budget_instructions(
+            SVMStaticMessage::program_instructions_iter(&message),
+            &runtime_feature_set(&fee_features),
+        )
+        .unwrap()
+        .compute_unit_limit;
+        (fee, u64::from(granted))
+    }
+
+    #[test]
+    fn test_precompile_and_bpf_fee_follows_granted_budget() {
+        let payer = Keypair::new().pubkey();
+        let mut instructions: Vec<_> = (0..4).map(|_| precompile_instruction()).collect();
+        instructions.push(memo());
+        let granted_expected = 4 * BUILTIN_ALLOCATION + 200_000;
+
+        // Gate off: the fee prices the memo at the BPF default.
+        let (fee, granted) = fee_and_granted(&instructions, &payer, fee_features_granted(false));
+        assert_eq!(granted, granted_expected);
+        assert_eq!(fee, 2_000_000);
+
+        // Gate on: the fee follows the default granted budget.
+        let (fee, granted) = fee_and_granted(&instructions, &payer, fee_features_granted(true));
+        assert_eq!(granted, granted_expected);
+        assert_eq!(fee, granted_expected * BASE_FEE_MULTIPLIER);
+    }
+
+    #[test]
+    fn test_system_transfers_and_bpf_fee_follows_granted_budget() {
+        let sender = Keypair::new();
+        let receiver = Keypair::new().pubkey();
+        let mut instructions: Vec<_> = (0..40)
+            .map(|_| system_instruction::transfer(&sender.pubkey(), &receiver, 1))
+            .collect();
+        instructions.push(memo());
+
+        let (fee, granted) =
+            fee_and_granted(&instructions, &sender.pubkey(), fee_features_granted(false));
+        assert_eq!(granted, 40 * BUILTIN_ALLOCATION + 200_000);
+        assert_eq!(fee, (40 * 150 + 200_000) * BASE_FEE_MULTIPLIER);
+
+        // Gate on: each transfer's flat 150 CU plus the granted budget.
+        let (fee, granted) =
+            fee_and_granted(&instructions, &sender.pubkey(), fee_features_granted(true));
+        assert_eq!(fee, (40 * 150 + granted) * BASE_FEE_MULTIPLIER);
+    }
+
+    #[test]
+    fn test_charge_granted_budget_leaves_builtin_only_and_explicit_limits_unchanged() {
+        let sender = Keypair::new();
+        let receiver = Keypair::new().pubkey();
+        let shapes: Vec<Vec<Instruction>> = vec![
+            // Builtin-only: builtins cannot spend the extra budget.
+            vec![system_instruction::transfer(&sender.pubkey(), &receiver, 1)],
+            (0..4).map(|_| precompile_instruction()).collect(),
+            (0..10)
+                .map(|_| system_instruction::transfer(&sender.pubkey(), &receiver, 1))
+                .collect(),
+            // An explicit limit is already priced at the granted budget.
+            vec![
+                ComputeBudgetInstruction::set_compute_unit_limit(212_000),
+                memo(),
+            ],
+            vec![
+                ComputeBudgetInstruction::set_compute_unit_limit(5_000),
+                ComputeBudgetInstruction::set_compute_unit_price(1),
+                system_instruction::transfer(&sender.pubkey(), &receiver, 1),
+                memo(),
+            ],
+        ];
+        for instructions in shapes {
+            let (off, _) =
+                fee_and_granted(&instructions, &sender.pubkey(), fee_features_granted(false));
+            let (on, _) =
+                fee_and_granted(&instructions, &sender.pubkey(), fee_features_granted(true));
+            assert_eq!(off, on, "{} instructions", instructions.len());
+        }
+    }
+
+    #[test]
+    fn test_fee_covers_granted_budget_with_bpf_instruction() {
+        let sender = Keypair::new();
+        let receiver = Keypair::new().pubkey();
+        let shapes: Vec<Vec<Instruction>> = vec![
+            vec![memo()],
+            vec![memo(), memo(), memo()],
+            vec![
+                ComputeBudgetInstruction::set_compute_unit_price(1),
+                system_instruction::transfer(&sender.pubkey(), &receiver, 1),
+                memo(),
+            ],
+            (0..4)
+                .map(|_| precompile_instruction())
+                .chain([memo(), memo()])
+                .collect(),
+            // Granted budget is capped at MAX_COMPUTE_UNIT_LIMIT.
+            (0..8).map(|_| memo()).collect(),
+        ];
+        for instructions in shapes {
+            let (fee, granted) =
+                fee_and_granted(&instructions, &sender.pubkey(), fee_features_granted(true));
+            assert!(
+                fee >= granted * BASE_FEE_MULTIPLIER,
+                "fee {fee} must cover the {granted} CU granted ({} instructions)",
+                instructions.len()
+            );
+        }
+    }
+
+    #[test]
+    fn test_vote_instruction_with_bpf_is_charged_for_builtin_grant() {
+        // A fee-paying vote-program instruction is a builtin on X1, so the runtime
+        // grants it 3,000 CU, not the 200,000 CU an all-enabled feature set implies.
+        let vote_account = Keypair::new();
+        let withdraw_authority = Keypair::new();
+        let recipient = Keypair::new();
+        let instructions = vec![
+            vote_instruction::withdraw(
+                &vote_account.pubkey(),
+                &withdraw_authority.pubkey(),
+                100,
+                &recipient.pubkey(),
+            ),
+            memo(),
+        ];
+
+        let (fee, granted) = fee_and_granted(
+            &instructions,
+            &withdraw_authority.pubkey(),
+            fee_features_granted(true),
+        );
+        assert_eq!(granted, BUILTIN_ALLOCATION + 200_000);
+        assert_eq!(fee, (2_100 + granted) * BASE_FEE_MULTIPLIER);
+    }
+
+    #[test]
+    fn test_granted_default_limit_is_capped() {
+        let payer = Keypair::new().pubkey();
+        let mut instructions: Vec<_> = (0..7).map(|_| memo()).collect();
+        instructions.extend((0..10).map(|_| precompile_instruction()));
+
+        let (fee, granted) = fee_and_granted(&instructions, &payer, fee_features_granted(true));
+        assert_eq!(granted, u64::from(MAX_COMPUTE_UNIT_LIMIT));
+        assert_eq!(fee, granted * BASE_FEE_MULTIPLIER);
+    }
+
+    #[test]
+    fn test_vote_instruction_with_bpf_follows_simd_0387_grant() {
+        // Once SIMD-0387 evicts the vote program from builtin cost modeling, the
+        // runtime grants a vote-program instruction the 200,000-CU BPF default.
+        let vote_account = Keypair::new();
+        let withdraw_authority = Keypair::new();
+        let recipient = Keypair::new();
+        let withdraw = vote_instruction::withdraw(
+            &vote_account.pubkey(),
+            &withdraw_authority.pubkey(),
+            100,
+            &recipient.pubkey(),
+        );
+        let evicted = FeeFeatures {
+            bls_pubkey_management_in_vote_account: true,
+            ..fee_features_granted(true)
+        };
+
+        let (fee, granted) = fee_and_granted(
+            &[withdraw.clone(), memo()],
+            &withdraw_authority.pubkey(),
+            evicted,
+        );
+        assert_eq!(granted, 400_000);
+        assert_eq!(fee, (2_100 + granted) * BASE_FEE_MULTIPLIER);
+
+        // A vote-program instruction alone cannot spend a larger grant, so it
+        // keeps its pinned builtin price.
+        let (fee, _) = fee_and_granted(&[withdraw], &withdraw_authority.pubkey(), evicted);
+        assert_eq!(fee, 21_000);
     }
 }

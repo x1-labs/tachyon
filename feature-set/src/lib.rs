@@ -1704,6 +1704,10 @@ pub mod require_vote_submission_for_fee_exemption {
     solana_pubkey::declare_id!("HhtwM53u6wMoeLM5gAFNjY9Epx16mx2YVPzDZeUzq2a3");
 }
 
+pub mod charge_granted_compute_budget {
+    solana_pubkey::declare_id!("GPLbAvw12w8GQjFgGamQ3abPHnFNQUNWcRa5CKqAYpoa");
+}
+
 pub mod vote_min_stake_1_xnt {
     solana_pubkey::declare_id!("9wZEoMSYpBs2BHrfTMbVV6cspAee2CGgNcMV9qQFHFSh");
 }
@@ -2825,6 +2829,10 @@ pub static FEATURE_NAMES: LazyLock<AHashMap<Pubkey, &'static str>> = LazyLock::n
         (
             require_vote_submission_for_fee_exemption::id(),
             "require a vote submission instruction for vote fee exemption",
+        ),
+        (
+            charge_granted_compute_budget::id(),
+            "charge the compute budget granted to transactions with a BPF instruction",
         ),
         (
             vote_min_stake_1_xnt::id(),
