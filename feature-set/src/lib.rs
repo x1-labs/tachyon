@@ -90,6 +90,7 @@ pub struct FeatureSnapshot {
     pub validate_chained_block_id_2: bool,
     pub upgrade_bpf_stake_program_to_v5_1: bool,
     pub loaderv3_programdata_size_floor: bool,
+    pub loader_v3_explicit_buffer_checks: bool,
 }
 
 impl From<&AHashMap<Pubkey, u64>> for FeatureSnapshot {
@@ -206,6 +207,7 @@ impl From<&AHashMap<Pubkey, u64>> for FeatureSnapshot {
             validate_chained_block_id_2: is_active(&validate_chained_block_id_2::ID),
             upgrade_bpf_stake_program_to_v5_1: is_active(&upgrade_bpf_stake_program_to_v5_1::ID),
             loaderv3_programdata_size_floor: is_active(&loaderv3_programdata_size_floor::ID),
+            loader_v3_explicit_buffer_checks: is_active(&loader_v3_explicit_buffer_checks::ID),
         }
     }
 }
@@ -373,6 +375,7 @@ impl FeatureSet {
             relax_post_exec_min_balance_check: snapshot.relax_post_exec_min_balance_check,
             define_ltds_fee_only_semantics: snapshot.define_ltds_fee_only_semantics,
             loaderv3_programdata_size_floor: snapshot.loaderv3_programdata_size_floor,
+            loader_v3_explicit_buffer_checks: snapshot.loader_v3_explicit_buffer_checks,
         }
     }
 }
@@ -1718,6 +1721,15 @@ pub mod loaderv3_programdata_size_floor {
     // solana 8whkDenELnfwYLirBc4Wb4H2Z1z5K7tiykpdxJS7cWg1
 }
 
+/// X1-only. Gates upstream 645f638832 (explicit buffer writable/owner checks in
+/// loader-v3 DeployWithMaxDataLen and Upgrade). Un-gated upstream, those checks
+/// fail earlier on a failing path and lower its executed CU, which replay charges
+/// against block and account cost limits, so mixed v4.1/v4.2 nodes could disagree
+/// on a block. Activate only once the whole fleet runs v4.2.
+pub mod loader_v3_explicit_buffer_checks {
+    solana_pubkey::declare_id!("EFVq3kdX8Uqb7REr71Bp6AQW9wWZceKX5nZv2z9Ea34B");
+}
+
 pub static FEATURE_NAMES: LazyLock<AHashMap<Pubkey, &'static str>> = LazyLock::new(|| {
     [
         (secp256k1_program_enabled::id(), "secp256k1 program"),
@@ -2829,6 +2841,10 @@ pub static FEATURE_NAMES: LazyLock<AHashMap<Pubkey, &'static str>> = LazyLock::n
         (
             loaderv3_programdata_size_floor::id(),
             "Apply a minimum loaded data size to loader-v3 ProgramData accounts",
+        ),
+        (
+            loader_v3_explicit_buffer_checks::id(),
+            "Check the loader-v3 buffer's writability and owner before deploy/upgrade side effects",
         ),
     ]
     .iter()

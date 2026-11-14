@@ -231,13 +231,20 @@ fn process_loader_upgradeable_instruction(
             // Verify Buffer account
 
             let buffer = instruction_context.try_borrow_instruction_account(3)?;
-            if !buffer.is_writable() {
-                ic_logger_msg!(log_collector, "Buffer account not writeable");
-                return Err(InstructionError::InvalidArgument);
-            }
-            if buffer.get_owner() != program_id {
-                ic_logger_msg!(log_collector, "Buffer account not owned by loader");
-                return Err(InstructionError::IncorrectProgramId);
+            // X1: gated (loader_v3_explicit_buffer_checks). Without the gate, a
+            // bad buffer fails later, after side effects, as in v4.1.
+            if invoke_context
+                .get_feature_set()
+                .loader_v3_explicit_buffer_checks
+            {
+                if !buffer.is_writable() {
+                    ic_logger_msg!(log_collector, "Buffer account not writeable");
+                    return Err(InstructionError::InvalidArgument);
+                }
+                if buffer.get_owner() != program_id {
+                    ic_logger_msg!(log_collector, "Buffer account not owned by loader");
+                    return Err(InstructionError::IncorrectProgramId);
+                }
             }
             if let UpgradeableLoaderState::Buffer { authority_address } = buffer.get_state()? {
                 if authority_address != authority_key {
@@ -404,13 +411,20 @@ fn process_loader_upgradeable_instruction(
             // Verify Buffer account
 
             let buffer = instruction_context.try_borrow_instruction_account(2)?;
-            if !buffer.is_writable() {
-                ic_logger_msg!(log_collector, "Buffer account not writeable");
-                return Err(InstructionError::InvalidArgument);
-            }
-            if buffer.get_owner() != program_id {
-                ic_logger_msg!(log_collector, "Buffer account not owned by loader");
-                return Err(InstructionError::IncorrectProgramId);
+            // X1: gated (loader_v3_explicit_buffer_checks). Without the gate, a
+            // bad buffer fails later, after side effects, as in v4.1.
+            if invoke_context
+                .get_feature_set()
+                .loader_v3_explicit_buffer_checks
+            {
+                if !buffer.is_writable() {
+                    ic_logger_msg!(log_collector, "Buffer account not writeable");
+                    return Err(InstructionError::InvalidArgument);
+                }
+                if buffer.get_owner() != program_id {
+                    ic_logger_msg!(log_collector, "Buffer account not owned by loader");
+                    return Err(InstructionError::IncorrectProgramId);
+                }
             }
             if let UpgradeableLoaderState::Buffer { authority_address } = buffer.get_state()? {
                 if authority_address != authority_key {
@@ -1708,6 +1722,31 @@ mod tests {
         account.set_data(data);
     }
 
+    /// X1: runs one loader instruction with loader_v3_explicit_buffer_checks
+    /// off, i.e. the v4.1 behavior that must hold until the gate activates.
+    fn process_instruction_gate_off(
+        instruction_data: &[u8],
+        transaction_accounts: Vec<(Pubkey, AccountSharedData)>,
+        instruction_accounts: Vec<AccountMeta>,
+        expected_result: Result<(), InstructionError>,
+        setup: fn(&mut InvokeContext),
+    ) -> Vec<AccountSharedData> {
+        solana_program_runtime::invoke_context::mock_process_instruction_with_feature_set(
+            &bpf_loader_upgradeable::id(),
+            instruction_data,
+            transaction_accounts,
+            instruction_accounts,
+            expected_result,
+            Entrypoint::register,
+            setup,
+            |_invoke_context| {},
+            &solana_svm_feature_set::SVMFeatureSet {
+                loader_v3_explicit_buffer_checks: false,
+                ..solana_svm_feature_set::SVMFeatureSet::all_enabled()
+            },
+        )
+    }
+
     #[test]
     fn test_bpf_loader_upgradeable_upgrade() {
         let mut file = File::open("test_elfs/out/sbpfv3_return_ok.so").expect("file open failed");
@@ -2112,6 +2151,13 @@ mod tests {
                 .1
                 .set_lamports(buffer_balance);
             instruction_accounts.get_mut(2).unwrap().is_writable = false;
+            process_instruction_gate_off(
+                &bincode::serialize(&UpgradeableLoaderInstruction::Upgrade).unwrap(),
+                transaction_accounts.clone(),
+                instruction_accounts.clone(),
+                Err(InstructionError::ReadonlyLamportChange),
+                |_invoke_context| {},
+            );
             process_instruction(
                 transaction_accounts,
                 instruction_accounts,
@@ -2145,6 +2191,13 @@ mod tests {
             buffer.set_owner(Pubkey::new_unique());
             buffer.set_lamports(rent_new);
         }
+        process_instruction_gate_off(
+            &bincode::serialize(&UpgradeableLoaderInstruction::Upgrade).unwrap(),
+            transaction_accounts.clone(),
+            instruction_accounts.clone(),
+            Err(InstructionError::ExternalAccountLamportSpend),
+            |_invoke_context| {},
+        );
         process_instruction(
             transaction_accounts,
             instruction_accounts,
@@ -2168,6 +2221,13 @@ mod tests {
             buffer.set_owner(Pubkey::new_unique());
             buffer.set_lamports(0);
         }
+        process_instruction_gate_off(
+            &bincode::serialize(&UpgradeableLoaderInstruction::Upgrade).unwrap(),
+            transaction_accounts.clone(),
+            instruction_accounts.clone(),
+            Err(InstructionError::ExternalAccountDataModified),
+            |_invoke_context| {},
+        );
         process_instruction(
             transaction_accounts,
             instruction_accounts,
@@ -2193,6 +2253,13 @@ mod tests {
             buffer.set_lamports(0);
             truncate_data(buffer, UpgradeableLoaderState::size_of_buffer(0));
         }
+        process_instruction_gate_off(
+            &bincode::serialize(&UpgradeableLoaderInstruction::Upgrade).unwrap(),
+            transaction_accounts.clone(),
+            instruction_accounts.clone(),
+            Err(InstructionError::InvalidAccountData),
+            |_invoke_context| {},
+        );
         process_instruction(
             transaction_accounts,
             instruction_accounts,
@@ -2339,6 +2406,17 @@ mod tests {
 
     #[test]
     fn test_bpf_loader_upgradeable_deploy_with_max_data_len() {
+        fn register_system_program(invoke_context: &mut InvokeContext) {
+            // Register the system program for CPI support.
+            invoke_context.program_cache_for_tx_batch.replenish(
+                system_program::id(),
+                Arc::new(ProgramCacheEntry::new_builtin(
+                    0,
+                    0,
+                    solana_system_program::system_processor::Entrypoint::register,
+                )),
+            );
+        }
         let mut file = File::open("test_elfs/out/sbpfv3_return_ok.so").expect("file open failed");
         let mut elf = Vec::new();
         file.read_to_end(&mut elf).unwrap();
@@ -2747,6 +2825,16 @@ mod tests {
                 .1
                 .set_lamports(buffer_balance);
             instruction_accounts.get_mut(3).unwrap().is_writable = false;
+            process_instruction_gate_off(
+                &bincode::serialize(&UpgradeableLoaderInstruction::DeployWithMaxDataLen {
+                    max_data_len: elf.len(),
+                })
+                .unwrap(),
+                transaction_accounts.clone(),
+                instruction_accounts.clone(),
+                Err(InstructionError::ReadonlyLamportChange),
+                register_system_program,
+            );
             process_instruction(
                 elf.len(),
                 transaction_accounts,
@@ -2777,6 +2865,16 @@ mod tests {
             buffer.set_owner(Pubkey::new_unique());
             buffer.set_lamports(required_rent);
         }
+        process_instruction_gate_off(
+            &bincode::serialize(&UpgradeableLoaderInstruction::DeployWithMaxDataLen {
+                max_data_len: elf.len(),
+            })
+            .unwrap(),
+            transaction_accounts.clone(),
+            instruction_accounts.clone(),
+            Err(InstructionError::ExternalAccountLamportSpend),
+            register_system_program,
+        );
         process_instruction(
             elf.len(),
             transaction_accounts,
@@ -2801,6 +2899,16 @@ mod tests {
             buffer.set_owner(Pubkey::new_unique());
             buffer.set_lamports(0);
         }
+        process_instruction_gate_off(
+            &bincode::serialize(&UpgradeableLoaderInstruction::DeployWithMaxDataLen {
+                max_data_len: elf.len(),
+            })
+            .unwrap(),
+            transaction_accounts.clone(),
+            instruction_accounts.clone(),
+            Err(InstructionError::ExternalAccountDataModified),
+            register_system_program,
+        );
         process_instruction(
             elf.len(),
             transaction_accounts,
@@ -2827,6 +2935,16 @@ mod tests {
             buffer.set_lamports(0);
             truncate_data(buffer, UpgradeableLoaderState::size_of_buffer(0));
         }
+        process_instruction_gate_off(
+            &bincode::serialize(&UpgradeableLoaderInstruction::DeployWithMaxDataLen {
+                max_data_len: elf.len(),
+            })
+            .unwrap(),
+            transaction_accounts.clone(),
+            instruction_accounts.clone(),
+            Err(InstructionError::InvalidAccountData),
+            register_system_program,
+        );
         process_instruction(
             elf.len(),
             transaction_accounts,
