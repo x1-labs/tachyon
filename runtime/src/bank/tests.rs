@@ -5273,14 +5273,20 @@ fn test_bank_hash_consistency(deprecate_rent_exemption_threshold: bool) {
             );
         }
 
+        // X1: the epoch-boundary hashes below differ from upstream because
+        // `all_enabled()` activates alpenglow, whose epoch-boundary accounts
+        // (`reward_epoch_delegated_stakes`, `vote_reward_account`) are PDAs
+        // derived from `alpenglow::id()`, and X1 swaps that id for its own key.
+        // Every writer is alpenglow-gated, so the swap is hash-neutral while
+        // alpenglow is inactive on X1.
         if bank.slot == 32 {
             assert_eq!(bank.epoch(), 1);
             assert_eq!(
                 bank.hash().to_string(),
                 if deprecate_rent_exemption_threshold {
-                    "4PhJip2GUR1cihJKUwGam9GeFChyU5S9KsxhB3kMSYgk"
+                    "6aeLdhAVbWzNEc1dQekDMeD9DBdN4kLkjKBZzScw7SDG"
                 } else {
-                    "BvPkQKe71uT4XBsSoBtw5ynydnrgPjEccbge235sXQiL"
+                    "2EbAmFqmbfKtokaVz5wxfPJ3BPRXMmdVDVG63P8GCUrX"
                 },
             );
         }
@@ -5289,9 +5295,9 @@ fn test_bank_hash_consistency(deprecate_rent_exemption_threshold: bool) {
             assert_eq!(
                 bank.hash().to_string(),
                 if deprecate_rent_exemption_threshold {
-                    "AHdJaAqajYELEDxx6iE9F6yc2MobHLNrrVZr2egARz9m"
+                    "52yLE3mTW8CdEd2PdkJrmnx1TRNiEMKhwya2rfMv6p8G"
                 } else {
-                    "H6wrFKB918yKMNe32rGuEML5aQP59o6pcUVJnm3vKGLr"
+                    "LNJor8TrykLgcDqdH2CFnybfbVSqcZezHVDP6v3SgjF"
                 },
             );
             break;
