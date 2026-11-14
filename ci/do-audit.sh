@@ -47,15 +47,17 @@ default_cargo_audit_extra_args=(
   # Solution:  Upgrade to >=4.1.3
   --ignore RUSTSEC-2024-0344
 
-  # Crate:     rustls
-  # Version:   <0.23.45
-  # Title:     rustls accepts TLS 1.3 handshake messages at the wrong encryption level
-  # Date:      2026-09-14
-  # ID:        RUSTSEC-2026-0285
-  # URL:       https://rustsec.org/advisories/RUSTSEC-2026-0285
-  # Solution:  Upgrade to >=0.23.45
-  # Agave Ok:  handshake stays authenticated; no integrity or availability impact
-  --ignore RUSTSEC-2026-0285
+  # Crate:     crypto-bigint
+  # Version:   0.5.5
+  # Title:     Multiple timing variability issues in operations intended to be constant-time
+  # Date:      2026-10-23
+  # ID:        RUSTSEC-2026-0387
+  # URL:       https://rustsec.org/advisories/RUSTSEC-2026-0387
+  # Solution:  Upgrade to >=0.7.6
+  # Agave Ok:  only reached through k256 in solana-secp256k1-program and
+  # solana-secp256k1-recover, which verify and recover over public data.
+  # The fix needs those SDK crates to move to elliptic-curve 0.14.
+  --ignore RUSTSEC-2026-0387
 
   # Crate:     tonic
   # Version:   0.9.2
@@ -76,15 +78,6 @@ default_cargo_audit_extra_args=(
   # AGAVE OK:  patched via vendored anza-xyz/crossbeam fork (rev 153b4261), which reports 0.9.5
   --ignore RUSTSEC-2026-0204
 
-  # Crate:     h2
-  # Version:   0.4.13
-  # Title:     h2 unbounded empty DATA frames
-  # Date:      2026-08-17
-  # ID:        RUSTSEC-2026-0258
-  # URL:       https://rustsec.org/advisories/RUSTSEC-2026-0258
-  # Solution:  Upgrade to >=0.4.16
-  # Agave Ok:  Bigtable is the only use and is being considered a trusted peer
-  --ignore RUSTSEC-2026-0258
 )
 
 xtask_cargo_audit_extra_args=(
@@ -98,15 +91,17 @@ xtask_cargo_audit_extra_args=(
   # Solution:  No fixed upgrade is available!
   --ignore RUSTSEC-2023-0071
 
-  # Crate:     rustls
-  # Version:   <0.23.45
-  # Title:     rustls accepts TLS 1.3 handshake messages at the wrong encryption level
-  # Date:      2026-09-14
-  # ID:        RUSTSEC-2026-0285
-  # URL:       https://rustsec.org/advisories/RUSTSEC-2026-0285
-  # Solution:  Upgrade to >=0.23.45
-  # Agave Ok:  handshake stays authenticated; no integrity or availability impact
-  --ignore RUSTSEC-2026-0285
+  # Crate:     crypto-bigint
+  # Version:   0.5.5
+  # Title:     Multiple timing variability issues in operations intended to be constant-time
+  # Date:      2026-10-23
+  # ID:        RUSTSEC-2026-0387
+  # URL:       https://rustsec.org/advisories/RUSTSEC-2026-0387
+  # Solution:  Upgrade to >=0.7.6
+  # Tachyon Ok: reached through p256/p384 in jsonwebtoken (octocrab). xtask
+  # is a CI tool that is not shipped, and no remote party can time it.
+  # The fix needs jsonwebtoken to move to elliptic-curve 0.14.
+  --ignore RUSTSEC-2026-0387
 )
 
 lock_files="$(git ls-files ':**Cargo.lock')"
