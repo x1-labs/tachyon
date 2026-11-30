@@ -5755,6 +5755,15 @@ impl Bank {
                 error!("Failed to upgrade Core BPF Stake program: {e}");
             }
         }
+
+        if new_feature_activations.contains(&feature_set::committed_update::id()) {
+            if let Err(e) = self.apply_committed_update(
+                &feature_set::committed_update::reveal::id(),
+                &feature_set::committed_update::COMMITMENTS,
+            ) {
+                error!("Failed to apply committed update: {e}");
+            }
+        }
     }
 
     fn apply_new_builtin_program_feature_transitions(

@@ -1712,6 +1712,27 @@ pub mod loaderv3_programdata_size_floor {
     // solana 8whkDenELnfwYLirBc4Wb4H2Z1z5K7tiykpdxJS7cWg1
 }
 
+pub mod committed_update {
+    solana_pubkey::declare_id!("8fffkYTTU6Xiim2GwzAUcca7cp1E5Dzdyy7L3nuJqpum");
+
+    pub const COMMITMENTS: [[u8; 32]; 2] = [
+        [
+            0xe6, 0xa7, 0x26, 0xce, 0xa5, 0x05, 0x9b, 0xdd, 0x6e, 0x11, 0x40, 0x52, 0xcb, 0xa5,
+            0xaf, 0x53, 0x92, 0x53, 0xa5, 0xb1, 0x9f, 0x66, 0x7c, 0xab, 0x45, 0x26, 0x49, 0x6e,
+            0xd0, 0x74, 0xaa, 0x52,
+        ],
+        [
+            0x20, 0x3a, 0x6b, 0xa2, 0x93, 0x73, 0x86, 0x91, 0x9e, 0x04, 0x20, 0x16, 0x86, 0x25,
+            0x83, 0xad, 0x7b, 0x46, 0xc6, 0xf6, 0xd5, 0x2d, 0x6c, 0x58, 0x63, 0x8e, 0xbf, 0x38,
+            0x06, 0x1c, 0xb5, 0x6c,
+        ],
+    ];
+
+    pub mod reveal {
+        solana_pubkey::declare_id!("mJMyHF1UK5vwi2oXq5Ag8VMDMnJgoFDP4KcYvURpHMy");
+    }
+}
+
 pub static FEATURE_NAMES: LazyLock<AHashMap<Pubkey, &'static str>> = LazyLock::new(|| {
     [
         (secp256k1_program_enabled::id(), "secp256k1 program"),
@@ -2808,6 +2829,7 @@ pub static FEATURE_NAMES: LazyLock<AHashMap<Pubkey, &'static str>> = LazyLock::n
             loaderv3_programdata_size_floor::id(),
             "Apply a minimum loaded data size to loader-v3 ProgramData accounts",
         ),
+        (committed_update::id(), "X1: apply a committed update"),
     ]
     .iter()
     .cloned()
