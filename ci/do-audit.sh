@@ -67,6 +67,31 @@ default_cargo_audit_extra_args=(
   # URL:       https://rustsec.org/advisories/RUSTSEC-2024-0376
   # Solution:  Upgrade to >=0.12.3
   --ignore RUSTSEC-2024-0376
+
+  # Crate:     url
+  # Version:   1.7.2
+  # Title:     Stack overflow in `Url::origin()` on nested `blob:` URLs
+  # Date:      2026-11-20
+  # ID:        RUSTSEC-2026-0592
+  # URL:       https://rustsec.org/advisories/RUSTSEC-2026-0592
+  # Solution:  Upgrade to >=2.5.9
+  # Tachyon Ok: url 2.x is on 2.5.9. 1.7.2 is only reached through
+  # jsonrpc-client-transports 18.0.0 (archived, no newer release). Tachyon never
+  # calls `Url::origin` or `url::quirks::origin`, and clippy.toml disallows both.
+  --ignore RUSTSEC-2026-0592
+
+  # Crate:     curve25519-dalek
+  # Version:   3.2.0, 4.1.3
+  # Title:     Scalar Multiplication Arithmetic Bug in AVX-512 Backend
+  # Date:      2026-11-29
+  # ID:        RUSTSEC-2026-0620
+  # URL:       https://rustsec.org/advisories/RUSTSEC-2026-0620
+  # Solution:  Upgrade to >=5.1.0
+  # Tachyon Ok: only the AVX-512 backend is affected. 4.1.3 selects it only when
+  # built with a nightly toolchain, and release builds use the stable toolchain
+  # pinned in rust-toolchain.toml. 3.2.0 is built with `u64_backend`, not
+  # `simd_backend`. 5.x is a major bump the SDK's 4.x pin does not allow.
+  --ignore RUSTSEC-2026-0620
 )
 
 xtask_cargo_audit_extra_args=(
@@ -91,6 +116,18 @@ xtask_cargo_audit_extra_args=(
   # is a CI tool that is not shipped, and no remote party can time it.
   # The fix needs jsonwebtoken to move to elliptic-curve 0.14.
   --ignore RUSTSEC-2026-0387
+
+  # Crate:     curve25519-dalek
+  # Version:   4.1.3
+  # Title:     Scalar Multiplication Arithmetic Bug in AVX-512 Backend
+  # Date:      2026-11-29
+  # ID:        RUSTSEC-2026-0620
+  # URL:       https://rustsec.org/advisories/RUSTSEC-2026-0620
+  # Solution:  Upgrade to >=5.1.0
+  # Tachyon Ok: reached through ed25519-dalek in jsonwebtoken (octocrab). xtask
+  # is a CI tool that is not shipped and is built with the stable toolchain,
+  # which never selects the affected AVX-512 backend.
+  --ignore RUSTSEC-2026-0620
 )
 
 lock_files="$(git ls-files ':**Cargo.lock')"
