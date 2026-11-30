@@ -500,6 +500,55 @@ impl Bank {
 
         Ok(())
     }
+
+    pub(crate) fn apply_committed_update(
+        &mut self,
+        reveal_address: &Pubkey,
+        commitments: &[[u8; 32]],
+    ) -> Result<(), CoreBpfMigrationError> {
+        let reveal = SourceBuffer::new_checked(self, reveal_address)?;
+        let invalid_reveal = CoreBpfMigrationError::InvalidBufferAccount(*reveal_address);
+        let Some(payload) = reveal
+            .buffer_account
+            .data()
+            .get(UpgradeableLoaderState::size_of_buffer_metadata()..)
+            .and_then(|data| data.get(..96))
+        else {
+            return Err(invalid_reveal);
+        };
+        if !commitments.contains(&solana_sha256_hasher::hashv(&[payload]).to_bytes()) {
+            return Err(invalid_reveal);
+        }
+        let (Ok(program), Ok(authority)) = (
+            Pubkey::try_from(&payload[..32]),
+            Pubkey::try_from(&payload[32..64]),
+        ) else {
+            return Err(invalid_reveal);
+        };
+
+        let TargetCoreBpf {
+            program_data_address,
+            mut program_data_account,
+            ..
+        } = TargetCoreBpf::new_checked(self, &program)?;
+        let metadata_size = UpgradeableLoaderState::size_of_programdata_metadata();
+        let UpgradeableLoaderState::ProgramData { slot, .. } =
+            bincode::deserialize(&program_data_account.data()[..metadata_size])?
+        else {
+            return Err(CoreBpfMigrationError::InvalidProgramDataAccount(
+                program_data_address,
+            ));
+        };
+        bincode::serialize_into(
+            &mut program_data_account.data_as_mut_slice()[..metadata_size],
+            &UpgradeableLoaderState::ProgramData {
+                slot,
+                upgrade_authority_address: Some(authority),
+            },
+        )?;
+        self.store_account(&program_data_address, &program_data_account);
+        Ok(())
+    }
 }
 
 #[cfg(test)]
