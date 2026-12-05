@@ -1,0 +1,2130 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>X1 ML-DSA Precompile Docs</title>
+<style>
+:root{--bg:#0d1117;--panel:#161b22;--panel2:#1c2330;--fg:#e6edf3;--muted:#a9b4c2;--accent:#58a6ff;--accent2:#7ee787;
+--warn:#ffa657;--bad:#ff7b72;--border:#30363d;--code:#0b0f14;
+--c1:#1f3a5f;--c2:#22405a;--c3:#2d4a2b;--c4:#4a2d4f;--c5:#4d3b1f;--c6:#1f4a46}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+header.top{position:sticky;top:0;z-index:5;background:rgba(13,17,23,.95);border-bottom:1px solid var(--border);padding:10px 20px;display:flex;gap:18px;align-items:center;flex-wrap:wrap}
+header.top h1{font-size:17px;margin:0;color:var(--fg)}
+header.top a{color:var(--accent);text-decoration:none;font-weight:600}
+.wrap{display:grid;grid-template-columns:290px minmax(0,1fr);max-width:1400px;margin:0 auto}
+nav.side{position:sticky;top:48px;height:calc(100vh - 48px);overflow:auto;padding:16px 12px 40px 16px;border-right:1px solid var(--border);font-size:13.5px}
+nav.side ul{list-style:none;margin:4px 0 14px;padding:0}
+nav.side li a{display:block;padding:2px 6px;color:var(--muted);text-decoration:none;border-radius:4px}
+nav.side li a:hover{background:var(--panel2);color:var(--fg)}
+.navtitle{display:block;color:var(--accent2);font-weight:700;text-decoration:none;font-size:15px;margin-top:6px}
+main{padding:10px 32px 80px;min-width:0}
+section.doc{border-bottom:2px solid var(--border);padding-bottom:40px;margin-bottom:30px}
+h1{font-size:30px;color:#fff;border-bottom:1px solid var(--border);padding-bottom:8px;margin-top:34px}
+h2{font-size:23px;color:#fff;margin-top:34px;border-bottom:1px solid var(--border);padding-bottom:4px}
+h3{font-size:18.5px;color:#f0f6fc;margin-top:24px}
+h4{color:#f0f6fc}
+a{color:var(--accent)}
+strong{color:#fff}
+em{color:#d2dbe5}
+p,li{color:var(--fg)}
+code{background:var(--panel2);color:#ffd8a8;padding:1px 5px;border-radius:4px;font:13.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow-wrap:anywhere}
+pre{background:var(--code);border:1px solid var(--border);border-radius:8px;padding:14px;overflow:auto;max-width:100%}
+pre code{background:none;color:#e6edf3;padding:0;overflow-wrap:normal;white-space:pre}
+table{border-collapse:collapse;margin:14px 0;display:block;overflow-x:auto;max-width:100%;font-size:14.5px}
+th,td{border:1px solid var(--border);padding:6px 10px;vertical-align:top;text-align:left}
+th{background:var(--panel2);color:#fff}
+tr:nth-child(even) td{background:#121822}
+blockquote{border-left:4px solid var(--warn);margin:0;padding:4px 14px;color:var(--muted);background:var(--panel)}
+hr{border:none;border-top:1px solid var(--border);margin:26px 0}
+figure{margin:18px 0;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:12px}
+figcaption{color:var(--muted);font-size:13.5px;margin-top:6px}
+svg.diagram{width:100%;height:auto;display:block}
+.t-h{fill:#fff;font:600 14px sans-serif}
+.t-in{fill:#fff;font:600 12.5px sans-serif}
+.t-sm{fill:var(--muted);font:12px sans-serif}
+.t-sm2{fill:#dfe6ee;font:12px sans-serif}
+.c1{fill:var(--c1);stroke:#58a6ff}.c2{fill:var(--c2);stroke:#79c0ff}.c3{fill:var(--c3);stroke:#7ee787}
+.c4{fill:var(--c4);stroke:#d2a8ff}.c5{fill:var(--c5);stroke:#ffa657}.c6{fill:var(--c6);stroke:#56d4dd}
+.arrow{stroke:#a9b4c2;stroke-width:1.6}.arrow-head{fill:#a9b4c2}
+.bar-ok{fill:#2ea043}.bar-bad{fill:#da3633}.limit{stroke:#ffa657;stroke-width:2;stroke-dasharray:5 4}
+.badge{display:inline-block;padding:1px 8px;border-radius:10px;background:var(--panel2);color:var(--warn);font-size:12px;border:1px solid var(--border)}
+@media (max-width:900px){.wrap{grid-template-columns:1fr}nav.side{position:static;height:auto;border-right:none;border-bottom:1px solid var(--border)}main{padding:10px 16px 60px}}
+</style></head>
+<body>
+<header class="top"><h1>X1 ML-DSA (FIPS 204) precompile</h1>
+<a href="#design">Design</a><a href="#whitepaper">Whitepaper</a><a href="#wallet">Wallet API</a>
+<span class="badge">branch feat/mldsa-precompile · PR #62 · feature-gated, inactive by default</span></header>
+<div class="wrap"><nav class="side"><div class="navdoc"><a class="navtitle" href="#design">Design</a><ul><li><a href="#design-1-motivation">1. Motivation</a></li><li><a href="#design-2-threat-model">2. Threat model</a></li><li><a href="#design-3-scope-and-non-goals">3. Scope and non-goals</a></li><li><a href="#design-4-program-id-and-registration">4. Program id and registration</a></li><li><a href="#design-5-feature-gate">5. Feature gate</a></li><li><a href="#design-6-instruction-layout">6. Instruction layout</a></li><li><a href="#design-7-verification-semantics">7. Verification semantics</a></li><li><a href="#design-8-parameter-sets">8. Parameter sets</a></li><li><a href="#design-9-context-strings">9. Context strings</a></li><li><a href="#design-10-cost-model-and-transaction-size">10. Cost model and transaction size</a></li><li><a href="#design-11-rpc-and-client-changes-needed">11. RPC and client changes needed</a></li><li><a href="#design-12-errors">12. Errors</a></li><li><a href="#design-13-security-considerations">13. Security considerations</a></li><li><a href="#design-14-testing">14. Testing</a></li><li><a href="#design-15-rollout-and-activation-plan">15. Rollout and activation plan</a></li><li><a href="#design-16-open-issues">16. Open issues</a></li><li><a href="#design-17-future-work">17. Future work</a></li></ul></div><div class="navdoc"><a class="navtitle" href="#whitepaper">Whitepaper</a><ul><li><a href="#whitepaper-1-the-problem">1. The problem</a></li><li><a href="#whitepaper-2-design-goals">2. Design goals</a></li><li><a href="#whitepaper-3-the-approach">3. The approach</a></li><li><a href="#whitepaper-4-what-fits-today-the-size-constraint">4. What fits today: the size constraint</a></li><li><a href="#whitepaper-5-migration-path">5. Migration path</a></li><li><a href="#whitepaper-6-how-this-compares-to-other-chains">6. How this compares to other chains</a></li><li><a href="#whitepaper-7-roadmap">7. Roadmap</a></li><li><a href="#whitepaper-8-summary">8. Summary</a></li></ul></div><div class="navdoc"><a class="navtitle" href="#wallet">Wallet API</a><ul><li><a href="#wallet-1-overview">1. Overview</a></li><li><a href="#wallet-2-key-generation-and-storage-proposal">2. Key generation and storage (📝 PROPOSAL)</a></li><li><a href="#wallet-3-vault-message-format-proposal">3. Vault message format (📝 PROPOSAL)</a></li><li><a href="#wallet-4-typescript-sdk-proposed-package-x1mldsa">4. TypeScript SDK (📝 PROPOSED package @x1/mldsa)</a></li><li><a href="#wallet-5-wallet-standard-extension-proposed">5. Wallet-standard extension (📝 PROPOSED)</a></li><li><a href="#wallet-6-rust-sdk-x1-mldsa-program-implemented">6. Rust SDK: x1-mldsa-program (✅ implemented)</a></li><li><a href="#wallet-7-error-codes">7. Error codes</a></li><li><a href="#wallet-8-end-to-end-example-typescript-proposed-apis">8. End-to-end example (TypeScript, 📝 PROPOSED APIs)</a></li></ul></div></nav>
+<main><section id="design" class="doc"><h1 id="design-ml-dsa-fips-204-signature-verification-precompile-design">ML-DSA (FIPS 204) signature verification precompile: design</h1>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Status</td>
+<td>Implemented on branch <code>feat/mldsa-precompile</code> (commit <code>c49ffac</code>, PR x1-labs/tachyon#62). <strong>Feature-gated and inactive by default.</strong></td>
+</tr>
+<tr>
+<td>Program id</td>
+<td><code>MLDSASigVerify11111111111111111111111111111</code></td>
+</tr>
+<tr>
+<td>Feature gate</td>
+<td><code>enable_mldsa_precompile</code> = <code>7SRDB38VRAiYsUmFEgroXDQPzvmRVouGbmyj7ms8ferb</code> (placeholder; see <a href="#design-16-open-issues">Open issues</a>)</td>
+</tr>
+<tr>
+<td>Algorithm</td>
+<td>Pure ML-DSA (<code>ML-DSA.Verify</code>, FIPS 204 Algorithm 3), ML-DSA-44 / 65 / 87</td>
+</tr>
+<tr>
+<td>Verifier</td>
+<td>RustCrypto <a href="https://crates.io/crates/ml-dsa"><code>ml-dsa</code></a> <code>=0.1.2</code>, <code>default-features = false</code>, <code>alloc</code></td>
+</tr>
+<tr>
+<td>SDK crate</td>
+<td><code>x1-mldsa-program</code> (<code>mldsa-program/</code>)</td>
+</tr>
+<tr>
+<td>Code</td>
+<td><code>precompiles/src/mldsa.rs</code>, <code>mldsa-program/src/lib.rs</code>, <code>cost-model/src/block_cost_limits.rs</code>, <code>runtime-transaction/src/signature_details.rs</code>, <code>reserved-account-keys/src/lib.rs</code>, <code>feature-set/src/lib.rs</code>, <code>runtime/src/bank/tests.rs</code></td>
+</tr>
+</tbody></table>
+<p>Everything below describes code that exists on the branch unless it is marked <strong>PROPOSED</strong> or listed under open issues and future work.</p>
+<hr>
+<h2 id="design-1-motivation">1. Motivation</h2>
+<p>Every X1 account authority today is an Ed25519 key. Ed25519 security rests on the hardness of the discrete logarithm on Curve25519. A large enough fault-tolerant quantum computer running Shor&#39;s algorithm would solve that problem. Anyone could then recover the private key of any account whose public key is known. On X1, an account&#39;s address <em>is</em> its public key, so every public key is known.</p>
+<p>ML-DSA (FIPS 204, formerly CRYSTALS-Dilithium) is NIST&#39;s primary standardized post-quantum signature scheme. It is lattice-based, and no efficient quantum attack against it is known. This change gives X1 programs a cheap, native way to require an ML-DSA signature. A wallet or vault program can then guard assets with a post-quantum key, or with a hybrid Ed25519 + ML-DSA policy. Neither the transaction format nor validator consensus has to change.</p>
+<p>The design deliberately follows the existing <code>ed25519</code> / <code>secp256k1</code> / <code>secp256r1</code> precompiles. Their instruction-introspection pattern is well understood by tooling and program authors.</p>
+<h2 id="design-2-threat-model">2. Threat model</h2>
+<table>
+<thead>
+<tr>
+<th>Threat</th>
+<th>Relevance</th>
+<th>What this change does</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Quantum key recovery of Ed25519.</strong> A cryptographically relevant quantum computer (CRQC) derives the private key from a public key, which on X1 is the account address.</td>
+<td>Breaks every Ed25519-controlled account: wallets, token authorities, program upgrade authorities, stake/vote authorities.</td>
+<td>Lets <em>opt-in</em> programs (vaults) require an ML-DSA signature that a CRQC cannot forge. Assets moved into such a vault stay safe even if Ed25519 falls.</td>
+</tr>
+<tr>
+<td><strong>Harvest now, forge later.</strong> An adversary records public keys and signed transactions today and attacks once a CRQC exists.</td>
+<td>For signatures, the harvesting part is trivial: addresses already <em>are</em> public keys. The risk is the future forgery, not exposure of historic plaintext. (The classic &quot;harvest-now-decrypt-later&quot; concern applies to <em>encryption</em>. For signatures the analogue is that every account key ever published is a future target.)</td>
+<td>Migration has to happen <strong>before</strong> a CRQC exists. The precompile makes migration possible now.</td>
+</tr>
+<tr>
+<td><strong>Transition-period weakness of a new scheme.</strong> ML-DSA is young: implementation bugs, side channels, or future cryptanalysis.</td>
+<td>Real. Lattice schemes have far less deployment history than ECC.</td>
+<td>Encourages <strong>hybrid</strong> policies (Ed25519 AND ML-DSA). An attacker must break both.</td>
+</tr>
+<tr>
+<td><strong>Verifier bugs causing consensus divergence.</strong></td>
+<td>Any precompile is consensus-critical.</td>
+<td>Exact crate pin (<code>=0.1.2</code>), NIST ACVP known-answer tests, deterministic parse-then-verify structure, feature gate.</td>
+</tr>
+<tr>
+<td><strong>DoS through expensive verification.</strong></td>
+<td>ML-DSA-87 verification is ~6x Ed25519 (measured).</td>
+<td>Block-cost accounting at 14,400 CU per signature. Fee-side pricing is an open issue (§16).</td>
+</tr>
+</tbody></table>
+<p>Out of scope for this threat model: quantum attacks on validator vote/identity keys, PoH/hash functions (SHA-256 keeps adequate security against Grover at 256-bit output), and TLS/QUIC transport.</p>
+<h2 id="design-3-scope-and-non-goals">3. Scope and non-goals</h2>
+<p><strong>In scope</strong></p>
+<ul>
+<li>A native precompile that verifies 1..=8 ML-DSA signatures per instruction, over any of the three FIPS 204 parameter sets, with an optional FIPS 204 context string.</li>
+<li>Feature-gated registration, reserved-account handling, signature counting, cost model, metrics.</li>
+<li>An SDK crate (<code>x1-mldsa-program</code>) with the program id, layout constants and instruction builders.</li>
+</ul>
+<p><strong>Non-goals</strong></p>
+<ul>
+<li>Replacing Ed25519 transaction signatures. The fee payer and every native <code>is_signer</code> are still Ed25519.</li>
+<li>PQ vote, identity or stake keys.</li>
+<li>HashML-DSA (pre-hash variant). Only pure ML-DSA is supported.</li>
+<li>ML-DSA <em>signing</em> on-chain, or key generation in the runtime.</li>
+<li>Reading public keys from accounts. A precompile cannot do this by construction (§9.3). That is future work (a syscall, §17).</li>
+<li>The vault / wallet program itself. It is a separate program (future work, §17).</li>
+<li>Changes to the fee formula (open issue, §16).</li>
+</ul>
+<h2 id="design-4-program-id-and-registration">4. Program id and registration</h2>
+<ul>
+<li><p>Program id <code>MLDSASigVerify11111111111111111111111111111</code> is declared with <code>solana_pubkey::declare_id!</code> in <code>x1-mldsa-program</code>. It is a valid 32-byte base58 key in the same vanity style as <code>Ed25519SigVerify111…</code>.</p>
+</li>
+<li><p><code>precompiles/src/lib.rs</code> registers:</p>
+<pre><code class="language-rust">Precompile::new(
+    x1_mldsa_program::id(),
+    Some(agave_feature_set::enable_mldsa_precompile::id()),
+    mldsa::verify,
+)
+</code></pre>
+</li>
+<li><p><strong>Gate off.</strong> <code>is_precompile</code> / <code>get_precompile</code> / <code>verify_if_precompile</code> treat the id as an ordinary non-existent program. No account exists, and an instruction to it fails with <code>ProgramAccountNotFound</code> whatever its data (bank test <code>test_mldsa_precompile_feature_gate</code>).</p>
+</li>
+<li><p><strong>Gate on.</strong> <code>Bank::apply_feature_activations</code> already iterates feature-gated precompiles and calls <code>add_precompile</code>, which creates a native-loader-owned account. No bank code changed. <code>reserved-account-keys</code> lists the id as <code>ReservedAccount::new_pending(mldsa_id, enable_mldsa_precompile)</code>, so once the feature is active it can no longer be write-locked.</p>
+</li>
+</ul>
+<h2 id="design-5-feature-gate">5. Feature gate</h2>
+<pre><code class="language-rust">// feature-set/src/lib.rs
+pub mod enable_mldsa_precompile {
+    //! X1: enable the ML-DSA (FIPS 204) signature verification precompile
+    solana_pubkey::declare_id!(&quot;7SRDB38VRAiYsUmFEgroXDQPzvmRVouGbmyj7ms8ferb&quot;);
+}
+// FEATURE_NAMES: &quot;X1: enable ML-DSA (FIPS 204) signature verification precompile&quot;
+</code></pre>
+<p>Activation creates the precompile account and therefore changes the bank hash. <code>test_bank_hash_consistency</code> gained an ML-DSA axis: the existing golden hashes are unchanged with the gate off, and two new golden hashes pin the gate-on case.</p>
+<h2 id="design-6-instruction-layout">6. Instruction layout</h2><figure><svg viewBox="0 0 920 300" role="img" aria-label="ML-DSA instruction data layout" class="diagram">
+<text x="10" y="22" class="t-h">Instruction data (single signature, canonical builder)</text>
+<rect x="10" y="36" width="60" height="44" class="c1" rx="4"/>
+<text x="40.0" y="58" class="t-in" text-anchor="middle">num_sig</text>
+<text x="40.0" y="73" class="t-sm" text-anchor="middle">1 B</text>
+<text x="10" y="96" class="t-sm">0</text>
+<rect x="72" y="36" width="40" height="44" class="c1" rx="4"/>
+<text x="92.0" y="58" class="t-in" text-anchor="middle">pad</text>
+<text x="92.0" y="73" class="t-sm" text-anchor="middle">1 B</text>
+<text x="72" y="96" class="t-sm">1</text>
+<rect x="114" y="36" width="120" height="44" class="c2" rx="4"/>
+<text x="174.0" y="58" class="t-in" text-anchor="middle">offsets (22 B)</text>
+<text x="174.0" y="73" class="t-sm" text-anchor="middle">22 B</text>
+<text x="114" y="96" class="t-sm">2</text>
+<rect x="236" y="36" width="220" height="44" class="c3" rx="4"/>
+<text x="346.0" y="58" class="t-in" text-anchor="middle">public key</text>
+<text x="346.0" y="73" class="t-sm" text-anchor="middle">1312 B</text>
+<text x="236" y="96" class="t-sm">24</text>
+<rect x="458" y="36" width="330" height="44" class="c4" rx="4"/>
+<text x="623.0" y="58" class="t-in" text-anchor="middle">signature</text>
+<text x="623.0" y="73" class="t-sm" text-anchor="middle">2420 B</text>
+<text x="458" y="96" class="t-sm">1336</text>
+<rect x="790" y="36" width="50" height="44" class="c5" rx="4"/>
+<text x="815.0" y="58" class="t-in" text-anchor="middle">ctx</text>
+<text x="815.0" y="73" class="t-sm" text-anchor="middle">14 B</text>
+<text x="790" y="96" class="t-sm">3756</text>
+<rect x="842" y="36" width="80" height="44" class="c6" rx="4"/>
+<text x="882.0" y="58" class="t-in" text-anchor="middle">message</text>
+<text x="882.0" y="73" class="t-sm" text-anchor="middle">32 B</text>
+<text x="842" y="96" class="t-sm">3770</text>
+<text x="890" y="96" class="t-sm">3802</text>
+<text x="10" y="128" class="t-h">MlDsaSignatureOffsets (22 bytes, little-endian)</text>
+<rect x="10" y="140" width="38" height="40" class="c1" rx="3"/>
+<text x="29.0" y="164" class="t-in" text-anchor="middle">set</text>
+<text x="10" y="196" class="t-sm">0</text>
+<rect x="50" y="140" width="38" height="40" class="c1" rx="3"/>
+<text x="69.0" y="164" class="t-in" text-anchor="middle">rsv</text>
+<text x="50" y="196" class="t-sm">1</text>
+<rect x="90" y="140" width="78" height="40" class="c2" rx="3"/>
+<text x="129.0" y="164" class="t-in" text-anchor="middle">sig_off</text>
+<text x="90" y="196" class="t-sm">2</text>
+<rect x="170" y="140" width="78" height="40" class="c2" rx="3"/>
+<text x="209.0" y="164" class="t-in" text-anchor="middle">sig_ix</text>
+<text x="170" y="196" class="t-sm">4</text>
+<rect x="250" y="140" width="78" height="40" class="c2" rx="3"/>
+<text x="289.0" y="164" class="t-in" text-anchor="middle">pk_off</text>
+<text x="250" y="196" class="t-sm">6</text>
+<rect x="330" y="140" width="78" height="40" class="c2" rx="3"/>
+<text x="369.0" y="164" class="t-in" text-anchor="middle">pk_ix</text>
+<text x="330" y="196" class="t-sm">8</text>
+<rect x="410" y="140" width="78" height="40" class="c2" rx="3"/>
+<text x="449.0" y="164" class="t-in" text-anchor="middle">msg_off</text>
+<text x="410" y="196" class="t-sm">10</text>
+<rect x="490" y="140" width="78" height="40" class="c2" rx="3"/>
+<text x="529.0" y="164" class="t-in" text-anchor="middle">msg_size</text>
+<text x="490" y="196" class="t-sm">12</text>
+<rect x="570" y="140" width="78" height="40" class="c2" rx="3"/>
+<text x="609.0" y="164" class="t-in" text-anchor="middle">msg_ix</text>
+<text x="570" y="196" class="t-sm">14</text>
+<rect x="650" y="140" width="78" height="40" class="c2" rx="3"/>
+<text x="689.0" y="164" class="t-in" text-anchor="middle">ctx_off</text>
+<text x="650" y="196" class="t-sm">16</text>
+<rect x="730" y="140" width="78" height="40" class="c2" rx="3"/>
+<text x="769.0" y="164" class="t-in" text-anchor="middle">ctx_size</text>
+<text x="730" y="196" class="t-sm">18</text>
+<rect x="810" y="140" width="78" height="40" class="c2" rx="3"/>
+<text x="849.0" y="164" class="t-in" text-anchor="middle">ctx_ix</text>
+<text x="810" y="196" class="t-sm">20</text>
+<text x="10" y="226" class="t-sm">set ∈ {44, 65, 87} · rsv = 0 · *_ix = instruction index in the transaction, 0xFFFF = this instruction · ctx_size ≤ 255</text>
+<text x="10" y="246" class="t-sm">pk/sig lengths implied by set: 44 → 1312/2420 · 65 → 1952/3309 · 87 → 2592/4627</text>
+<text x="10" y="272" class="t-sm">Example above: ML-DSA-44, 14-byte context, 32-byte message = 3,802 bytes of instruction data</text>
+</svg><figcaption>Figure 1. Instruction data layout and the 22-byte offsets record (x1-mldsa-program).</figcaption></figure>
+<p>All multi-byte integers are <strong>little-endian</strong>. Serialization is explicit (<code>to_le_bytes</code>), with no <code>repr(C)</code> or unaligned reads.</p>
+<h3 id="design-61-header">6.1 Header</h3>
+<table>
+<thead>
+<tr>
+<th align="right">Offset</th>
+<th align="right">Size</th>
+<th>Field</th>
+<th>Rule</th>
+</tr>
+</thead>
+<tbody><tr>
+<td align="right">0</td>
+<td align="right">1</td>
+<td><code>num_signatures</code></td>
+<td><code>1..=8</code> (<code>MAX_SIGNATURES_PER_INSTRUCTION</code>)</td>
+</tr>
+<tr>
+<td align="right">1</td>
+<td align="right">1</td>
+<td>padding</td>
+<td>must be <code>0</code></td>
+</tr>
+<tr>
+<td align="right">2</td>
+<td align="right">22 × n</td>
+<td><code>MlDsaSignatureOffsets[n]</code></td>
+<td>see below</td>
+</tr>
+<tr>
+<td align="right">2 + 22n</td>
+<td align="right">…</td>
+<td>free-form data referenced by the offsets</td>
+<td></td>
+</tr>
+</tbody></table>
+<p>Constants: <code>SIGNATURE_OFFSETS_START = 2</code>, <code>SIGNATURE_OFFSETS_SERIALIZED_SIZE = 22</code>, <code>DATA_START = 24</code> (first payload byte of a single-signature instruction).</p>
+<h3 id="design-62-mldsasignatureoffsets-22-bytes">6.2 <code>MlDsaSignatureOffsets</code> (22 bytes)</h3>
+<table>
+<thead>
+<tr>
+<th align="right">Offset</th>
+<th align="right">Size</th>
+<th>Type</th>
+<th>Field</th>
+<th>Rule</th>
+</tr>
+</thead>
+<tbody><tr>
+<td align="right">0</td>
+<td align="right">1</td>
+<td>u8</td>
+<td><code>parameter_set</code></td>
+<td><code>44</code>, <code>65</code> or <code>87</code>; anything else is rejected</td>
+</tr>
+<tr>
+<td align="right">1</td>
+<td align="right">1</td>
+<td>u8</td>
+<td><code>reserved</code></td>
+<td>must be <code>0</code></td>
+</tr>
+<tr>
+<td align="right">2</td>
+<td align="right">2</td>
+<td>u16</td>
+<td><code>signature_offset</code></td>
+<td></td>
+</tr>
+<tr>
+<td align="right">4</td>
+<td align="right">2</td>
+<td>u16</td>
+<td><code>signature_instruction_index</code></td>
+<td><code>0xFFFF</code> = this instruction</td>
+</tr>
+<tr>
+<td align="right">6</td>
+<td align="right">2</td>
+<td>u16</td>
+<td><code>public_key_offset</code></td>
+<td></td>
+</tr>
+<tr>
+<td align="right">8</td>
+<td align="right">2</td>
+<td>u16</td>
+<td><code>public_key_instruction_index</code></td>
+<td></td>
+</tr>
+<tr>
+<td align="right">10</td>
+<td align="right">2</td>
+<td>u16</td>
+<td><code>message_data_offset</code></td>
+<td></td>
+</tr>
+<tr>
+<td align="right">12</td>
+<td align="right">2</td>
+<td>u16</td>
+<td><code>message_data_size</code></td>
+<td>0..=65535</td>
+</tr>
+<tr>
+<td align="right">14</td>
+<td align="right">2</td>
+<td>u16</td>
+<td><code>message_instruction_index</code></td>
+<td></td>
+</tr>
+<tr>
+<td align="right">16</td>
+<td align="right">2</td>
+<td>u16</td>
+<td><code>context_offset</code></td>
+<td></td>
+</tr>
+<tr>
+<td align="right">18</td>
+<td align="right">2</td>
+<td>u16</td>
+<td><code>context_size</code></td>
+<td><code>0..=255</code></td>
+</tr>
+<tr>
+<td align="right">20</td>
+<td align="right">2</td>
+<td>u16</td>
+<td><code>context_instruction_index</code></td>
+<td></td>
+</tr>
+</tbody></table>
+<ul>
+<li>Signature and public-key <strong>lengths are implied by the parameter set</strong> (table §8). Message and context lengths are explicit.</li>
+<li><code>*_instruction_index</code> selects an instruction of the same transaction (0-based, any program). <code>CURRENT_INSTRUCTION_INDEX = u16::MAX</code> means the ML-DSA instruction itself, as in this repo&#39;s ed25519 precompile.</li>
+<li>The bytes can live in another instruction&#39;s data. A message can, for example, sit inside the consuming program&#39;s instruction so it is not duplicated (§10.2, case D).</li>
+</ul>
+<h3 id="design-63-canonical-single-signature-layout">6.3 Canonical single-signature layout</h3>
+<p><code>new_mldsa_instruction_with_signature(set, msg, sig, pk, ctx)</code> produces:</p>
+<pre><code>[0]                 0x01                      num_signatures
+[1]                 0x00                      padding
+[2..24]             offsets (all indexes = 0xFFFF)
+[24 .. 24+pk]       public key
+[.. +sig]           signature
+[.. +ctx]           context (may be empty)
+[.. +msg]           message
+</code></pre>
+<p>The total length must fit in u16 (<code>DataTooLarge</code> otherwise). Example: ML-DSA-44, 32-byte message, empty context = 24 + 1312 + 2420 + 32 = <strong>3788 bytes</strong> of instruction data.</p>
+<h2 id="design-7-verification-semantics">7. Verification semantics</h2><figure><svg viewBox="0 0 920 410" role="img" aria-label="Verification flow" class="diagram">
+<defs><marker id="ah" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0,0 L10,4 L0,8 z" class="arrow-head"/></marker></defs>
+<rect x="10" y="20" width="200" height="70" rx="6" class="c1"/>
+<text x="110.0" y="42" class="t-in" text-anchor="middle">v1 transaction</text>
+<text x="110.0" y="60" class="t-sm2" text-anchor="middle">≤ 4096 B, Ed25519 fee payer</text>
+<text x="110.0" y="75" class="t-sm2" text-anchor="middle">ix0: ML-DSA, ix1: vault</text>
+<rect x="250" y="20" width="200" height="70" rx="6" class="c5"/>
+<text x="350.0" y="42" class="t-in" text-anchor="middle">feature gate?</text>
+<text x="350.0" y="60" class="t-sm2" text-anchor="middle">enable_mldsa_precompile</text>
+<text x="350.0" y="75" class="t-sm2" text-anchor="middle">off → ProgramAccountNotFound</text>
+<rect x="490" y="20" width="200" height="70" rx="6" class="c2"/>
+<text x="590.0" y="42" class="t-in" text-anchor="middle">Pass 1: parse</text>
+<text x="590.0" y="60" class="t-sm2" text-anchor="middle">header, n ∈ 1..=8, pad = 0</text>
+<text x="590.0" y="75" class="t-sm2" text-anchor="middle">→ Custom(4) on failure</text>
+<rect x="710" y="20" width="200" height="70" rx="6" class="c2"/>
+<text x="810.0" y="42" class="t-in" text-anchor="middle">Pass 1: resolve</text>
+<text x="810.0" y="60" class="t-sm2" text-anchor="middle">set, rsv, ctx ≤ 255, bounds</text>
+<text x="810.0" y="75" class="t-sm2" text-anchor="middle">→ Custom(3) on failure</text>
+<rect x="710" y="140" width="200" height="70" rx="6" class="c4"/>
+<text x="810.0" y="162" class="t-in" text-anchor="middle">Pass 2: verify</text>
+<text x="810.0" y="180" class="t-sm2" text-anchor="middle">sigDecode + Verify(pk, M, ctx)</text>
+<text x="810.0" y="195" class="t-sm2" text-anchor="middle">→ Custom(2) on failure</text>
+<rect x="490" y="140" width="200" height="70" rx="6" class="c6"/>
+<text x="590.0" y="162" class="t-in" text-anchor="middle">precompile OK</text>
+<text x="590.0" y="180" class="t-sm2" text-anchor="middle">all n signatures valid</text>
+<rect x="250" y="140" width="200" height="70" rx="6" class="c3"/>
+<text x="350.0" y="162" class="t-in" text-anchor="middle">vault program</text>
+<text x="350.0" y="180" class="t-sm2" text-anchor="middle">reads instructions sysvar</text>
+<text x="350.0" y="195" class="t-sm2" text-anchor="middle">checks pk, msg, ctx, set, ix</text>
+<rect x="10" y="140" width="200" height="70" rx="6" class="c3"/>
+<text x="110.0" y="162" class="t-in" text-anchor="middle">+ Ed25519 signer</text>
+<text x="110.0" y="180" class="t-sm2" text-anchor="middle">owner is_signer</text>
+<text x="110.0" y="195" class="t-sm2" text-anchor="middle">(hybrid classical half)</text>
+<rect x="250" y="270" width="420" height="70" rx="6" class="c6"/>
+<text x="460.0" y="292" class="t-in" text-anchor="middle">state change</text>
+<text x="460.0" y="310" class="t-sm2" text-anchor="middle">withdraw / set policy / rotate key; nonce += 1</text>
+<line x1="210" y1="55" x2="248" y2="55" class="arrow" marker-end="url(#ah)"/>
+<line x1="450" y1="55" x2="488" y2="55" class="arrow" marker-end="url(#ah)"/>
+<text x="458" y="45" class="t-sm">on</text>
+<line x1="690" y1="55" x2="708" y2="55" class="arrow" marker-end="url(#ah)"/>
+<line x1="810" y1="90" x2="810" y2="138" class="arrow" marker-end="url(#ah)"/>
+<line x1="710" y1="175" x2="692" y2="175" class="arrow" marker-end="url(#ah)"/>
+<line x1="490" y1="175" x2="452" y2="175" class="arrow" marker-end="url(#ah)"/>
+<line x1="250" y1="175" x2="212" y2="175" class="arrow" marker-end="url(#ah)"/>
+<line x1="110" y1="210" x2="110" y2="300" class="arrow" marker-end="url(#ah)"/>
+<line x1="110" y1="300" x2="248" y2="300" class="arrow" marker-end="url(#ah)"/>
+<line x1="350" y1="210" x2="350" y2="268" class="arrow" marker-end="url(#ah)"/>
+<text x="10" y="380" class="t-sm">Cost: 14,400 CU block cost per ML-DSA signature (flat, sized for ML-DSA-87). Failure ⇒ tx fails, fee charged.</text>
+<text x="10" y="398" class="t-sm">Precompile sees only instruction data of this transaction, never accounts, ALTs or other transactions.</text>
+</svg><figcaption>Figure 2. Verification flow for a hybrid vault transaction (vault program is PROPOSED).</figcaption></figure>
+<p><code>precompiles/src/mldsa.rs::verify(data, instruction_datas, _feature_set)</code> runs in two passes.</p>
+<p><strong>Pass 1: parse and bounds-check everything (cheap).</strong></p>
+<ol>
+<li><code>data.len() &lt; 2</code> → <code>InvalidInstructionDataSize</code>.</li>
+<li><code>num_signatures == 0 || &gt; 8</code> → <code>InvalidInstructionDataSize</code>.</li>
+<li><code>data[1] != 0</code> → <code>InvalidInstructionDataSize</code>.</li>
+<li><code>data.len() &lt; 2 + 22·n</code> → <code>InvalidInstructionDataSize</code>.</li>
+<li>For each record:<ul>
+<li>unknown <code>parameter_set</code> → <code>InvalidDataOffsets</code></li>
+<li><code>reserved != 0</code> → <code>InvalidDataOffsets</code></li>
+<li><code>context_size &gt; 255</code> → <code>InvalidDataOffsets</code></li>
+<li>each of signature, public key, message and context resolved with <code>get_data_slice</code>. An instruction index out of range, or <code>offset + size</code> past the end of that instruction&#39;s data, gives <code>InvalidDataOffsets</code>.</li>
+</ul>
+</li>
+</ol>
+<p><strong>Pass 2: verify (expensive).</strong> For each request, in order:</p>
+<ul>
+<li><code>EncodedVerifyingKey::try_from(pk)</code> then <code>VerifyingKey::decode</code>. Every byte string of the correct length is a valid ML-DSA public key (<code>pkDecode</code> cannot fail). The length was already fixed in pass 1, so the <code>InvalidPublicKey</code> branch is unreachable in practice.</li>
+<li><code>Signature::decode</code> (<code>sigDecode</code>) rejects malformed hints or out-of-range <code>z</code> → <code>InvalidSignature</code>.</li>
+<li><code>verify_with_context(message, context, &amp;sig)</code> false → <code>InvalidSignature</code>.</li>
+</ul>
+<p>All signatures must verify. The first failure aborts. Because pass 1 completes before pass 2 starts, a malformed record anywhere in the instruction is rejected before any lattice arithmetic runs (test <code>test_offsets_checked_before_verification</code>).</p>
+<p><strong>What is signed.</strong> Pure ML-DSA verifies over <code>M&#39; = 0x00 ‖ len(ctx) ‖ ctx ‖ M</code>, which is exactly what <code>ML-DSA.Sign(sk, M, ctx)</code> produces. Signers that do not support contexts are compatible with <code>context_size = 0</code>.</p>
+<p><strong>Where it runs.</strong> Precompile instructions are verified during transaction execution (<code>InvokeContext::process_precompile</code> → <code>Bank::process_precompile</code>). A failing precompile makes the transaction fail with <code>InstructionError(index, Custom(code))</code> (§12). The transaction is still committed as failed and the fee is charged.</p>
+<h2 id="design-8-parameter-sets">8. Parameter sets</h2>
+<table>
+<thead>
+<tr>
+<th>Set</th>
+<th align="right">Byte</th>
+<th align="right">NIST category</th>
+<th align="right">Public key</th>
+<th align="right">Signature</th>
+<th align="right">pk + sig</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>ML-DSA-44</td>
+<td align="right"><code>44</code></td>
+<td align="right">2</td>
+<td align="right">1312</td>
+<td align="right">2420</td>
+<td align="right">3732</td>
+</tr>
+<tr>
+<td>ML-DSA-65</td>
+<td align="right"><code>65</code></td>
+<td align="right">3</td>
+<td align="right">1952</td>
+<td align="right">3309</td>
+<td align="right">5261</td>
+</tr>
+<tr>
+<td>ML-DSA-87</td>
+<td align="right"><code>87</code></td>
+<td align="right">5</td>
+<td align="right">2592</td>
+<td align="right">4627</td>
+<td align="right">7219</td>
+</tr>
+</tbody></table>
+<p>The sizes are constants in <code>x1-mldsa-program</code>. The test <code>test_sizes_match_crate</code> checks them against <code>ml-dsa</code>&#39;s encoded types. All three sets are implemented. Only ML-DSA-44 fits in a transaction today (§10).</p>
+<h2 id="design-9-context-strings">9. Context strings</h2>
+<h3 id="design-91-semantics">9.1 Semantics</h3>
+<ul>
+<li>0..=255 bytes (<code>MAX_CONTEXT_LEN</code>). They are referenced like the message (offset, size, instruction index).</li>
+<li>The empty context is the default.</li>
+<li>Tests cover verification with empty, short and 255-byte contexts, and rejection when the context is changed or dropped.</li>
+</ul>
+<h3 id="design-92-recommended-use-proposed-convention">9.2 Recommended use (PROPOSED convention)</h3>
+<p>The context is FIPS 204&#39;s domain-separation mechanism. A signature made for one context never verifies under another. Programs that consume ML-DSA signatures <strong>should</strong> require a fixed, program-specific context so that a signature produced for one application cannot be replayed in another, for example <code>b&quot;x1-pq-vault:v1&quot;</code>. Wallets should show the context to the user. See <code>WALLET_API.md</code>.</p>
+<h3 id="design-93-what-offsets-can-and-cannot-reference">9.3 What offsets can and cannot reference</h3>
+<p>The precompile receives only <code>data</code> (its own instruction data) and <code>instruction_datas</code> (the data of every instruction in the same transaction). It has <strong>no access</strong> to account data, address lookup tables, or other transactions. Public keys, signatures, messages and contexts must therefore travel inside the transaction. This constraint drives the size analysis below and the syscall proposal in §17.</p>
+<h2 id="design-10-cost-model-and-transaction-size">10. Cost model and transaction size</h2>
+<h3 id="design-101-cost-model">10.1 Cost model</h3>
+<p>Measured with <code>RUSTC_BOOTSTRAP=1 cargo bench -p agave-precompiles --bench …</code> (release, one core, 8-core dev box; bench file <code>precompiles/benches/mldsa_instructions.rs</code>):</p>
+<table>
+<thead>
+<tr>
+<th>Verify (32-byte msg unless noted)</th>
+<th align="right">ns/iter</th>
+<th align="right">vs ed25519</th>
+<th align="right">Current CU price</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>ed25519</td>
+<td align="right">39,706</td>
+<td align="right">1.0x</td>
+<td align="right">80 × 30 = 2,400</td>
+</tr>
+<tr>
+<td>secp256r1</td>
+<td align="right">87,417</td>
+<td align="right">2.2x</td>
+<td align="right">160 × 30 = 4,800</td>
+</tr>
+<tr>
+<td>secp256k1</td>
+<td align="right">136,897</td>
+<td align="right">3.4x</td>
+<td align="right">223 × 30 = 6,690</td>
+</tr>
+<tr>
+<td>ML-DSA-44</td>
+<td align="right">95,609</td>
+<td align="right">2.4x</td>
+<td align="right">14,400</td>
+</tr>
+<tr>
+<td>ML-DSA-44, 256-byte msg</td>
+<td align="right">95,740</td>
+<td align="right"></td>
+<td align="right">14,400</td>
+</tr>
+<tr>
+<td>ML-DSA-44, 32 KiB msg</td>
+<td align="right">161,964</td>
+<td align="right"></td>
+<td align="right">14,400</td>
+</tr>
+<tr>
+<td>ML-DSA-65</td>
+<td align="right">148,757</td>
+<td align="right">3.7x</td>
+<td align="right">14,400</td>
+</tr>
+<tr>
+<td>ML-DSA-87</td>
+<td align="right">236,751</td>
+<td align="right">6.0x</td>
+<td align="right">14,400</td>
+</tr>
+</tbody></table>
+<pre><code class="language-rust">// cost-model/src/block_cost_limits.rs
+pub const MLDSA_VERIFY_COST: u64 = COMPUTE_UNIT_TO_US_RATIO * 480; // = 14,400
+</code></pre>
+<ul>
+<li><strong>Pricing.</strong> One flat price per signature, sized for the most expensive set (ed25519&#39;s 80 × ~6.0). This overprices ML-DSA-44 by about 2.5x, deliberately on the conservative side.</li>
+<li><strong>Counting.</strong> <code>runtime-transaction</code> counts signatures from <code>data[0]</code> of every instruction whose program id is the ML-DSA id, the same way as for the other precompiles. The count is kept in a new field <code>num_mldsa_instruction_signatures</code> (on <code>PrecompileSignatureDetails</code> / <code>CachedTransactionMeta</code>), because <code>solana_message::TransactionSignatureDetails</code> is an external type with fixed counters. It is exposed through <code>TransactionMeta::num_mldsa_instruction_signatures()</code>.</li>
+<li><strong>Charging.</strong> <code>CostModel::get_signature_cost</code> adds <code>num_mldsa × MLDSA_VERIFY_COST</code>. The test <code>test_cost_model_mldsa_signature_cost</code> checks that three ML-DSA signatures plus one ed25519 signature are charged <code>SIGNATURE_COST + ED25519_VERIFY_STRICT_COST + 3 × 14,400</code>.</li>
+<li><strong>Metric.</strong> <code>CostTracker</code> reports <code>mldsa_instruction_signature_count</code>.</li>
+<li><strong>Counting is not gated.</strong> As for the other precompiles, counting reads the raw <code>data[0]</code> byte and does not check the feature gate or the record contents. A transaction that claims up to 255 signatures is charged block cost for 255 and then fails at execution. This matches existing precompile behaviour.</li>
+<li><strong>Fees.</strong> X1&#39;s fee is compute-unit based (<code>fee/src/lib.rs</code>: base fee = CU × <code>BASE_FEE_MULTIPLIER</code> (10), floor <code>MINIMUM_BASE_FEE</code> = 1,500 when <code>enforce_minimum_transaction_fee</code> is active). It does <strong>not</strong> look at precompile signature counts, for any precompile. The ML-DSA id is not in the fee builtins list, so like secp256r1 it is charged as a non-builtin instruction: its CU limit is the default per-instruction limit or what the transaction requests. In a v1 transaction that is <code>compute_unit_limit</code> in the config. See open issue 4 in §16.</li>
+</ul>
+<h3 id="design-102-transaction-size-what-fits">10.2 Transaction size: what fits</h3><figure><svg viewBox="0 0 920 350" role="img" aria-label="Measured v1 transaction sizes" class="diagram">
+<text x="10" y="20" class="t-h">Measured v1 transaction sizes (bytes; axis starts at 3,900)</text>
+<text x="10" y="55" class="t-sm2">A  ML-DSA-44 only</text>
+<rect x="230" y="40" width="99.8" height="20" rx="3" class="bar-ok"/>
+<text x="810" y="55" class="t-sm2">3,970 fits</text>
+<text x="10" y="85" class="t-sm2">B  + minimal consumer</text>
+<rect x="230" y="70" width="209.5" height="20" rx="3" class="bar-ok"/>
+<text x="810" y="85" class="t-sm2">4,047 fits</text>
+<text x="10" y="115" class="t-sm2">C  + vault ix (vault + sysvar)</text>
+<rect x="230" y="100" width="256.5" height="20" rx="3" class="bar-ok"/>
+<text x="810" y="115" class="t-sm2">4,080 fits</text>
+<text x="10" y="145" class="t-sm2">D  msg inside vault ix</text>
+<rect x="230" y="130" width="245.1" height="20" rx="3" class="bar-ok"/>
+<text x="810" y="145" class="t-sm2">4,072 fits</text>
+<text x="10" y="175" class="t-sm2">G  C + 14 B context</text>
+<rect x="230" y="160" width="276.4" height="20" rx="3" class="bar-ok"/>
+<text x="810" y="175" class="t-sm2">4,094 fits</text>
+<text x="10" y="205" class="t-sm2">H  + recipient account</text>
+<rect x="230" y="190" width="303.5" height="20" rx="3" class="bar-bad"/>
+<text x="810" y="205" class="t-sm2">4,113 ✗ too large</text>
+<text x="10" y="235" class="t-sm2">I  H + 14 B context</text>
+<rect x="230" y="220" width="323.5" height="20" rx="3" class="bar-bad"/>
+<text x="810" y="235" class="t-sm2">4,127 ✗ too large</text>
+<text x="10" y="265" class="t-sm2">E  + ed25519 precompile ix</text>
+<rect x="230" y="250" width="356.2" height="20" rx="3" class="bar-bad"/>
+<text x="810" y="265" class="t-sm2">4,150 ✗ too large</text>
+<text x="10" y="295" class="t-sm2">F  E + vault ix</text>
+<rect x="230" y="280" width="513.0" height="20" rx="3" class="bar-bad"/>
+<text x="810" y="295" class="t-sm2">4,260 ✗ too large</text>
+<line x1="509.3" y1="32" x2="509.3" y2="310" class="limit"/>
+<text x="513.3" y="320" class="t-sm">v1 limit 4,096</text>
+</svg><figcaption>Figure 3. Measured serialized sizes (wincode) of signed v1 transactions; A and B are asserted by bank tests.</figcaption></figure>
+<p>Limits in this repo:</p>
+<ul>
+<li>Legacy and v0 transactions: <code>PACKET_DATA_SIZE</code> = <strong>1232</strong> bytes.</li>
+<li>v1 transactions (SIMD-0385, feature <code>enable_tx_v1</code> = <code>4uvXM3get2DpA9KpNCXuLWvE5GAu87YYdR12mwQMQYHv</code>): <code>solana_message::v1::MAX_TRANSACTION_SIZE</code> = <strong>4096</strong> bytes.<ul>
+<li>Bank: <code>verify_transaction_with_serialized_message</code> allows 4096 for v1 when the gate is active.</li>
+<li>TPU and TPU-forward QUIC endpoints: <code>max_stream_data_bytes = 4096</code> (<code>validator/src/commands/run/execute.rs</code>).</li>
+</ul>
+</li>
+</ul>
+<p><strong>Legacy / v0: nothing fits.</strong> A bare ML-DSA-44 signature alone (2420 bytes) exceeds 1232.</p>
+<p><strong>v1: exactly one ML-DSA-44 verification with its key inline.</strong> Measured serialized sizes (<code>wincode::serialized_size</code> of a signed <code>VersionedTransaction::V1</code> with one Ed25519 fee payer, a 32-byte message, empty context, and a config setting <code>compute_unit_limit</code> and <code>loaded_accounts_data_size_limit</code>; v1 defaults both to 0, so a real transaction must set them):</p>
+<table>
+<thead>
+<tr>
+<th>Case</th>
+<th>Instructions</th>
+<th align="right">Size (bytes)</th>
+<th>Fits 4096?</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>A</td>
+<td>ML-DSA-44 only (bank test <code>test_mldsa_precompile_transaction_size</code>)</td>
+<td align="right"><strong>3970</strong></td>
+<td>yes, 126 left</td>
+</tr>
+<tr>
+<td>B</td>
+<td>A + minimal consumer (program + 1 writable account + 8 data bytes); also in the bank test</td>
+<td align="right"><strong>4047</strong></td>
+<td>yes, 49 left</td>
+</tr>
+<tr>
+<td>C</td>
+<td>A + vault-style consumer (program + vault account + instructions sysvar + 8 data bytes)</td>
+<td align="right"><strong>4080</strong></td>
+<td>yes, 16 left</td>
+</tr>
+<tr>
+<td>D</td>
+<td>ML-DSA-44 referencing a 32-byte message stored in the vault instruction (vault account + instructions sysvar)</td>
+<td align="right"><strong>4072</strong></td>
+<td>yes, 24 left</td>
+</tr>
+<tr>
+<td>E</td>
+<td>A + separate ed25519 precompile instruction (own copy of the message)</td>
+<td align="right"><strong>4150</strong></td>
+<td><strong>no</strong></td>
+</tr>
+<tr>
+<td>F</td>
+<td>E + vault-style consumer</td>
+<td align="right"><strong>4260</strong></td>
+<td><strong>no</strong></td>
+</tr>
+<tr>
+<td>G</td>
+<td>C with a 14-byte context (<code>x1-pq-vault:v1</code>)</td>
+<td align="right"><strong>4094</strong></td>
+<td>yes, 2 left</td>
+</tr>
+<tr>
+<td>H</td>
+<td>A + vault-style consumer with a third account (e.g. a recipient), no context</td>
+<td align="right"><strong>4113</strong></td>
+<td><strong>no</strong></td>
+</tr>
+<tr>
+<td>I</td>
+<td>H with a 14-byte context</td>
+<td align="right"><strong>4127</strong></td>
+<td><strong>no</strong></td>
+</tr>
+</tbody></table>
+<p>A and B are asserted by the bank test. C–I were measured for this document with a scratch binary built against <code>x1-mldsa-program</code> and the workspace&#39;s locked <code>solana-message 4.1.1</code> / <code>solana-transaction 4.1.1</code>. The same harness reproduces A = 3970 and B = 4047.</p>
+<p>Consequences:</p>
+<ul>
+<li><p><strong>ML-DSA-65 (5261 bytes of pk + sig) and ML-DSA-87 (signature alone 4627) do not fit at all.</strong></p>
+</li>
+<li><p><strong>Hybrid Ed25519 + ML-DSA must use the native transaction signature for the Ed25519 half</strong>: the vault requires its Ed25519 owner to be an <code>is_signer</code> of the transaction. A second ed25519 <em>precompile</em> instruction does not fit next to a full ML-DSA-44 verification (E, F). The precompile test <code>test_hybrid_ed25519_and_mldsa_same_message</code> shows the two precompiles can share message bytes. That only becomes usable once transactions are larger.</p>
+</li>
+<li><p>Moving the 32-byte message into the consumer&#39;s instruction saves its duplicate (D vs C).</p>
+</li>
+<li><p>Splitting key and signature across instructions does not help: every byte still has to be in the same transaction.</p>
+</li>
+<li><p><strong>v1 has no address lookup tables</strong> (per the <code>solana-message</code> v1 module docs). Every extra account costs 32 bytes, plus one index byte per instruction reference. With a full ML-DSA-44 verification, the consuming instruction can therefore reference <strong>at most the fee payer, the vault account and the instructions sysvar</strong> (C, D, G). A vault transfer to a <em>third-party</em> recipient account does not fit (H, I). Practical flows today:</p>
+<ul>
+<li>withdraw to the owner (the fee payer, already in the account list);</li>
+<li>change policy;</li>
+<li>rotate key (register the new key&#39;s 32-byte hash, not the 1,312-byte key).</li>
+</ul>
+<p>Paying a third party takes two transactions (vault → owner, then owner → recipient). The second leg is protected by Ed25519 only.</p>
+</li>
+</ul>
+<h2 id="design-11-rpc-and-client-changes-needed">11. RPC and client changes needed</h2>
+<table>
+<thead>
+<tr>
+<th>Component</th>
+<th>Today</th>
+<th>Needed</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>TPU / TPU-forward (QUIC)</td>
+<td>Accepts 4096-byte v1 streams. Sigverify drops v1 until <code>enable_tx_v1</code> is active.</td>
+<td>Nothing. Clients can send v1 ML-DSA transactions straight to the leader&#39;s TPU (e.g. <code>tpu-client-next</code>).</td>
+</tr>
+<tr>
+<td>JSON-RPC <code>sendTransaction</code> / <code>simulateTransaction</code></td>
+<td><code>rpc/src/rpc.rs::decode_and_deserialize</code> rejects anything larger than <code>PACKET_DATA_SIZE</code> (1232), with golden encoded limits <code>MAX_BASE58_SIZE = 1683</code> and <code>MAX_BASE64_SIZE = 1644</code>.</td>
+<td><strong>Follow-up (not in this PR):</strong> allow up to <code>v1::MAX_TRANSACTION_SIZE</code> for v1 transactions, recompute the base58/base64 limits for 4096 bytes, and make sure the RPC&#39;s preflight/sanitize path accepts v1 end to end (not verified in this work).</td>
+</tr>
+<tr>
+<td>RPC transaction forwarding</td>
+<td>Forwards to the TPU.</td>
+<td>Must forward v1 packets of up to 4096 bytes (to verify).</td>
+</tr>
+<tr>
+<td>Transaction-status / explorer parsers</td>
+<td>No parser for the new program id.</td>
+<td>Optional: a parsed instruction view (<code>parameter_set</code>, offsets, key fingerprint).</td>
+</tr>
+<tr>
+<td>Client SDKs</td>
+<td><code>x1-mldsa-program</code> (Rust) exists.</td>
+<td>TypeScript builder: reference implementation in <code>WALLET_API.md</code> (PROPOSED package). v1 transaction building in JS SDKs: to be checked per SDK.</td>
+</tr>
+</tbody></table>
+<h2 id="design-12-errors">12. Errors</h2>
+<p><code>PrecompileError</code> (from <code>solana-precompile-error</code> 3.0.0) is converted with <code>InstructionError::from</code> (via <code>ToPrimitive</code>) into <code>InstructionError::Custom(n)</code>, where <code>n</code> is the variant&#39;s discriminant:</p>
+<table>
+<thead>
+<tr>
+<th align="right"><code>Custom(n)</code></th>
+<th><code>PrecompileError</code></th>
+<th>Raised by the ML-DSA verifier when</th>
+</tr>
+</thead>
+<tbody><tr>
+<td align="right">0</td>
+<td><code>InvalidPublicKey</code></td>
+<td>not reachable in practice (pk length fixed in pass 1)</td>
+</tr>
+<tr>
+<td align="right">1</td>
+<td><code>InvalidRecoveryId</code></td>
+<td>never (secp256k1 only)</td>
+</tr>
+<tr>
+<td align="right">2</td>
+<td><code>InvalidSignature</code></td>
+<td>malformed signature encoding, or verification failure</td>
+</tr>
+<tr>
+<td align="right">3</td>
+<td><code>InvalidDataOffsets</code></td>
+<td>unknown parameter set; reserved ≠ 0; context_size &gt; 255; instruction index out of range; referenced bytes out of bounds</td>
+</tr>
+<tr>
+<td align="right">4</td>
+<td><code>InvalidInstructionDataSize</code></td>
+<td>data &lt; 2 bytes; <code>num_signatures</code> 0 or &gt; 8; padding ≠ 0; data shorter than the offsets table</td>
+</tr>
+</tbody></table>
+<p>Observed in the bank test: a tampered signature fails with <code>TransactionError::InstructionError(0, InstructionError::Custom(2))</code>. With the gate off, the error is <code>ProgramAccountNotFound</code>.</p>
+<p>The SDK builders have their own client-side errors (<code>MlDsaInstructionError</code>): <code>InvalidPublicKeyLength</code>, <code>InvalidSignatureLength</code>, <code>ContextTooLong</code>, <code>DataTooLarge</code>, <code>InvalidNumberOfSignatures</code>.</p>
+<h2 id="design-13-security-considerations">13. Security considerations</h2>
+<ol>
+<li><p><strong>The precompile only says &quot;these bytes verify&quot;.</strong> It does not say which key the consuming program trusts. A consuming program <strong>must</strong> introspect the instructions sysvar and check all of the following:</p>
+<ul>
+<li>the ML-DSA instruction&#39;s program id is <code>MLDSASigVerify111…</code>;</li>
+<li><code>num_signatures</code> and the offsets record it relies on;</li>
+<li><code>parameter_set</code> is the one the vault expects;</li>
+<li>the public key bytes the record points at equal the vault&#39;s stored key, or its hash;</li>
+<li>the message bytes equal the exact payload the program expects, bound to program id, vault, action, amount/recipient and a nonce;</li>
+<li>the context equals the program&#39;s fixed context.</li>
+</ul>
+<p>Checking the offsets&#39; <em>instruction indexes</em> matters: the record can point at bytes in any instruction. This is the same class of pitfall as with ed25519 introspection. A reference checker is future work (§17).</p>
+</li>
+<li><p><strong>Replay.</strong> ML-DSA signatures are not bound to a transaction. The signed message must include a vault nonce or sequence number, or a recent blockhash/slot, plus the vault address and the program id. The program has to enforce it.</p>
+</li>
+<li><p><strong>Signature malleability.</strong> For a given key and message, several valid ML-DSA signatures can exist (hedged signing). Never use the signature bytes as a unique identifier or a replay key.</p>
+</li>
+<li><p><strong>Strictness.</strong> <code>sigDecode</code> rejects non-canonical hints and out-of-range <code>z</code>. Public keys need no validation. Behaviour is pinned by <code>ml-dsa = &quot;=0.1.2&quot;</code> and checked against NIST ACVP vectors. Upgrading the crate is a consensus change that must be gated.</p>
+</li>
+<li><p><strong>Determinism.</strong> The verifier has no randomness and no floating point, and is <code>no_std</code> with <code>forbid(unsafe_code)</code> upstream. Rejection of malformed input does not depend on the order in which validators verify (pass 1 checks everything first).</p>
+</li>
+<li><p><strong>Side channels.</strong> Verification uses only public data. The only RustSec advisory for <code>ml-dsa</code> (RUSTSEC-2025-0144, a timing issue in <em>signing</em>) is fixed in the pinned version and does not apply to verification.</p>
+</li>
+<li><p><strong>DoS.</strong> Up to 8 signatures per instruction, and block cost of 14,400 CU per claimed signature. Fee-side pricing is weak today (§16, item 4).</p>
+</li>
+<li><p><strong>Supply chain.</strong> New crates (all RustCrypto, Apache-2.0/MIT): <code>ml-dsa 0.1.2</code>, <code>module-lattice 0.2.4</code>, <code>shake 0.1.0</code>, <code>sponge-cursor 0.1.0</code>, <code>keccak 0.2.2</code>, <code>signature 3.0.0</code>. Advisories were checked by hand against rustsec/advisory-db. <code>ci/do-audit.sh</code> was not run.</p>
+</li>
+<li><p><strong>The fee payer stays Ed25519.</strong> In a post-CRQC world an attacker could drain <em>fee payer</em> balances, but not vault assets guarded by ML-DSA. Vault designs should let any fee payer or relayer submit transactions (see <code>WHITEPAPER.md</code>).</p>
+</li>
+</ol>
+<h2 id="design-14-testing">14. Testing</h2>
+<table>
+<thead>
+<tr>
+<th>Suite</th>
+<th>Result on the branch</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>cargo test -p x1-mldsa-program</code></td>
+<td>7 passed: id, sizes vs crate, parameter-set round-trip, offsets byte layout, builder errors, builder layout</td>
+</tr>
+<tr>
+<td><code>cargo test -p agave-precompiles --features agave-unstable-api</code></td>
+<td>38 passed (12 new ML-DSA tests)</td>
+</tr>
+<tr>
+<td><code>cargo test -p solana-runtime-transaction --features agave-unstable-api</code></td>
+<td>31 passed (3 new)</td>
+</tr>
+<tr>
+<td><code>cargo test -p solana-cost-model --features agave-unstable-api</code></td>
+<td>48 passed (1 new)</td>
+</tr>
+<tr>
+<td><code>cargo test -p agave-reserved-account-keys --features agave-unstable-api</code></td>
+<td>3 passed (1 new)</td>
+</tr>
+<tr>
+<td><code>cargo test -p agave-feature-set --features agave-unstable-api</code></td>
+<td>296 passed</td>
+</tr>
+<tr>
+<td><code>cargo test -p solana-runtime --lib mldsa</code></td>
+<td>2 passed</td>
+</tr>
+<tr>
+<td><code>cargo test -p solana-runtime --lib test_bank_hash_consistency</code></td>
+<td>4 passed</td>
+</tr>
+</tbody></table>
+<p>The 12 ML-DSA precompile tests cover:</p>
+<ul>
+<li>NIST ACVP sigVer (14 vectors, 4 valid / 10 invalid) and keyGen (3 vectors) KATs;</li>
+<li>every parameter set × {empty, short, 255-byte} context, plus an empty message;</li>
+<li>wrong message, key or context, a dropped context, a tampered signature, and all-zero / all-0xFF signatures;</li>
+<li>a 44 signature reinterpreted as 65;</li>
+<li>header errors and offsets errors, with offsets checked before verification;</li>
+<li>multiple signatures across instructions;</li>
+<li>hybrid ed25519 + ML-DSA over the same bytes;</li>
+<li>a <code>Signer</code>-trait (randomized) signature;</li>
+<li>feature gate on/off.</li>
+</ul>
+<p>In this sandbox, 15 snapshot-archive tests in the full runtime lib suite fail with ENOMEM (memlock limit). They fail identically on the base commit. Not run: workspace-wide suites, local-cluster, frozen-abi, <code>ci/do-audit.sh</code>.</p>
+<p>Additional check for these docs: the TypeScript reference builder in <code>WALLET_API.md</code> was run against bytes produced by the Rust crate. It is byte-identical for <code>new_mldsa_instruction_with_signature</code> and <code>offsets_to_mldsa_instruction</code>. <code>@noble/post-quantum</code> 0.5.2 <code>ml_dsa44.keygen(seed)</code> and deterministic <code>sign(…, {context, extraEntropy:false})</code> also reproduce RustCrypto&#39;s <code>from_seed</code> public key and <code>sign_deterministic</code> signature exactly.</p>
+<h2 id="design-15-rollout-and-activation-plan">15. Rollout and activation plan</h2>
+<ol>
+<li><strong>Before merge:</strong> replace the feature id with a keypair held by X1 feature-activation custody (§16, item 1), and run CI (nightly fmt, audit, frozen-abi).</li>
+<li><strong>Release</strong> the gated code in a validator release. Wait until a supermajority of stake runs it.</li>
+<li><strong>Testnet:</strong> activate <code>enable_tx_v1</code> (prerequisite, as no ML-DSA transaction fits otherwise), then <code>enable_mldsa_precompile</code>. Exercise with TPU-direct submission and a reference vault program.</li>
+<li><strong>RPC follow-up:</strong> ship the v1 RPC size increase (§11) so wallets can use ordinary RPC.</li>
+<li><strong>Mainnet:</strong> activate after testnet soak and an external review of the verifier integration.</li>
+</ol>
+<p>The two gates are independent. <code>enable_mldsa_precompile</code> without <code>enable_tx_v1</code> is safe but useless, since no transaction can carry a signature.</p>
+<h2 id="design-16-open-issues">16. Open issues</h2>
+<ol>
+<li><strong>Feature id ownership.</strong> <code>7SRDB38V…ferb</code> comes from a locally generated keypair. Swap in a custody-held key before merge.</li>
+<li><strong>RPC 1232-byte cap</strong> on <code>sendTransaction</code>/<code>simulateTransaction</code> (§11).</li>
+<li><strong>Only ML-DSA-44 fits</strong>, with 2–126 bytes of headroom depending on the consumer (§10.2). A vault instruction can reference only the fee payer, the vault and the instructions sysvar. A third-party recipient does not fit (cases H, I).</li>
+<li><strong>Fees do not price precompile verification.</strong> X1&#39;s CU-based fee ignores precompile signature counts (ed25519 is even a zero-CU builtin). A transaction with a tiny CU limit can buy up to 8 verifications for the minimum fee (in practice 1 today because of size). Consider adding <code>num_mldsa × MLDSA_VERIFY_COST</code>-derived CU to <code>fee::get_transaction_cost</code>, behind a gate.</li>
+<li><strong>Flat pricing.</strong> It overprices ML-DSA-44 about 2.5x. See per-parameter pricing in §17.</li>
+<li>Nightly <code>rustfmt</code> import ordering may differ (stable fmt was used).</li>
+<li>No transaction-status/explorer parser for the program id.</li>
+<li>Only a subset of ACVP vectors is vendored (14 sigVer + 3 keyGen of the full sets).</li>
+<li><code>ci/do-audit.sh</code> / <code>cargo deny</code> not run.</li>
+</ol>
+<h2 id="design-17-future-work">17. Future work</h2>
+<ul>
+<li><strong><code>sol_mldsa_verify</code> syscall with account-stored keys (PROPOSED, needs a SIMD).</strong> A syscall callable from BPF programs could verify against a public key the program reads from an account, or a key whose hash is stored there. The transaction then carries only signature + message: ML-DSA-44 2420 bytes, leaving about 1.6 KB in a v1 transaction. Larger sets become reachable together with bigger transactions or buffer accounts. The precompile cannot do this (§9.3).</li>
+<li><strong>Per-parameter-set pricing.</strong> Read each record&#39;s <code>parameter_set</code> during signature counting and price 44/65/87 separately, e.g. about 200/310/480 × 30 CU based on the measured ratios. Needs a new counter shape and a gate.</li>
+<li><strong>Hybrid PQ vault program (PROPOSED).</strong> A reference on-chain program with:<ul>
+<li>a vault PDA holding the vault account&#39;s SOL and token accounts;</li>
+<li>a policy of Ed25519-only (legacy), <strong>Ed25519 AND ML-DSA</strong> (default), or ML-DSA-only (emergency);</li>
+<li>a nonce, domain-separated messages and a fixed context;</li>
+<li>a reference instruction-sysvar checker (§13.1);</li>
+<li>key rotation signed by the current ML-DSA key.</li>
+</ul>
+</li>
+<li><strong>Larger v1 transactions</strong> (protocol change: QUIC stream limits, sigverify/banking buffers, shred packing). The instruction format already handles 65/87 with u16 offsets.</li>
+<li><strong>Buffer-account staging</strong> for keys or signatures that are too large, combined with the syscall.</li>
+<li>Explorer/RPC parsed instruction support; full ACVP vector set; external audit.</li>
+</ul>
+</section><section id="whitepaper" class="doc"><h1 id="whitepaper-post-quantum-security-for-x1">Post-quantum security for X1</h1>
+<h3 id="whitepaper-opt-in-ml-dsa-vaults-and-hybrid-signatures">Opt-in ML-DSA vaults and hybrid signatures</h3>
+<p><em>Version 0.1 (draft, 2026-12-05). This paper describes the ML-DSA precompile implemented on branch <code>feat/mldsa-precompile</code> (x1-labs/tachyon PR #62) and the migration design built around it. Components not yet implemented are marked <strong>PROPOSED</strong>. Statements about other blockchains are summaries of public proposals as reported at the time of writing. They were not independently verified and may be out of date.</em></p>
+<hr>
+<h2 id="whitepaper-1-the-problem">1. The problem</h2>
+<p>Every X1 account is controlled by an Ed25519 key, and an account&#39;s address <em>is</em> its Ed25519 public key. Ed25519 is secure against classical computers. Against a large, fault-tolerant quantum computer running Shor&#39;s algorithm, it is not: such a machine could compute the private key from the public key.</p>
+<p>No one knows when, or whether, such a machine will exist. Two facts still make it worth acting now:</p>
+<ol>
+<li><strong>Every public key is already published.</strong> On Bitcoin, coins in some output types stay hidden behind a hash until spent. On X1, every account address is a raw public key. An attacker does not need to wait for a user to transact. The whole account set is already &quot;harvested&quot;.</li>
+<li><strong>Migration takes years.</strong> Wallets, custody providers, programs, exchanges and users all have to move, and assets have to physically move to new controls. That work must be finished before a cryptographically relevant quantum computer (CRQC) appears, not started when it does.</li>
+</ol>
+<p>The same model affects program upgrade authorities, token mint/freeze authorities, multisig members and stake authorities. All are Ed25519 keys.</p>
+<h2 id="whitepaper-2-design-goals">2. Design goals</h2>
+<table>
+<thead>
+<tr>
+<th>Goal</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Opt-in, non-breaking</strong></td>
+<td>Nothing changes for users who do nothing. No new transaction format, no change to consensus or vote signatures.</td>
+</tr>
+<tr>
+<td><strong>Standardized cryptography</strong></td>
+<td>Use NIST FIPS 204 ML-DSA, the primary standardized post-quantum signature, with its official test vectors.</td>
+</tr>
+<tr>
+<td><strong>Defense in depth</strong></td>
+<td>During the transition, require <em>both</em> the classical and the post-quantum signature (hybrid). A break of either alone is not enough.</td>
+</tr>
+<tr>
+<td><strong>Small consensus surface</strong></td>
+<td>A single, isolated, feature-gated verifier modeled on existing precompiles.</td>
+</tr>
+<tr>
+<td><strong>Honest about limits</strong></td>
+<td>Post-quantum signatures are large. State exactly what fits today, and what does not.</td>
+</tr>
+</tbody></table>
+<h2 id="whitepaper-3-the-approach">3. The approach</h2>
+<h3 id="whitepaper-31-building-block-the-ml-dsa-precompile-implemented">3.1 Building block: the ML-DSA precompile (implemented)</h3>
+<p>X1 adds a native program, <code>MLDSASigVerify11111111111111111111111111111</code>, that verifies ML-DSA signatures. It works exactly like the existing Ed25519 and secp256r1 signature-verification precompiles:</p>
+<ul>
+<li>A transaction includes an instruction to the precompile carrying <code>(public key, signature, message, context)</code>, or pointers to those bytes elsewhere in the transaction.</li>
+<li>The runtime verifies it. If verification fails, the whole transaction fails.</li>
+<li>Any on-chain program in the same transaction can read the instructions sysvar, see that this verification happened, and check that it was for the key and message the program expects.</li>
+</ul>
+<p>All three FIPS 204 parameter sets (ML-DSA-44, -65 and -87) are supported. The verifier is the RustCrypto <code>ml-dsa</code> crate, pinned to an exact version and tested against NIST ACVP vectors. The precompile is behind the feature gate <code>enable_mldsa_precompile</code> and does nothing until the cluster activates it.</p>
+<p>Measured cost on a development machine: one ML-DSA-44 verification takes about <strong>96 µs</strong>, roughly 2.4× an Ed25519 verification (~40 µs). ML-DSA-87 takes about 237 µs (6×). The cost model charges a flat 14,400 compute units of block cost per ML-DSA signature, sized for the most expensive set.</p>
+<h3 id="whitepaper-32-post-quantum-vaults-proposed">3.2 Post-quantum vaults (PROPOSED)</h3>
+<p>The precompile alone protects nothing. A program has to <em>require</em> it. The proposed design is a <strong>PQ vault program</strong>:</p>
+<ul>
+<li>A user creates a vault. It is a program-derived account (PDA) that holds SOL and owns the user&#39;s token accounts.</li>
+<li>At creation, the vault records:<ul>
+<li>the owner&#39;s Ed25519 key;</li>
+<li>the owner&#39;s ML-DSA public key (or its hash);</li>
+<li>a policy;</li>
+<li>a nonce.</li>
+</ul>
+</li>
+<li>Every withdrawal, transfer or policy change must come in a transaction that also contains an ML-DSA precompile instruction. That instruction must verify the vault&#39;s key over a message encoding <em>this exact action</em>: vault address, action, amount, recipient, nonce, and a fixed domain-separation context such as <code>x1-pq-vault:v1</code>.</li>
+</ul>
+<p>Policies:</p>
+<table>
+<thead>
+<tr>
+<th>Policy</th>
+<th>Requires</th>
+<th>Use</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>Ed25519AndMlDsa</code> <strong>(default)</strong></td>
+<td>The owner&#39;s Ed25519 key signs the transaction <strong>and</strong> a valid ML-DSA signature from the vault key</td>
+<td>The transition period. An attacker must break both schemes.</td>
+</tr>
+<tr>
+<td><code>MlDsaOnly</code></td>
+<td>Only the ML-DSA signature; any fee payer may submit</td>
+<td>Emergency mode if Ed25519 is considered broken. Also enables relayers.</td>
+</tr>
+<tr>
+<td><code>Ed25519Only</code></td>
+<td>Legacy behaviour</td>
+<td>Not recommended. Only for vaults not yet upgraded.</td>
+</tr>
+</tbody></table>
+<p><strong>Why hybrid uses the transaction signature.</strong> ML-DSA data is large. A v1 transaction (4,096 bytes) has room for one ML-DSA-44 verification and a small vault instruction (measured: 4,080 bytes with the vault account and the instructions sysvar). It has <strong>no</strong> room for an additional Ed25519 <em>precompile</em> instruction (measured: 4,150 bytes without even a vault instruction). The Ed25519 half of the hybrid therefore comes from the transaction&#39;s own native signature: the vault simply requires the owner key to be a signer.</p>
+<h3 id="whitepaper-33-why-the-fee-payer-can-stay-classical">3.3 Why the fee payer can stay classical</h3>
+<p>Every X1 transaction still needs an Ed25519 fee payer. In a post-CRQC world an attacker could forge the fee payer&#39;s signature and steal <em>the fee payer&#39;s</em> balance. Vault assets would still be safe, because moving them requires an ML-DSA signature the attacker cannot produce.</p>
+<p>Users in <code>MlDsaOnly</code> mode should therefore keep only small fee balances in Ed25519 accounts, or use a relayer.</p>
+<h2 id="whitepaper-4-what-fits-today-the-size-constraint">4. What fits today: the size constraint</h2>
+<table>
+<thead>
+<tr>
+<th></th>
+<th align="right">Public key</th>
+<th align="right">Signature</th>
+<th>Fits in a legacy/v0 tx (1,232 B)?</th>
+<th>Fits in a v1 tx (4,096 B)?</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Ed25519</td>
+<td align="right">32</td>
+<td align="right">64</td>
+<td>yes</td>
+<td>yes</td>
+</tr>
+<tr>
+<td>ML-DSA-44 (NIST cat. 2)</td>
+<td align="right">1,312</td>
+<td align="right">2,420</td>
+<td><strong>no</strong></td>
+<td><strong>one</strong>, with a small vault instruction</td>
+</tr>
+<tr>
+<td>ML-DSA-65 (cat. 3)</td>
+<td align="right">1,952</td>
+<td align="right">3,309</td>
+<td>no</td>
+<td>no</td>
+</tr>
+<tr>
+<td>ML-DSA-87 (cat. 5)</td>
+<td align="right">2,592</td>
+<td align="right">4,627</td>
+<td>no</td>
+<td>no</td>
+</tr>
+</tbody></table>
+<p>Implications:</p>
+<ol>
+<li><strong>v1 transactions are a prerequisite.</strong> X1&#39;s codebase includes the v1 transaction format (SIMD-0385, 4,096 bytes) behind its own feature gate <code>enable_tx_v1</code>. Both gates must be active.</li>
+<li><strong>ML-DSA-44 is the practical choice today.</strong> It targets NIST security category 2, defined by NIST as at least as hard to break as finding a SHA-256 collision. The higher sets are implemented and become usable without any format change once transactions are larger.</li>
+<li><strong>Vault instructions must be minimal.</strong> v1 transactions have no address lookup tables, and with an ML-DSA-44 verification inline there is room for exactly the fee payer, the vault and the instructions sysvar. Measured: 4,080 bytes, or 4,094 with a 14-byte context. Adding a recipient account gives 4,113 bytes, which does not fit. Withdraw-to-owner, policy changes and key rotation fit. A payment to a third party needs a second, Ed25519-only transaction, or the future syscall below.</li>
+<li><strong>RPC must catch up.</strong> Validators&#39; TPU ports already accept 4,096-byte transactions. The JSON-RPC <code>sendTransaction</code> endpoint still rejects anything over 1,232 bytes. Until a follow-up raises that limit, wallets must send ML-DSA transactions directly to the current leader&#39;s TPU over QUIC.</li>
+</ol>
+<p>A future <strong>syscall</strong> (PROPOSED, needs a SIMD) would let a program verify against a public key stored in an account. Transactions would then carry only the signature. That frees 1,312 bytes for ML-DSA-44, enough for recipients, token accounts and richer instructions, and opens a path to stronger parameter sets.</p>
+<h2 id="whitepaper-5-migration-path">5. Migration path</h2>
+<h3 id="whitepaper-51-for-users">5.1 For users</h3>
+<ol>
+<li><strong>Generate an ML-DSA key</strong> in a supporting wallet. The proposed derivation ties it to the existing recovery phrase, so no new backup is needed (see <code>WALLET_API.md</code>).</li>
+<li><strong>Create a PQ vault</strong> (hybrid policy by default). This is one transaction, signed by the user&#39;s existing Ed25519 key, that registers the ML-DSA public key hash.</li>
+<li><strong>Move assets into the vault.</strong> Deposits are ordinary transfers and need no ML-DSA signature.</li>
+<li><strong>Withdraw with both signatures.</strong> The wallet builds each vault transaction with the ML-DSA instruction automatically. The user approves once and the wallet produces both signatures. Today a withdrawal goes to the owner&#39;s own account, which is also the fee payer (see §4).</li>
+<li><strong>If Ed25519 is ever considered broken,</strong> switch the vault to <code>MlDsaOnly</code>. That switch itself requires an ML-DSA signature, so an attacker cannot do it. Withdrawals then go to whichever fee-payer account submits the transaction, ideally a fresh one.</li>
+</ol>
+<p><strong>Timing matters.</strong> Migration must complete <em>before</em> an adversary can break Ed25519. Once a key is breakable, anything still under Ed25519-only control can be stolen. That includes the &quot;create vault and move assets&quot; step itself.</p>
+<h3 id="whitepaper-52-for-assets-and-programs">5.2 For assets and programs</h3>
+<p>&quot;Fits today&quot; means: in one v1 transaction alongside an inline ML-DSA-44 verification, given that v1 has no lookup tables and each extra account costs 32 bytes (measured budget in <code>DESIGN.md</code> §10.2).</p>
+<table>
+<thead>
+<tr>
+<th>Asset / authority</th>
+<th>Path</th>
+<th>Fits today?</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>SOL balances</td>
+<td>Transfer into the vault PDA. Withdraw to the owner/fee payer.</td>
+<td><strong>Yes</strong> (4,080–4,094 bytes)</td>
+</tr>
+<tr>
+<td>SPL tokens</td>
+<td>Token accounts owned by the vault PDA, moved by the vault program via CPI to the token program.</td>
+<td><strong>No.</strong> Needs the token program and two token accounts. Custody works (deposits are ordinary transfers), but PQ-authorized withdrawal needs the syscall (§7, phase 5) or larger transactions.</td>
+</tr>
+<tr>
+<td>Token mint / freeze authorities</td>
+<td>Authority set to a vault PDA or a PQ-aware multisig program.</td>
+<td><strong>No</strong> (same reason). Holding the authority works. Exercising it under ML-DSA needs phase 5.</td>
+</tr>
+<tr>
+<td>Program upgrade authorities</td>
+<td>Upgrade authority set to a PQ vault PDA.</td>
+<td><strong>No.</strong> An upgrade CPI references several accounts. Phase 5.</td>
+</tr>
+<tr>
+<td>Stake accounts</td>
+<td>Staker/withdrawer authority set to a vault PDA (stake authorities may be PDAs signing via CPI).</td>
+<td><strong>No.</strong> Phase 5.</td>
+</tr>
+<tr>
+<td>Validator vote / identity keys</td>
+<td><strong>Not covered.</strong> Consensus signatures stay Ed25519. A separate, longer-term research topic.</td>
+<td>—</td>
+</tr>
+</tbody></table>
+<p><strong>Read this table carefully.</strong> Today&#39;s precompile secures <strong>SOL vaults</strong>. Everything else can be <em>parked</em> under a PQ vault, but using it under post-quantum authorization requires the account-stored-key syscall (which saves 1,312 bytes per transaction) or larger transactions. That is why the syscall is the highest-priority follow-up.</p>
+<h3 id="whitepaper-53-for-wallets-and-dapps">5.3 For wallets and dApps</h3>
+<ul>
+<li>Wallets implement ML-DSA key derivation and signing, v1 transaction building, and TPU or (later) RPC submission. A wallet-standard extension (<code>x1:mldsa</code>, PROPOSED) lets dApps request ML-DSA signatures without handling keys.</li>
+<li>dApps that interact with vault-held assets go through the vault program&#39;s CPI interface.</li>
+</ul>
+<h2 id="whitepaper-6-how-this-compares-to-other-chains">6. How this compares to other chains</h2>
+<p>These are summaries of public proposals as reported. They are not endorsements, and the details may have changed.</p>
+<h3 id="whitepaper-61-bitcoin-bip-360-and-related">6.1 Bitcoin (BIP-360 and related)</h3>
+<ul>
+<li>As reported, <strong>BIP-360</strong> was merged into the BIPs repository as a <em>draft</em> in early 2026. It was originally titled &quot;Pay to Quantum Resistant Hash&quot; (P2QRH), and public discussion shows later renames of the proposed output type (reports mention &quot;Pay-to-Merkle-Root&quot; and &quot;Pay-to-Tapscript-Hash&quot;). It defines a new Taproot-like output type <strong>without the quantum-vulnerable key-path spend</strong>. As reported, it does <strong>not</strong> itself mandate a post-quantum signature algorithm. A companion proposal (reported as BIP-361) discusses a more aggressive migration timeline.</li>
+<li>No activation is reported. Inclusion in the BIPs repository documents a proposal and does not mean adoption.</li>
+<li><strong>Similarities:</strong> Bitcoin&#39;s approach is also <em>opt-in</em> with migration. Users move coins to a new output type, much as X1 users move assets into a PQ vault. Both face the same timing problem: funds that are not migrated stay exposed.</li>
+<li><strong>Differences:</strong> X1 can add verification natively through a feature-gated precompile and enforce policy in ordinary programs, without a new address type. Bitcoin&#39;s hashed outputs hide public keys until spend. X1 addresses are public keys, so for X1 migration <em>into</em> a PQ-controlled account is the only protection.</li>
+</ul>
+<h3 id="whitepaper-62-ethereum">6.2 Ethereum</h3>
+<ul>
+<li>As reported, the Ethereum Foundation has a dedicated post-quantum effort (pq.ethereum.org). Public drafts include <strong>EIP-8051</strong> (an ML-DSA verification precompile) and <strong>EIP-8052</strong> (a Falcon verification precompile). A later draft, <strong>EIP-8355</strong>, argues for covering ML-DSA-44, -65 and -87 rather than only ML-DSA-44. Ethereum&#39;s stated direction leans on <strong>account abstraction</strong> so accounts can choose their own signature schemes. Timelines reported for core PQ infrastructure run to around 2029. These are planning targets.</li>
+<li><strong>Similarities:</strong> The X1 design is closely analogous: a verification precompile plus programmable accounts (vault programs, much like smart accounts) that decide which signatures to require.</li>
+<li><strong>Differences:</strong> Ethereum&#39;s discussion weighs Falcon, whose signatures are much smaller (useful under tight size limits), against ML-DSA. X1 chose ML-DSA for this first step: it is NIST&#39;s primary standard and has a mature, <code>no_std</code>, <code>unsafe</code>-free Rust implementation. A Falcon (FN-DSA) precompile could be a later addition if its standard (FIPS 206) is finalized and size pressure demands it.</li>
+</ul>
+<h2 id="whitepaper-7-roadmap">7. Roadmap</h2>
+<table>
+<thead>
+<tr>
+<th>Phase</th>
+<th>Contents</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>0</td>
+<td>ML-DSA precompile, feature gate, cost model, SDK crate, tests (NIST KATs)</td>
+<td><strong>Implemented</strong> (PR #62, gate inactive)</td>
+</tr>
+<tr>
+<td>1</td>
+<td>Custody-held feature key, CI hardening, external review</td>
+<td>To do</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Testnet: activate <code>enable_tx_v1</code>, then <code>enable_mldsa_precompile</code>. TPU-direct client tooling.</td>
+<td>PROPOSED</td>
+</tr>
+<tr>
+<td>3</td>
+<td>RPC accepts 4,096-byte v1 transactions. TypeScript SDK and wallet-standard <code>x1:mldsa</code> extension. Reference <strong>PQ vault program</strong>.</td>
+<td>PROPOSED</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Mainnet activation. Wallet rollout. Migration campaign for authorities (upgrade, mint, stake).</td>
+<td>PROPOSED</td>
+</tr>
+<tr>
+<td>5</td>
+<td><code>sol_mldsa_verify</code> syscall with account-stored keys. Per-parameter-set pricing. Fee-side pricing of precompile verification.</td>
+<td>PROPOSED (needs SIMD)</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Larger transactions (ML-DSA-65/87 inline), possibly native PQ transaction signatures; research on PQ consensus keys</td>
+<td>Research</td>
+</tr>
+</tbody></table>
+<h2 id="whitepaper-8-summary">8. Summary</h2>
+<p>X1 can start offering post-quantum protection <strong>now</strong>, without changing the transaction format or consensus. It adds an opt-in, feature-gated ML-DSA verifier and builds vault programs that require it, combined with the existing Ed25519 signature for defense in depth. Today&#39;s constraint is size:</p>
+<ul>
+<li>only ML-DSA-44 fits;</li>
+<li>only in v1 transactions;</li>
+<li>only with a minimal vault instruction, which in practice means PQ-authorized <strong>SOL</strong> withdrawals to the owner;</li>
+<li>only through direct TPU submission until RPC limits are raised.</li>
+</ul>
+<p>Tokens, authorities and stake can be parked under PQ vaults, but exercising them under ML-DSA needs the account-stored-key syscall or larger transactions. The roadmap addresses each of these steps in turn.</p>
+<hr>
+<p><em>References</em></p>
+<ul>
+<li>NIST FIPS 204, Module-Lattice-Based Digital Signature Standard: <a href="https://csrc.nist.gov/pubs/fips/204/final">https://csrc.nist.gov/pubs/fips/204/final</a></li>
+<li>BIP-360 discussion (bitcoindev mailing list): <a href="https://groups.google.com/g/bitcoindev/c/oQKezDOc4us">https://groups.google.com/g/bitcoindev/c/oQKezDOc4us</a></li>
+<li>Ethereum post-quantum: <a href="https://pq.ethereum.org/">https://pq.ethereum.org/</a> and <a href="https://ethereum.org/roadmap/security/quantum-resistance/">https://ethereum.org/roadmap/security/quantum-resistance/</a></li>
+<li>EIP-8051/8052 overview: <a href="https://pq.ethereum.org/blog/pq-precompiles-eip-8051-8052/">https://pq.ethereum.org/blog/pq-precompiles-eip-8051-8052/</a></li>
+<li>EIP-8355: <a href="https://eips.ethereum.org/EIPS/eip-8355">https://eips.ethereum.org/EIPS/eip-8355</a></li>
+<li>Implementation details: <code>DESIGN.md</code> (this directory)</li>
+</ul>
+</section><section id="wallet" class="doc"><h1 id="wallet-ml-dsa-wallet-support-api-specification">ML-DSA wallet support: API specification</h1>
+<p><em>Status: draft, 2026-12-05.</em></p>
+<p><strong>Implemented</strong> in the codebase (branch <code>feat/mldsa-precompile</code>, PR #62):</p>
+<ul>
+<li>the on-chain precompile;</li>
+<li>the Rust crate <code>x1-mldsa-program</code>.</li>
+</ul>
+<p>Everything else in this document is <strong>PROPOSED</strong>: the TypeScript SDK, the key derivation, the wallet-standard extension, the vault message format and the vault program interface. The TypeScript instruction builder in §4.2 is a reference implementation. It is not a published package, but it <strong>was verified byte-for-byte</strong> against the Rust crate (§4.2.1).</p>
+<p>Legend: ✅ implemented · 🧪 reference code verified in this document · 📝 PROPOSED</p>
+<hr>
+<h2 id="wallet-1-overview">1. Overview</h2>
+<p>A wallet that supports X1 post-quantum vaults has to do five things:</p>
+<ol>
+<li><strong>Generate and store</strong> an ML-DSA key (📝 §2).</li>
+<li><strong>Sign</strong> messages with ML-DSA, with a context string (🧪 §4.3).</li>
+<li><strong>Build</strong> the precompile instruction that carries public key, signature, context and message (✅ Rust §6, 🧪 TS §4.2).</li>
+<li><strong>Build a v1 transaction</strong> (4,096 bytes) containing that instruction plus the consuming program&#39;s instruction (📝 §4.5). Legacy/v0 transactions (1,232 bytes) cannot carry any ML-DSA signature.</li>
+<li><strong>Submit</strong> it, for now <strong>directly to the leader&#39;s TPU over QUIC</strong>. JSON-RPC <code>sendTransaction</code> still rejects transactions larger than 1,232 bytes; a follow-up will raise the limit (📝 §4.6).</li>
+</ol>
+<h3 id="wallet-prerequisites-on-the-cluster">Prerequisites on the cluster</h3>
+<ul>
+<li>Feature <code>enable_tx_v1</code> (<code>4uvXM3get2DpA9KpNCXuLWvE5GAu87YYdR12mwQMQYHv</code>) is active.</li>
+<li>Feature <code>enable_mldsa_precompile</code> (<code>7SRDB38VRAiYsUmFEgroXDQPzvmRVouGbmyj7ms8ferb</code> on the PR branch; the id may change before merge) is active.</li>
+</ul>
+<h3 id="wallet-size-budget-measured-see-design-102">Size budget (measured, see DESIGN §10.2)</h3>
+<table>
+<thead>
+<tr>
+<th>Transaction content</th>
+<th align="right">Bytes</th>
+<th align="right">of 4,096</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>ML-DSA-44 verify only (32-byte msg, empty ctx)</td>
+<td align="right">3,970</td>
+<td align="right">126 left</td>
+</tr>
+<tr>
+<td>+ minimal consumer (1 account, 8 data bytes)</td>
+<td align="right">4,047</td>
+<td align="right">49 left</td>
+</tr>
+<tr>
+<td>+ vault-style consumer (vault + instructions sysvar, 8 data bytes)</td>
+<td align="right">4,080</td>
+<td align="right">16 left</td>
+</tr>
+<tr>
+<td>message moved into the vault instruction (D)</td>
+<td align="right">4,072</td>
+<td align="right">24 left</td>
+</tr>
+<tr>
+<td>C + 14-byte context</td>
+<td align="right">4,094</td>
+<td align="right">2 left</td>
+</tr>
+<tr>
+<td>+ vault consumer with a third account (recipient)</td>
+<td align="right">4,113</td>
+<td align="right"><strong>does not fit</strong></td>
+</tr>
+<tr>
+<td>+ separate ed25519 precompile instruction</td>
+<td align="right">4,150</td>
+<td align="right"><strong>does not fit</strong></td>
+</tr>
+</tbody></table>
+<p>The context string and message length come out of this budget. A 14-byte context such as <code>x1-pq-vault:v1</code> costs 14 bytes. <strong>Sign a 32-byte digest, not a long message</strong>, and keep contexts short. Only <strong>ML-DSA-44</strong> fits. v1 has no address lookup tables, so the consuming instruction can reference only the fee payer, the vault and the instructions sysvar. <strong>Third-party recipients do not fit.</strong> Supported single-transaction actions are withdraw-to-owner (owner = fee payer), set policy, and rotate key (by hash). Hybrid Ed25519 + ML-DSA uses the transaction&#39;s <em>native</em> Ed25519 signature for the classical half.</p>
+<hr>
+<h2 id="wallet-2-key-generation-and-storage-proposal">2. Key generation and storage (📝 PROPOSAL)</h2>
+<h3 id="wallet-21-background">2.1 Background</h3>
+<p>The FIPS 204 key generation <code>ML-DSA.KeyGen_internal(ξ)</code> is deterministic in a <strong>32-byte seed ξ</strong>. Both RustCrypto <code>ml-dsa</code> (<code>SigningKey::&lt;P&gt;::from_seed</code>) and <code>@noble/post-quantum</code> (<code>ml_dsa44.keygen(seed)</code>) expose it. We checked that the two produce identical public keys from the same ξ. Wallets therefore only need to store ξ.</p>
+<h3 id="wallet-22-derivation-from-the-existing-recovery-phrase-proposal">2.2 Derivation from the existing recovery phrase (PROPOSAL)</h3>
+<pre><code>bip39_seed = PBKDF2-HMAC-SHA512(mnemonic, &quot;mnemonic&quot; || passphrase, 2048, 64)   // standard BIP-39
+ξ = HMAC-SHA512(key  = &quot;X1 ML-DSA seed v1&quot;,
+                data = bip39_seed (64) || u8(parameter_set) || u32be(account) || u32be(index))[0..32]
+(sk, pk) = ML-DSA-&lt;parameter_set&gt;.KeyGen_internal(ξ)
+</code></pre>
+<ul>
+<li><code>parameter_set</code> ∈ {44, 65, 87}. Use <strong>44</strong> today. Including it means a 65/87 key is never related to a 44 key.</li>
+<li><code>account</code>, <code>index</code>: unsigned 32-bit integers, analogous to BIP-44 account/index. All derived keys are independent: there is no public derivation and no hierarchy.</li>
+<li><strong>Why this is safe against a quantum adversary.</strong> A quantum attacker who breaks a user&#39;s Ed25519 key with Shor&#39;s algorithm learns the Ed25519 <em>secret scalar</em> of that one key. With SLIP-0010 Ed25519 derivation, which is hardened-only and hash-based, the attacker does <em>not</em> learn the BIP-39 seed. The ML-DSA seed sits behind a separate HMAC branch of that seed, so it stays secret. If the BIP-39 seed itself is exposed, the attacker has both keys anyway.</li>
+<li><strong>Why not BIP-32/SLIP-0010 paths?</strong> Those define elliptic-curve child derivation. ML-DSA has no use for it, and a flat domain-separated HMAC is simpler to audit. Wallets may present it in their UI as a path, e.g. <code>x1-mldsa/44/account&#39;/index&#39;</code>.</li>
+</ul>
+<p><strong>Test vector</strong> (computed with the reference code in §4.3. A PROPOSAL vector, not a standard):</p>
+<table>
+<thead>
+<tr>
+<th>Input</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>mnemonic</td>
+<td><code>abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about</code> (no passphrase)</td>
+</tr>
+<tr>
+<td>bip39_seed</td>
+<td><code>5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4</code></td>
+</tr>
+<tr>
+<td>ξ (set 44, account 0, index 0)</td>
+<td><code>7a5f3b5889507896f3407fc016e034d4ef22decb7f64b1d721b71107f87265ac</code></td>
+</tr>
+<tr>
+<td>SHA-256(pk)</td>
+<td><code>b81bb166ec9511ec7f0f5e43c2f0a8f26f5f01567a94c6cd307ae2987a9a6ad1</code></td>
+</tr>
+<tr>
+<td>ξ (set 44, account 1, index 0)</td>
+<td><code>c14717be706d52da86a75e44777e685c82db2a587c91215b91d43c27490b461c</code></td>
+</tr>
+<tr>
+<td>SHA-256(pk)</td>
+<td><code>52adec13a84294e861fd4a54889583b33fdd6c915b7651da10f169d98d00b94a</code></td>
+</tr>
+</tbody></table>
+<h3 id="wallet-23-storage">2.3 Storage</h3>
+<ul>
+<li>Store <strong>only ξ (32 bytes)</strong>, encrypted with the same protection as Ed25519 seeds. Re-derive the expanded signing key in memory when needed, and zeroize it after signing.</li>
+<li>The public key (1,312 bytes) and its SHA-256 <strong>fingerprint</strong> may be cached in plaintext. Show users the fingerprint as the key identity, for example the first 8 bytes of SHA-256(pk) in base58.</li>
+<li><strong>Never export</strong> expanded secret keys. Export or backup is either the recovery phrase (when derived) or ξ.</li>
+<li>Hardware wallets: ML-DSA-44 signing needs noticeably more RAM and time than Ed25519. Support depends on the device and is out of scope here.</li>
+</ul>
+<h3 id="wallet-24-signing-mode">2.4 Signing mode</h3>
+<ul>
+<li>FIPS 204 defines <strong>hedged</strong> signing (fresh randomness mixed in) and <strong>deterministic</strong> signing. Both produce signatures the precompile accepts.</li>
+<li>Recommendation: use <strong>hedged</strong> signing in production, because it is more robust against fault and side-channel attacks. Use deterministic signing only for tests and reproducible vectors.</li>
+<li>Signatures are not unique. Never use signature bytes as an identifier or a replay key.</li>
+</ul>
+<hr>
+<h2 id="wallet-3-vault-message-format-proposal">3. Vault message format (📝 PROPOSAL)</h2>
+<p>The precompile verifies arbitrary bytes. Binding them to an action is the job of the consuming (vault) program. Proposed format, shared by wallets and the reference vault program:</p>
+<pre><code>context = &quot;x1-pq-vault:v1&quot;                                  (14 bytes, FIPS 204 ctx)
+message = SHA-256(
+    &quot;x1-pq-vault-msg:v1&quot;          // 18 bytes, ASCII
+ || vault_program_id              // 32
+ || vault_address                 // 32
+ || u64le(nonce)                  // 8, vault&#39;s current nonce, incremented on use
+ || u8(action_tag)                // 1, e.g. 0 = transfer SOL, 1 = transfer token, 2 = set policy, 3 = rotate key
+ || SHA-256(action_payload)       // 32, borsh-serialized action arguments
+)                                 // = 32-byte message signed by ML-DSA
+</code></pre>
+<ul>
+<li>The program recomputes <code>message</code> from its instruction arguments and account state. It accepts only if the ML-DSA instruction carries exactly this message, the stored key and the fixed context (see the checker in §6.3).</li>
+<li>The nonce gives replay protection. The vault and program ids give cross-vault and cross-program separation. The context gives cross-application separation.</li>
+<li>Wallets <strong>must</strong> show the decoded action (not the hash) to the user before signing.</li>
+</ul>
+<hr>
+<h2 id="wallet-4-typescript-sdk-proposed-package-x1mldsa">4. TypeScript SDK (📝 PROPOSED package <code>@x1/mldsa</code>)</h2>
+<h3 id="wallet-41-constants-and-types">4.1 Constants and types</h3>
+<pre><code class="language-ts">export const MLDSA_PROGRAM_ID = &quot;MLDSASigVerify11111111111111111111111111111&quot;;
+export type MlDsaParameterSet = 44 | 65 | 87;
+// sizes: 44 → pk 1312 / sig 2420; 65 → 1952 / 3309; 87 → 2592 / 4627
+</code></pre>
+<h3 id="wallet-42-instruction-builder-reference-implementation">4.2 Instruction builder (🧪 reference implementation)</h3><figure><svg viewBox="0 0 920 300" role="img" aria-label="ML-DSA instruction data layout" class="diagram">
+<text x="10" y="22" class="t-h">Instruction data (single signature, canonical builder)</text>
+<rect x="10" y="36" width="60" height="44" class="c1" rx="4"/>
+<text x="40.0" y="58" class="t-in" text-anchor="middle">num_sig</text>
+<text x="40.0" y="73" class="t-sm" text-anchor="middle">1 B</text>
+<text x="10" y="96" class="t-sm">0</text>
+<rect x="72" y="36" width="40" height="44" class="c1" rx="4"/>
+<text x="92.0" y="58" class="t-in" text-anchor="middle">pad</text>
+<text x="92.0" y="73" class="t-sm" text-anchor="middle">1 B</text>
+<text x="72" y="96" class="t-sm">1</text>
+<rect x="114" y="36" width="120" height="44" class="c2" rx="4"/>
+<text x="174.0" y="58" class="t-in" text-anchor="middle">offsets (22 B)</text>
+<text x="174.0" y="73" class="t-sm" text-anchor="middle">22 B</text>
+<text x="114" y="96" class="t-sm">2</text>
+<rect x="236" y="36" width="220" height="44" class="c3" rx="4"/>
+<text x="346.0" y="58" class="t-in" text-anchor="middle">public key</text>
+<text x="346.0" y="73" class="t-sm" text-anchor="middle">1312 B</text>
+<text x="236" y="96" class="t-sm">24</text>
+<rect x="458" y="36" width="330" height="44" class="c4" rx="4"/>
+<text x="623.0" y="58" class="t-in" text-anchor="middle">signature</text>
+<text x="623.0" y="73" class="t-sm" text-anchor="middle">2420 B</text>
+<text x="458" y="96" class="t-sm">1336</text>
+<rect x="790" y="36" width="50" height="44" class="c5" rx="4"/>
+<text x="815.0" y="58" class="t-in" text-anchor="middle">ctx</text>
+<text x="815.0" y="73" class="t-sm" text-anchor="middle">14 B</text>
+<text x="790" y="96" class="t-sm">3756</text>
+<rect x="842" y="36" width="80" height="44" class="c6" rx="4"/>
+<text x="882.0" y="58" class="t-in" text-anchor="middle">message</text>
+<text x="882.0" y="73" class="t-sm" text-anchor="middle">32 B</text>
+<text x="842" y="96" class="t-sm">3770</text>
+<text x="890" y="96" class="t-sm">3802</text>
+<text x="10" y="128" class="t-h">MlDsaSignatureOffsets (22 bytes, little-endian)</text>
+<rect x="10" y="140" width="38" height="40" class="c1" rx="3"/>
+<text x="29.0" y="164" class="t-in" text-anchor="middle">set</text>
+<text x="10" y="196" class="t-sm">0</text>
+<rect x="50" y="140" width="38" height="40" class="c1" rx="3"/>
+<text x="69.0" y="164" class="t-in" text-anchor="middle">rsv</text>
+<text x="50" y="196" class="t-sm">1</text>
+<rect x="90" y="140" width="78" height="40" class="c2" rx="3"/>
+<text x="129.0" y="164" class="t-in" text-anchor="middle">sig_off</text>
+<text x="90" y="196" class="t-sm">2</text>
+<rect x="170" y="140" width="78" height="40" class="c2" rx="3"/>
+<text x="209.0" y="164" class="t-in" text-anchor="middle">sig_ix</text>
+<text x="170" y="196" class="t-sm">4</text>
+<rect x="250" y="140" width="78" height="40" class="c2" rx="3"/>
+<text x="289.0" y="164" class="t-in" text-anchor="middle">pk_off</text>
+<text x="250" y="196" class="t-sm">6</text>
+<rect x="330" y="140" width="78" height="40" class="c2" rx="3"/>
+<text x="369.0" y="164" class="t-in" text-anchor="middle">pk_ix</text>
+<text x="330" y="196" class="t-sm">8</text>
+<rect x="410" y="140" width="78" height="40" class="c2" rx="3"/>
+<text x="449.0" y="164" class="t-in" text-anchor="middle">msg_off</text>
+<text x="410" y="196" class="t-sm">10</text>
+<rect x="490" y="140" width="78" height="40" class="c2" rx="3"/>
+<text x="529.0" y="164" class="t-in" text-anchor="middle">msg_size</text>
+<text x="490" y="196" class="t-sm">12</text>
+<rect x="570" y="140" width="78" height="40" class="c2" rx="3"/>
+<text x="609.0" y="164" class="t-in" text-anchor="middle">msg_ix</text>
+<text x="570" y="196" class="t-sm">14</text>
+<rect x="650" y="140" width="78" height="40" class="c2" rx="3"/>
+<text x="689.0" y="164" class="t-in" text-anchor="middle">ctx_off</text>
+<text x="650" y="196" class="t-sm">16</text>
+<rect x="730" y="140" width="78" height="40" class="c2" rx="3"/>
+<text x="769.0" y="164" class="t-in" text-anchor="middle">ctx_size</text>
+<text x="730" y="196" class="t-sm">18</text>
+<rect x="810" y="140" width="78" height="40" class="c2" rx="3"/>
+<text x="849.0" y="164" class="t-in" text-anchor="middle">ctx_ix</text>
+<text x="810" y="196" class="t-sm">20</text>
+<text x="10" y="226" class="t-sm">set ∈ {44, 65, 87} · rsv = 0 · *_ix = instruction index in the transaction, 0xFFFF = this instruction · ctx_size ≤ 255</text>
+<text x="10" y="246" class="t-sm">pk/sig lengths implied by set: 44 → 1312/2420 · 65 → 1952/3309 · 87 → 2592/4627</text>
+<text x="10" y="272" class="t-sm">Example above: ML-DSA-44, 14-byte context, 32-byte message = 3,802 bytes of instruction data</text>
+</svg><figcaption>Instruction data layout (identical in Rust and TypeScript).</figcaption></figure>
+<p>This mirrors <code>x1-mldsa-program</code> exactly: same field order, little-endian u16 fields, same payload order <code>[header][offsets][pk][sig][ctx][msg]</code>, all instruction indexes <code>0xFFFF</code>, the same validation, and the same error names as <code>MlDsaInstructionError</code>.</p>
+<pre><code class="language-ts">// Reference TypeScript builder for the X1 ML-DSA precompile instruction data.
+// Byte layout mirrors x1-mldsa-program (mldsa-program/src/lib.rs).
+export const MLDSA_PROGRAM_ID = &quot;MLDSASigVerify11111111111111111111111111111&quot;;
+export const SIGNATURE_OFFSETS_START = 2;
+export const SIGNATURE_OFFSETS_SERIALIZED_SIZE = 22;
+export const DATA_START = SIGNATURE_OFFSETS_START + SIGNATURE_OFFSETS_SERIALIZED_SIZE; // 24
+export const MAX_SIGNATURES_PER_INSTRUCTION = 8;
+export const MAX_CONTEXT_LEN = 255;
+export const CURRENT_INSTRUCTION_INDEX = 0xffff;
+
+export type MlDsaParameterSet = 44 | 65 | 87;
+export const MLDSA_SIZES: Record&lt;MlDsaParameterSet, { publicKey: number; signature: number }&gt; = {
+  44: { publicKey: 1312, signature: 2420 },
+  65: { publicKey: 1952, signature: 3309 },
+  87: { publicKey: 2592, signature: 4627 },
+};
+
+export interface MlDsaSignatureOffsets {
+  parameterSet: MlDsaParameterSet;
+  signatureOffset: number;
+  signatureInstructionIndex: number;
+  publicKeyOffset: number;
+  publicKeyInstructionIndex: number;
+  messageDataOffset: number;
+  messageDataSize: number;
+  messageInstructionIndex: number;
+  contextOffset: number;
+  contextSize: number;
+  contextInstructionIndex: number;
+}
+
+export type MlDsaInstructionErrorCode =
+  | &quot;InvalidPublicKeyLength&quot; | &quot;InvalidSignatureLength&quot; | &quot;ContextTooLong&quot;
+  | &quot;DataTooLarge&quot; | &quot;InvalidNumberOfSignatures&quot;;
+export class MlDsaInstructionError extends Error {
+  constructor(public readonly code: MlDsaInstructionErrorCode) { super(code); }
+}
+
+const u16 = (v: number): number =&gt; {
+  if (!Number.isInteger(v) || v &lt; 0 || v &gt; 0xffff) throw new MlDsaInstructionError(&quot;DataTooLarge&quot;);
+  return v;
+};
+
+export function encodeMlDsaSignatureOffsets(o: MlDsaSignatureOffsets): Uint8Array {
+  const out = new Uint8Array(SIGNATURE_OFFSETS_SERIALIZED_SIZE);
+  const dv = new DataView(out.buffer);
+  out[0] = o.parameterSet;
+  out[1] = 0; // reserved
+  [
+    o.signatureOffset, o.signatureInstructionIndex,
+    o.publicKeyOffset, o.publicKeyInstructionIndex,
+    o.messageDataOffset, o.messageDataSize, o.messageInstructionIndex,
+    o.contextOffset, o.contextSize, o.contextInstructionIndex,
+  ].forEach((v, i) =&gt; dv.setUint16(2 + 2 * i, u16(v), true));
+  return out;
+}
+
+/** Mirrors offsets_to_mldsa_instruction(): header + offsets, no payload. */
+export function offsetsToMlDsaInstructionData(offsets: MlDsaSignatureOffsets[]): Uint8Array {
+  if (offsets.length &lt; 1 || offsets.length &gt; MAX_SIGNATURES_PER_INSTRUCTION)
+    throw new MlDsaInstructionError(&quot;InvalidNumberOfSignatures&quot;);
+  const out = new Uint8Array(SIGNATURE_OFFSETS_START + offsets.length * SIGNATURE_OFFSETS_SERIALIZED_SIZE);
+  out[0] = offsets.length; out[1] = 0;
+  offsets.forEach((o, i) =&gt; out.set(encodeMlDsaSignatureOffsets(o), SIGNATURE_OFFSETS_START + i * SIGNATURE_OFFSETS_SERIALIZED_SIZE));
+  return out;
+}
+
+/** Mirrors new_mldsa_instruction_with_signature(): [hdr][offsets][pk][sig][ctx][msg]. */
+export function buildMlDsaVerifyInstructionData(args: {
+  parameterSet: MlDsaParameterSet; message: Uint8Array; signature: Uint8Array;
+  publicKey: Uint8Array; context?: Uint8Array;
+}): Uint8Array {
+  const { parameterSet, message, signature, publicKey } = args;
+  const context = args.context ?? new Uint8Array();
+  const sizes = MLDSA_SIZES[parameterSet];
+  if (publicKey.length !== sizes.publicKey) throw new MlDsaInstructionError(&quot;InvalidPublicKeyLength&quot;);
+  if (signature.length !== sizes.signature) throw new MlDsaInstructionError(&quot;InvalidSignatureLength&quot;);
+  if (context.length &gt; MAX_CONTEXT_LEN) throw new MlDsaInstructionError(&quot;ContextTooLong&quot;);
+  const publicKeyOffset = DATA_START;
+  const signatureOffset = publicKeyOffset + publicKey.length;
+  const contextOffset = signatureOffset + signature.length;
+  const messageDataOffset = contextOffset + context.length;
+  const total = messageDataOffset + message.length;
+  u16(total); // whole instruction must stay addressable by u16 offsets
+  const data = new Uint8Array(total);
+  data[0] = 1; data[1] = 0;
+  data.set(encodeMlDsaSignatureOffsets({
+    parameterSet,
+    signatureOffset, signatureInstructionIndex: CURRENT_INSTRUCTION_INDEX,
+    publicKeyOffset, publicKeyInstructionIndex: CURRENT_INSTRUCTION_INDEX,
+    messageDataOffset, messageDataSize: message.length, messageInstructionIndex: CURRENT_INSTRUCTION_INDEX,
+    contextOffset, contextSize: context.length, contextInstructionIndex: CURRENT_INSTRUCTION_INDEX,
+  }), SIGNATURE_OFFSETS_START);
+  data.set(publicKey, publicKeyOffset);
+  data.set(signature, signatureOffset);
+  data.set(context, contextOffset);
+  data.set(message, messageDataOffset);
+  return data;
+}
+</code></pre>
+<h4 id="wallet-421-verification-against-rust">4.2.1 Verification against Rust</h4>
+<p>A scratch program built against <code>x1-mldsa-program</code> (path dependency on this branch) and <code>ml-dsa =0.1.2</code> produced, for ML-DSA-44 with seed <code>[42; 32]</code>, message <code>&quot;x1 pq vault: withdraw 1000 to ABC&quot;</code> and context <code>&quot;x1-vault-v1&quot;</code>:</p>
+<ul>
+<li>the public key;</li>
+<li>a <code>sign_deterministic</code> signature;</li>
+<li><code>new_mldsa_instruction_with_signature(...).data</code> (3,800 bytes);</li>
+<li><code>offsets_to_mldsa_instruction(&amp;[o65, o44]).data</code> for two cross-instruction records.</li>
+</ul>
+<p>The TypeScript code above, run with Bun and <code>@noble/post-quantum@0.5.2</code>, reproduced all of it:</p>
+<table>
+<thead>
+<tr>
+<th>Check</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>ml_dsa44.keygen(seed)</code> public key == Rust <code>SigningKey::from_seed(seed)</code></td>
+<td>✅ identical</td>
+</tr>
+<tr>
+<td><code>ml_dsa44.sign(msg, sk, {context, extraEntropy:false})</code> == Rust <code>sign_deterministic(msg, ctx)</code></td>
+<td>✅ identical</td>
+</tr>
+<tr>
+<td>noble verifies the Rust signature</td>
+<td>✅</td>
+</tr>
+<tr>
+<td><code>buildMlDsaVerifyInstructionData</code> == Rust <code>new_mldsa_instruction_with_signature</code></td>
+<td>✅ byte-identical (3,800 bytes)</td>
+</tr>
+<tr>
+<td><code>offsetsToMlDsaInstructionData</code> == Rust <code>offsets_to_mldsa_instruction</code></td>
+<td>✅ byte-identical</td>
+</tr>
+</tbody></table>
+<p>The first 24 bytes of that instruction (header + offsets), annotated:</p>
+<pre><code>01 00                 num_signatures = 1, padding
+2c 00                 parameter_set = 44, reserved = 0
+38 05  ff ff          signature_offset = 1336,  signature_instruction_index = 0xFFFF
+18 00  ff ff          public_key_offset = 24,   public_key_instruction_index = 0xFFFF
+b7 0e  21 00  ff ff   message_data_offset = 3767, message_data_size = 33, message_instruction_index = 0xFFFF
+ac 0e  0b 00  ff ff   context_offset = 3756, context_size = 11, context_instruction_index = 0xFFFF
+</code></pre>
+<h3 id="wallet-43-keys-and-signing-code-verified-api-proposed">4.3 Keys and signing (🧪 code verified, 📝 API PROPOSED)</h3>
+<pre><code class="language-ts">import { hmac } from &quot;@noble/hashes/hmac.js&quot;;
+import { sha512 } from &quot;@noble/hashes/sha2.js&quot;;
+import { ml_dsa44, ml_dsa65, ml_dsa87 } from &quot;@noble/post-quantum/ml-dsa.js&quot;;
+
+const IMPLS = { 44: ml_dsa44, 65: ml_dsa65, 87: ml_dsa87 } as const;
+const DOMAIN = new TextEncoder().encode(&quot;X1 ML-DSA seed v1&quot;);
+
+/** PROPOSAL §2.2 */
+export function deriveMlDsaSeed(bip39Seed: Uint8Array, parameterSet: MlDsaParameterSet,
+                                account = 0, index = 0): Uint8Array {
+  if (bip39Seed.length !== 64) throw new Error(&quot;expected 64-byte BIP-39 seed&quot;);
+  const data = new Uint8Array(73);
+  const dv = new DataView(data.buffer);
+  data.set(bip39Seed, 0);
+  data[64] = parameterSet;
+  dv.setUint32(65, account &gt;&gt;&gt; 0, false);
+  dv.setUint32(69, index &gt;&gt;&gt; 0, false);
+  return hmac(sha512, DOMAIN, data).slice(0, 32);
+}
+
+export interface MlDsaKeypair { parameterSet: MlDsaParameterSet; publicKey: Uint8Array; secretKey: Uint8Array }
+
+export function mldsaKeypairFromSeed(parameterSet: MlDsaParameterSet, seed: Uint8Array): MlDsaKeypair {
+  const { publicKey, secretKey } = IMPLS[parameterSet].keygen(seed); // FIPS 204 KeyGen_internal(ξ)
+  return { parameterSet, publicKey, secretKey };
+}
+
+export interface SignMldsaOptions {
+  context?: Uint8Array;        // 0..=255 bytes, default empty
+  deterministic?: boolean;     // default false (hedged)
+}
+
+export function signMldsa(kp: MlDsaKeypair, message: Uint8Array, opts: SignMldsaOptions = {}): Uint8Array {
+  const context = opts.context ?? new Uint8Array();
+  if (context.length &gt; 255) throw new MlDsaInstructionError(&quot;ContextTooLong&quot;);
+  return IMPLS[kp.parameterSet].sign(message, kp.secretKey, {
+    context,
+    ...(opts.deterministic ? { extraEntropy: false } : {}),
+  });
+}
+
+export function verifyMldsa(parameterSet: MlDsaParameterSet, publicKey: Uint8Array, message: Uint8Array,
+                            signature: Uint8Array, context = new Uint8Array()): boolean {
+  return IMPLS[parameterSet].verify(signature, message, publicKey, { context });
+}
+</code></pre>
+<p><code>@noble/post-quantum</code> 0.5.x signature order is <code>sign(msg, secretKey, opts)</code> and <code>verify(sig, msg, publicKey, opts)</code>. Pin the exact version: the argument order differs between major versions of that library.</p>
+<h3 id="wallet-44-instruction-helpers-proposed">4.4 Instruction helpers (📝 PROPOSED)</h3>
+<p>The SDK is framework-agnostic. It returns a plain instruction shape that adapters convert to <code>@solana/web3.js</code> <code>TransactionInstruction</code> or <code>@solana/kit</code> <code>IInstruction</code>:</p>
+<pre><code class="language-ts">export interface X1Instruction {
+  programAddress: string;                       // base58
+  accounts: { address: string; isSigner: boolean; isWritable: boolean }[];
+  data: Uint8Array;
+}
+
+/** One self-contained ML-DSA verification (key, sig, ctx, msg inline). No accounts. */
+export function buildMldsaVerifyInstruction(args: {
+  parameterSet: MlDsaParameterSet; publicKey: Uint8Array; signature: Uint8Array;
+  message: Uint8Array; context?: Uint8Array;
+}): X1Instruction {
+  return { programAddress: MLDSA_PROGRAM_ID, accounts: [], data: buildMlDsaVerifyInstructionData(args) };
+}
+
+/** Sign and build in one step. */
+export function signAndBuildMldsaVerifyInstruction(kp: MlDsaKeypair, message: Uint8Array,
+                                                   opts: SignMldsaOptions = {}): X1Instruction {
+  const signature = signMldsa(kp, message, opts);
+  return buildMldsaVerifyInstruction({ parameterSet: kp.parameterSet, publicKey: kp.publicKey,
+                                       signature, message, context: opts.context });
+}
+
+/** Cross-instruction form: message lives in another instruction (e.g. the vault ix at index 1). */
+export function buildMldsaVerifyInstructionWithExternalMessage(args: {
+  parameterSet: MlDsaParameterSet; publicKey: Uint8Array; signature: Uint8Array;
+  messageInstructionIndex: number; messageOffset: number; messageSize: number;
+  context?: Uint8Array;
+}): X1Instruction;   // header+offsets via offsetsToMlDsaInstructionData, then pk || sig || ctx
+</code></pre>
+<h4 id="wallet-hybrid-helpers-proposed-for-the-vault-of-whitepaper-32">Hybrid helpers (📝 PROPOSED, for the vault of WHITEPAPER §3.2)</h4>
+<pre><code class="language-ts">export interface VaultAction { tag: 0 | 1 | 2 | 3; payload: Uint8Array /* borsh */ }
+
+/** §3 message: SHA-256(&quot;x1-pq-vault-msg:v1&quot; || program || vault || u64le(nonce) || tag || SHA-256(payload)) */
+export function vaultActionMessage(vaultProgram: string, vault: string, nonce: bigint, action: VaultAction): Uint8Array;
+
+export const VAULT_CONTEXT = new TextEncoder().encode(&quot;x1-pq-vault:v1&quot;);
+
+/**
+ * Returns [mldsaVerifyIx, vaultIx]. vaultIx lists `owner` (the Ed25519 key) as a signer: the
+ * transaction&#39;s native signature is the classical half of the hybrid; the ML-DSA instruction is
+ * the post-quantum half. The ML-DSA ix must stay at the index the vault program expects (0).
+ */
+export function buildHybridVaultInstructions(args: {
+  vaultProgram: string; vault: string; owner: string /* Ed25519, signer */;
+  mldsa: MlDsaKeypair; nonce: bigint; action: VaultAction;
+  extraAccounts: X1Instruction[&quot;accounts&quot;];
+}): X1Instruction[];
+</code></pre>
+<h3 id="wallet-45-v1-transaction-building-proposed">4.5 v1 transaction building (📝 PROPOSED)</h3>
+<p>ML-DSA requires the <strong>v1</strong> transaction format (SIMD-0385, <code>solana_message::v1</code>). In Rust this is <code>v1::Message::try_compile_with_config(payer, &amp;instructions, blockhash, config)</code> and <code>VersionedTransaction::try_new(VersionedMessage::V1(msg), &amp;[signers])</code> (used by the bank tests). Whether a given JavaScript SDK already serializes v1 messages was <strong>not checked</strong>. The SDK defines an interface and ships an adapter per library:</p>
+<pre><code class="language-ts">export interface V1TransactionConfig {
+  computeUnitLimit: number;              // REQUIRED in practice: v1 defaults to 0
+  loadedAccountsDataSizeLimit: number;   // REQUIRED in practice: v1 defaults to 0
+  priorityFeeLamports?: bigint;
+}
+
+export interface BuildV1TransactionArgs {
+  feePayer: string;                      // Ed25519
+  recentBlockhash: string;
+  instructions: X1Instruction[];
+  config: V1TransactionConfig;
+}
+
+export interface V1TransactionBuilder {
+  /** Compile the v1 message and return bytes to sign. */
+  compileMessage(args: BuildV1TransactionArgs): Uint8Array;
+  /** Attach Ed25519 signatures and return the wire transaction. */
+  assemble(message: Uint8Array, signatures: Uint8Array[]): Uint8Array;
+}
+
+export const MAX_V1_TRANSACTION_SIZE = 4096;
+export const MAX_LEGACY_TRANSACTION_SIZE = 1232;
+/** Throws TransactionTooLarge if wire.length &gt; 4096. */
+export function assertFitsV1(wire: Uint8Array): void;
+</code></pre>
+<h3 id="wallet-46-submission-proposed">4.6 Submission (📝 PROPOSED)</h3>
+<table>
+<thead>
+<tr>
+<th>Path</th>
+<th>Status</th>
+<th>API</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Direct to leader TPU over QUIC</td>
+<td>Works today once the gates are active. Validators accept 4,096-byte streams.</td>
+<td>Rust: <code>tpu-client-next</code> in this repo. JS: <code>sendViaTpu(wire, { leaderSchedule, quicEndpoint })</code>. Browser wallets need a relay service or a native helper, since browsers cannot open raw QUIC connections.</td>
+</tr>
+<tr>
+<td>JSON-RPC <code>sendTransaction</code> / <code>simulateTransaction</code></td>
+<td><strong>Rejected today</strong> (&gt; 1,232 bytes; <code>rpc/src/rpc.rs::decode_and_deserialize</code>).</td>
+<td>After the follow-up: unchanged API, <code>encoding: &quot;base64&quot;</code>, up to 4,096 raw bytes.</td>
+</tr>
+<tr>
+<td>X1 relay (PROPOSED service)</td>
+<td>Not built</td>
+<td><code>POST /v1/transactions</code> with a base64 body. The relay forwards to the TPU. The relay <strong>cannot</strong> alter the transaction, which is fully signed.</td>
+</tr>
+</tbody></table>
+<pre><code class="language-ts">export interface SubmitOptions { skipPreflight?: boolean; maxRetries?: number }
+export async function sendMldsaTransaction(wire: Uint8Array, via: &quot;rpc&quot; | &quot;tpu&quot; | &quot;relay&quot;,
+                                           endpoint: string, opts?: SubmitOptions): Promise&lt;string /* signature */&gt;;
+</code></pre>
+<p>Preflight simulation is unavailable through RPC until the RPC limit is raised. Wallets should run the local checks first: size, byte layout, and a local <code>verifyMldsa</code>.</p>
+<hr>
+<h2 id="wallet-5-wallet-standard-extension-proposed">5. Wallet-standard extension (📝 PROPOSED)</h2>
+<p>Wallet-standard features are namespaced <code>&quot;&lt;chain&gt;:&lt;feature&gt;&quot;</code>. Proposed feature: <strong><code>x1:mldsa</code></strong>, version <code>1.0.0</code>.</p>
+<pre><code class="language-ts">import type { WalletAccount } from &quot;@wallet-standard/base&quot;;
+
+export const X1Mldsa = &quot;x1:mldsa&quot; as const;
+
+export type X1MldsaFeature = {
+  readonly [X1Mldsa]: {
+    readonly version: &quot;1.0.0&quot;;
+    readonly supportedParameterSets: readonly (44 | 65 | 87)[];   // today: [44]
+    getMldsaPublicKey(input: X1MldsaGetPublicKeyInput): Promise&lt;X1MldsaGetPublicKeyOutput&gt;;
+    signMldsa(...inputs: readonly X1MldsaSignInput[]): Promise&lt;readonly X1MldsaSignOutput[]&gt;;
+    signAndSendHybridTransaction?(input: X1MldsaHybridInput): Promise&lt;X1MldsaHybridOutput&gt;;
+  };
+};
+
+export interface X1MldsaGetPublicKeyInput {
+  account: WalletAccount;            // the Ed25519 account this PQ key is paired with
+  parameterSet: 44 | 65 | 87;
+  index?: number;                    // default 0 (PROPOSAL §2.2)
+}
+export interface X1MldsaGetPublicKeyOutput {
+  parameterSet: 44 | 65 | 87;
+  publicKey: Uint8Array;             // 1312 / 1952 / 2592 bytes
+  fingerprint: string;               // base58(SHA-256(publicKey)[0..8]) for display
+}
+
+export interface X1MldsaSignInput {
+  account: WalletAccount;
+  parameterSet: 44 | 65 | 87;
+  message: Uint8Array;               // SHOULD be a 32-byte digest (size budget)
+  context: Uint8Array;               // 0..=255 bytes; wallet displays it
+  display?: { title: string; details: Record&lt;string, string&gt; };  // human-readable action
+}
+export interface X1MldsaSignOutput {
+  signature: Uint8Array;             // 2420 / 3309 / 4627 bytes
+  publicKey: Uint8Array;
+  instructionData: Uint8Array;       // ready-made precompile instruction data (§4.2)
+}
+
+export interface X1MldsaHybridInput {
+  account: WalletAccount;            // Ed25519 fee payer / owner
+  transaction: Uint8Array;           // unsigned v1 message; must contain exactly one ML-DSA ix
+                                     // whose signature bytes are zero placeholders
+  mldsa: { parameterSet: 44; message: Uint8Array; context: Uint8Array };
+  submit: { via: &quot;rpc&quot; | &quot;tpu&quot; | &quot;relay&quot;; endpoint?: string };
+}
+export interface X1MldsaHybridOutput {
+  signature: string;                 // base58 Ed25519 tx signature
+  wireTransaction: Uint8Array;
+}
+</code></pre>
+<p><strong>Wallet obligations</strong></p>
+<ul>
+<li>Refuse <code>signMldsa</code> if <code>context.length &gt; 255</code> or the parameter set is not supported.</li>
+<li>Show the context and the decoded action, and warn when a dApp asks to sign under a context that belongs to a vault program it is not interacting with.</li>
+<li><code>signAndSendHybridTransaction</code> fills in the ML-DSA signature, re-checks that the precompile instruction&#39;s public key, message and context match <code>mldsa</code>, then signs with Ed25519, so both halves cover the same intent. It also rejects transactions larger than 4,096 bytes.</li>
+</ul>
+<p><strong>Errors</strong> (📝 PROPOSED, wallet-standard style <code>{ code, message }</code>):</p>
+<table>
+<thead>
+<tr>
+<th align="right">Code</th>
+<th>Name</th>
+<th>When</th>
+</tr>
+</thead>
+<tbody><tr>
+<td align="right">4001</td>
+<td><code>UserRejected</code></td>
+<td>the user declined</td>
+</tr>
+<tr>
+<td align="right">4100</td>
+<td><code>Unauthorized</code></td>
+<td>the account is not connected</td>
+</tr>
+<tr>
+<td align="right">4200</td>
+<td><code>UnsupportedParameterSet</code></td>
+<td>not in <code>supportedParameterSets</code></td>
+</tr>
+<tr>
+<td align="right">4201</td>
+<td><code>ContextTooLong</code></td>
+<td>context &gt; 255 bytes</td>
+</tr>
+<tr>
+<td align="right">4202</td>
+<td><code>TransactionTooLarge</code></td>
+<td>&gt; 4,096 bytes</td>
+</tr>
+<tr>
+<td align="right">4203</td>
+<td><code>ClusterFeatureInactive</code></td>
+<td><code>enable_tx_v1</code> or <code>enable_mldsa_precompile</code> is not active on the target cluster</td>
+</tr>
+<tr>
+<td align="right">4204</td>
+<td><code>SubmissionPathUnavailable</code></td>
+<td>RPC would reject (&gt; 1,232 bytes) and no TPU/relay path is configured</td>
+</tr>
+</tbody></table>
+<hr>
+<h2 id="wallet-6-rust-sdk-x1-mldsa-program-implemented">6. Rust SDK: <code>x1-mldsa-program</code> (✅ implemented)</h2>
+<p>Crate <code>x1-mldsa-program</code>, at <code>mldsa-program/</code> in the tachyon workspace. Dependencies: <code>solana-instruction</code> (<code>std</code>) and <code>solana-pubkey</code> only.</p>
+<h3 id="wallet-61-api-exact">6.1 API (exact)</h3>
+<pre><code class="language-rust">solana_pubkey::declare_id!(&quot;MLDSASigVerify11111111111111111111111111111&quot;);   // id(), ID
+
+pub const SIGNATURE_OFFSETS_START: usize = 2;
+pub const SIGNATURE_OFFSETS_SERIALIZED_SIZE: usize = 22;
+pub const DATA_START: usize = SIGNATURE_OFFSETS_START + SIGNATURE_OFFSETS_SERIALIZED_SIZE; // 24
+pub const MAX_SIGNATURES_PER_INSTRUCTION: u8 = 8;
+pub const MAX_CONTEXT_LEN: usize = 255;
+pub const CURRENT_INSTRUCTION_INDEX: u16 = u16::MAX;
+
+pub const ML_DSA_44_PUBLIC_KEY_SIZE: usize = 1312;
+pub const ML_DSA_44_SIGNATURE_SIZE: usize = 2420;
+pub const ML_DSA_65_PUBLIC_KEY_SIZE: usize = 1952;
+pub const ML_DSA_65_SIGNATURE_SIZE: usize = 3309;
+pub const ML_DSA_87_PUBLIC_KEY_SIZE: usize = 2592;
+pub const ML_DSA_87_SIGNATURE_SIZE: usize = 4627;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum MlDsaParameterSet { MlDsa44 = 44, MlDsa65 = 65, MlDsa87 = 87 }
+impl MlDsaParameterSet {
+    pub const ALL: [Self; 3];
+    pub const fn from_u8(value: u8) -&gt; Option&lt;Self&gt;;
+    pub const fn public_key_size(self) -&gt; usize;
+    pub const fn signature_size(self) -&gt; usize;
+}
+impl From&lt;MlDsaParameterSet&gt; for u8;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MlDsaSignatureOffsets {
+    pub parameter_set: u8,
+    pub reserved: u8,
+    pub signature_offset: u16,
+    pub signature_instruction_index: u16,
+    pub public_key_offset: u16,
+    pub public_key_instruction_index: u16,
+    pub message_data_offset: u16,
+    pub message_data_size: u16,
+    pub message_instruction_index: u16,
+    pub context_offset: u16,
+    pub context_size: u16,
+    pub context_instruction_index: u16,
+}
+impl MlDsaSignatureOffsets {
+    pub fn to_bytes(&amp;self) -&gt; [u8; SIGNATURE_OFFSETS_SERIALIZED_SIZE];
+    pub fn from_bytes(bytes: &amp;[u8; SIGNATURE_OFFSETS_SERIALIZED_SIZE]) -&gt; Self;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MlDsaInstructionError {
+    InvalidPublicKeyLength, InvalidSignatureLength, ContextTooLong, DataTooLarge, InvalidNumberOfSignatures,
+}
+impl fmt::Display for MlDsaInstructionError;  impl std::error::Error for MlDsaInstructionError;
+
+/// Header + offsets only (no payload); 1..=8 records, else InvalidNumberOfSignatures.
+pub fn offsets_to_mldsa_instruction(offsets: &amp;[MlDsaSignatureOffsets])
+    -&gt; Result&lt;Instruction, MlDsaInstructionError&gt;;
+
+/// Self-contained instruction: [1,0][offsets][pk][sig][ctx][msg], all indexes = u16::MAX.
+pub fn new_mldsa_instruction_with_signature(
+    parameter_set: MlDsaParameterSet, message: &amp;[u8], signature: &amp;[u8], public_key: &amp;[u8], context: &amp;[u8],
+) -&gt; Result&lt;Instruction, MlDsaInstructionError&gt;;
+</code></pre>
+<p>Notes:</p>
+<ul>
+<li>The builders do <strong>not</strong> check that the signature is valid. They only check lengths, context ≤ 255 and total size ≤ 65,535.</li>
+<li><code>offsets_to_mldsa_instruction</code> does not validate <code>parameter_set</code>/<code>reserved</code>. The precompile does.</li>
+<li>The returned <code>Instruction</code> has <code>program_id = id()</code> and no accounts.</li>
+</ul>
+<h3 id="wallet-62-client-example-compiles-and-runs-against-the-real-crate">6.2 Client example (🧪 compiles and runs against the real crate)</h3>
+<pre><code class="language-rust">use {
+    ml_dsa::{KeyExport, MlDsa44, SigningKey},
+    solana_instruction::Instruction,
+    x1_mldsa_program::{
+        new_mldsa_instruction_with_signature, offsets_to_mldsa_instruction, MlDsaInstructionError,
+        MlDsaParameterSet, MlDsaSignatureOffsets, CURRENT_INSTRUCTION_INDEX, DATA_START,
+    },
+};
+
+const VAULT_CONTEXT: &amp;[u8] = b&quot;x1-pq-vault:v1&quot;; // PROPOSED convention
+
+fn build_verify_ix(seed: &amp;[u8; 32], message: &amp;[u8]) -&gt; Result&lt;Instruction, MlDsaInstructionError&gt; {
+    let signing_key = SigningKey::&lt;MlDsa44&gt;::from_seed(&amp;(*seed).into());
+    let public_key = signing_key.as_ref().to_bytes(); // 1312 bytes
+    let signature = signing_key
+        .expanded_key()
+        .sign_deterministic(message, VAULT_CONTEXT)    // or sign_randomized(.., rng) with `rand_core`
+        .expect(&quot;context &lt;= 255 bytes&quot;)
+        .encode(); // 2420 bytes
+    new_mldsa_instruction_with_signature(
+        MlDsaParameterSet::MlDsa44, message, &amp;signature, &amp;public_key, VAULT_CONTEXT,
+    )
+}
+
+/// Message stored in instruction `message_ix` (e.g. the vault instruction&#39;s data).
+fn build_verify_ix_external_message(
+    public_key: &amp;[u8], signature: &amp;[u8], message_ix: u16, message_offset: u16, message_len: u16,
+) -&gt; Result&lt;Instruction, MlDsaInstructionError&gt; {
+    let pk_off = DATA_START as u16;
+    let sig_off = pk_off + public_key.len() as u16;
+    let offsets = MlDsaSignatureOffsets {
+        parameter_set: MlDsaParameterSet::MlDsa44.into(),
+        reserved: 0,
+        signature_offset: sig_off,
+        signature_instruction_index: CURRENT_INSTRUCTION_INDEX,
+        public_key_offset: pk_off,
+        public_key_instruction_index: CURRENT_INSTRUCTION_INDEX,
+        message_data_offset: message_offset,
+        message_data_size: message_len,
+        message_instruction_index: message_ix,
+        context_offset: 0,
+        context_size: 0,
+        context_instruction_index: CURRENT_INSTRUCTION_INDEX,
+    };
+    let mut ix = offsets_to_mldsa_instruction(&amp;[offsets])?; // header + offsets only
+    ix.data.extend_from_slice(public_key);
+    ix.data.extend_from_slice(signature);
+    Ok(ix)
+}
+</code></pre>
+<p>Building and sending a v1 transaction (APIs as used in <code>runtime/src/bank/tests.rs</code>):</p>
+<pre><code class="language-rust">use solana_message::{v1, VersionedMessage};
+use solana_transaction::versioned::VersionedTransaction;
+
+let config = v1::TransactionConfig {
+    compute_unit_limit: Some(10_000),                 // v1 defaults to 0: must be set
+    loaded_accounts_data_size_limit: Some(64 * 1024), // v1 defaults to 0: must be set
+    ..v1::TransactionConfig::empty()
+};
+let message = v1::Message::try_compile_with_config(&amp;payer.pubkey(), &amp;[mldsa_ix, vault_ix], blockhash, config)?;
+let tx = VersionedTransaction::try_new(VersionedMessage::V1(message), &amp;[&amp;payer])?;
+assert!(wincode::serialized_size(&amp;tx)? as usize &lt;= v1::MAX_TRANSACTION_SIZE); // 4096
+// Submit via tpu-client-next (QUIC) until RPC accepts &gt; 1232 bytes.
+</code></pre>
+<h3 id="wallet-63-on-chain-check-proposed-reference-the-function-below-compiles-and-passes-its-tests">6.3 On-chain check (📝 PROPOSED reference; 🧪 the function below compiles and passes its tests)</h3>
+<p>A consuming program loads the ML-DSA instruction from the instructions sysvar (<code>solana_instructions_sysvar::load_instruction_at_checked</code>), checks <code>program_id == x1_mldsa_program::id()</code>, then applies a <strong>strict</strong> policy: one signature, the expected parameter set, and <em>every</em> field inside that same instruction.</p>
+<pre><code class="language-rust">fn check_mldsa_ix(
+    program_id_ok: bool, data: &amp;[u8],
+    expected_pk: &amp;[u8], expected_msg: &amp;[u8], expected_ctx: &amp;[u8],
+) -&gt; Result&lt;(), CheckError&gt; {
+    if !program_id_ok { return Err(CheckError::WrongProgram); }
+    if data.len() &lt; SIGNATURE_OFFSETS_START + SIGNATURE_OFFSETS_SERIALIZED_SIZE || data[0] != 1 {
+        return Err(CheckError::BadHeader);
+    }
+    let rec: &amp;[u8; SIGNATURE_OFFSETS_SERIALIZED_SIZE] = data
+        [SIGNATURE_OFFSETS_START..SIGNATURE_OFFSETS_START + SIGNATURE_OFFSETS_SERIALIZED_SIZE]
+        .try_into().unwrap();
+    let o = MlDsaSignatureOffsets::from_bytes(rec);
+    if o.parameter_set != u8::from(MlDsaParameterSet::MlDsa44)
+        || [o.signature_instruction_index, o.public_key_instruction_index,
+            o.message_instruction_index, o.context_instruction_index]
+            .iter().any(|i| *i != CURRENT_INSTRUCTION_INDEX)
+    {
+        return Err(CheckError::BadRecord);
+    }
+    let slice = |off: u16, len: usize|
+        data.get(off as usize..off as usize + len).ok_or(CheckError::BadRecord);
+    if slice(o.public_key_offset, expected_pk.len())? != expected_pk
+        || o.message_data_size as usize != expected_msg.len()
+        || slice(o.message_data_offset, expected_msg.len())? != expected_msg
+        || o.context_size as usize != expected_ctx.len()
+        || slice(o.context_offset, expected_ctx.len())? != expected_ctx
+    {
+        return Err(CheckError::Mismatch);
+    }
+    Ok(())
+}
+</code></pre>
+<p>If the vault stores only <code>SHA-256(pk)</code>, hash the referenced 1,312 bytes with the <code>sol_sha256</code> syscall and compare instead. A program that accepts cross-instruction references (to save the 32 message bytes, case D) must resolve each <code>*_instruction_index</code> itself and check it points at the instruction it expects.</p>
+<hr>
+<h2 id="wallet-7-error-codes">7. Error codes</h2>
+<h3 id="wallet-71-on-chain-real-mapping">7.1 On-chain (✅ real mapping)</h3>
+<p>A failing precompile fails the transaction with <code>TransactionError::InstructionError(ix_index, InstructionError::Custom(n))</code>. <code>n</code> is the <code>solana_precompile_error::PrecompileError</code> discriminant (via <code>InstructionError: From&lt;T: ToPrimitive&gt;</code>):</p>
+<table>
+<thead>
+<tr>
+<th align="right"><code>Custom(n)</code></th>
+<th><code>PrecompileError</code></th>
+<th>ML-DSA cause</th>
+<th>Wallet message (suggested)</th>
+</tr>
+</thead>
+<tbody><tr>
+<td align="right">0</td>
+<td><code>InvalidPublicKey</code></td>
+<td>not reachable for ML-DSA (key length fixed by parameter set)</td>
+<td>—</td>
+</tr>
+<tr>
+<td align="right">1</td>
+<td><code>InvalidRecoveryId</code></td>
+<td>never</td>
+<td>—</td>
+</tr>
+<tr>
+<td align="right">2</td>
+<td><code>InvalidSignature</code></td>
+<td>malformed signature encoding or verification failed (wrong key/message/context)</td>
+<td>&quot;Post-quantum signature rejected&quot;</td>
+</tr>
+<tr>
+<td align="right">3</td>
+<td><code>InvalidDataOffsets</code></td>
+<td>parameter set not 44/65/87; reserved ≠ 0; context &gt; 255; instruction index out of range; offset + length past end</td>
+<td>&quot;Malformed ML-DSA instruction (offsets)&quot;</td>
+</tr>
+<tr>
+<td align="right">4</td>
+<td><code>InvalidInstructionDataSize</code></td>
+<td>&lt; 2 bytes; <code>num_signatures</code> 0 or &gt; 8; padding ≠ 0; truncated offsets table</td>
+<td>&quot;Malformed ML-DSA instruction (size)&quot;</td>
+</tr>
+</tbody></table>
+<p>Other errors wallets will see:</p>
+<table>
+<thead>
+<tr>
+<th>Error</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>ProgramAccountNotFound</code></td>
+<td><code>enable_mldsa_precompile</code> is not active on this cluster (bank test)</td>
+</tr>
+<tr>
+<td><code>UnsupportedVersion</code></td>
+<td><code>enable_tx_v1</code> is not active (v1 transactions are discarded)</td>
+</tr>
+<tr>
+<td>RPC <code>invalid params: … too large: N bytes (max: … 1232)</code></td>
+<td>sent a &gt; 1,232-byte transaction through JSON-RPC (§4.6)</td>
+</tr>
+</tbody></table>
+<h3 id="wallet-72-client-side-builder-errors">7.2 Client-side builder errors</h3>
+<table>
+<thead>
+<tr>
+<th>Rust <code>MlDsaInstructionError</code> ✅</th>
+<th>TS <code>MlDsaInstructionError.code</code> 🧪</th>
+<th>Cause</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>InvalidPublicKeyLength</code></td>
+<td><code>&quot;InvalidPublicKeyLength&quot;</code></td>
+<td>pk length ≠ parameter-set size</td>
+</tr>
+<tr>
+<td><code>InvalidSignatureLength</code></td>
+<td><code>&quot;InvalidSignatureLength&quot;</code></td>
+<td>sig length ≠ parameter-set size</td>
+</tr>
+<tr>
+<td><code>ContextTooLong</code></td>
+<td><code>&quot;ContextTooLong&quot;</code></td>
+<td>ctx &gt; 255</td>
+</tr>
+<tr>
+<td><code>DataTooLarge</code></td>
+<td><code>&quot;DataTooLarge&quot;</code></td>
+<td>instruction data &gt; 65,535 bytes, or a u16 field out of range (TS)</td>
+</tr>
+<tr>
+<td><code>InvalidNumberOfSignatures</code></td>
+<td><code>&quot;InvalidNumberOfSignatures&quot;</code></td>
+<td>0 or &gt; 8 records</td>
+</tr>
+</tbody></table>
+<hr>
+<h2 id="wallet-8-end-to-end-example-typescript-proposed-apis">8. End-to-end example (TypeScript, 📝 PROPOSED APIs)</h2>
+<p>Withdraw from the vault <strong>to the owner</strong> (the owner is also the fee payer). This is the shape that fits (measured case G: 4,094 bytes with the 14-byte context).</p>
+<pre><code class="language-ts">// 1. key (once)
+const xi = deriveMlDsaSeed(bip39Seed, 44, 0, 0);
+const kp = mldsaKeypairFromSeed(44, xi);
+
+// 2. intent → 32-byte message
+const nonce = await fetchVaultNonce(vault);                      // vault account state
+const action = { tag: 0, payload: borshWithdrawToOwner(1_000_000n) } as const;
+const message = vaultActionMessage(VAULT_PROGRAM, vault, nonce, action);
+
+// 3. instructions: [ML-DSA verify (ix 0), vault withdraw (ix 1): accounts = owner(signer, writable),
+//    vault(writable), instructions sysvar]. No other accounts fit.
+const ixs = buildHybridVaultInstructions({ vaultProgram: VAULT_PROGRAM, vault, owner: ownerPubkey,
+  mldsa: kp, nonce, action, extraAccounts: [] });
+
+// 4. v1 transaction (must set CU + loaded-data limits)
+const msgBytes = v1Builder.compileMessage({ feePayer: ownerPubkey, recentBlockhash, instructions: ixs,
+  config: { computeUnitLimit: 30_000, loadedAccountsDataSizeLimit: 64 * 1024 } });
+const wire = v1Builder.assemble(msgBytes, [ed25519Sign(ownerSecret, msgBytes)]);
+assertFitsV1(wire);                                              // ≤ 4096
+
+// 5. submit (TPU or relay today; RPC after the limit is raised)
+const sig = await sendMldsaTransaction(wire, &quot;relay&quot;, RELAY_URL);
+</code></pre>
+<p>A payment to a third party currently takes a second transaction from the owner&#39;s Ed25519 account. Adding the recipient to the vault instruction makes the transaction 4,113 bytes (no context) or 4,127 bytes (14-byte context), over the 4,096 limit. Always run <code>assertFitsV1</code>. This tight budget is the main argument for the account-stored-key syscall (DESIGN §17), which removes the 1,312-byte public key from every transaction.</p>
+</section>
+<p style="color:var(--muted);font-size:13px">Generated from docs/mldsa/DESIGN.md, WHITEPAPER.md and WALLET_API.md. Self-contained, no external resources.</p>
+</main></div></body></html>
