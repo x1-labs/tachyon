@@ -14,6 +14,16 @@ pub const SECP256K1_VERIFY_COST: u64 = COMPUTE_UNIT_TO_US_RATIO * 223;
 pub const ED25519_VERIFY_STRICT_COST: u64 = COMPUTE_UNIT_TO_US_RATIO * 80;
 /// Number of compute units for one secp256r1 signature verification.
 pub const SECP256R1_VERIFY_COST: u64 = COMPUTE_UNIT_TO_US_RATIO * 160;
+/// Number of compute units for one ML-DSA (FIPS 204) signature verification.
+///
+/// One flat price for every parameter set, sized for the most expensive one
+/// (ML-DSA-87). The signature counter only reads the `num_signatures` byte
+/// and does not parse parameter sets. Measured with
+/// `cargo bench -p agave-precompiles` (release, one core): ed25519 ~40us,
+/// secp256r1 ~87us, secp256k1 ~137us, ML-DSA-44 ~96us, ML-DSA-65 ~149us,
+/// ML-DSA-87 ~237us per signature. Relative to ed25519 (80 units), ML-DSA-87
+/// is ~6x, so 480 units.
+pub const MLDSA_VERIFY_COST: u64 = COMPUTE_UNIT_TO_US_RATIO * 480;
 /// Number of compute units for one write lock
 pub const WRITE_LOCK_UNITS: u64 = COMPUTE_UNIT_TO_US_RATIO * 10;
 /// Number of data bytes per compute units
