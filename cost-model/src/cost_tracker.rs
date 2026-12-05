@@ -88,6 +88,7 @@ pub struct CostTracker {
     /// removal if the transaction does not end up getting committed.
     in_flight_transaction_count: Saturating<usize>,
     secp256r1_instruction_signature_count: Saturating<u64>,
+    mldsa_instruction_signature_count: Saturating<u64>,
 }
 
 impl Default for CostTracker {
@@ -113,6 +114,7 @@ impl Default for CostTracker {
             ed25519_instruction_signature_count: Saturating(0),
             in_flight_transaction_count: Saturating(0),
             secp256r1_instruction_signature_count: Saturating(0),
+            mldsa_instruction_signature_count: Saturating(0),
         }
     }
 }
@@ -294,6 +296,11 @@ impl CostTracker {
                 self.secp256r1_instruction_signature_count.0,
                 i64
             ),
+            (
+                "mldsa_instruction_signature_count",
+                self.mldsa_instruction_signature_count.0,
+                i64
+            ),
             ("total_transaction_fee", total_transaction_fee, i64),
             ("total_priority_fee", total_priority_fee, i64),
             ("number_of_contended_accounts", number_of_contended_accounts, i64),
@@ -378,6 +385,7 @@ impl CostTracker {
         self.ed25519_instruction_signature_count += tx_cost.num_ed25519_instruction_signatures();
         self.secp256r1_instruction_signature_count +=
             tx_cost.num_secp256r1_instruction_signatures();
+        self.mldsa_instruction_signature_count += tx_cost.num_mldsa_instruction_signatures();
         self.add_transaction_execution_cost(tx_cost, tx_cost.sum())
     }
 
@@ -392,6 +400,7 @@ impl CostTracker {
         self.ed25519_instruction_signature_count -= tx_cost.num_ed25519_instruction_signatures();
         self.secp256r1_instruction_signature_count -=
             tx_cost.num_secp256r1_instruction_signatures();
+        self.mldsa_instruction_signature_count -= tx_cost.num_mldsa_instruction_signatures();
     }
 
     /// Apply additional actual execution units to cost_tracker
