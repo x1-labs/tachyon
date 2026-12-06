@@ -1,0 +1,162 @@
+// Cross-implementation tests: every expected value below was produced by the
+// Rust `mldsa-cli` (tools/mldsa-cli) with the same fixed test inputs, so the
+// JS SDK is checked byte-for-byte against the Rust builders.
+//
+// Test-only inputs (not secrets): ML-DSA-44 seed = 0x00..0x1f; Ed25519 fee
+// payer seed = [1; 32]; hybrid Ed25519 signer seed = [2; 32].
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtemp, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  MlDsaKeypair,
+  verify,
+  vaultPda,
+  nativeAddress,
+  vaultSignedMessage,
+  decodeVaultAccount,
+  encodeRegisteredKeyAccount,
+  mldsaInstruction,
+  buildVerifyTx,
+  buildHybridTx,
+  bs58encode,
+  bs58decode,
+  fromHex,
+  toHex,
+  writeKeyFile,
+  readKeyFile,
+  concatBytes,
+  u64le,
+} from '../src/index.js';
+
+const SEED = Uint8Array.from({ length: 32 }, (_, i) => i);
+const BLOCKHASH = '4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM';
+const payer = new Uint8Array(32).fill(1);
+const edSigner = new Uint8Array(32).fill(2);
+const sha = (b) => createHash('sha256').update(b).digest('hex');
+
+test('ML-DSA-44 key from seed matches Rust', () => {
+  const kp = new MlDsaKeypair(44, SEED);
+  assert.equal(kp.publicKey.length, 1312);
+  assert.equal(toHex(kp.publicKey.slice(0, 16)), 'd7b2b47254aae0db45e7930d4a98d2c9');
+  assert.equal(sha(kp.publicKey), '9f107644c1084526af3bc8098680b05499a2325a644e388fb4f970e058d19d46');
+});
+
+test('address derivations match Rust', () => {
+  const kp = new MlDsaKeypair(44, SEED);
+  const pda = vaultPda(44, kp.publicKey);
+  assert.equal(pda.address, 'BA62SPD7MHoDXByAyuQspM2GYZSHwVKbwrjNXEACc5Af');
+  assert.equal(pda.bump, 255);
+  assert.equal(nativeAddress(44, kp.publicKey), '34V9zBKdKLT65kXa6iRgzWTkzqegoWi4VpUbrp9Rrj2p');
+  assert.equal(kp.vaultAddress().address, pda.address);
+  assert.notEqual(kp.nativeAddress(), pda.address);
+});
+
+test('sign / verify with context', () => {
+  for (const p of [44, 65, 87]) {
+    const kp = new MlDsaKeypair(p, SEED);
+    const m = new Uint8Array([1, 2, 3]);
+    const ctx = new Uint8Array([9]);
+    const sig = kp.sign(m, ctx);
+    assert.ok(verify(p, kp.publicKey, m, ctx, sig));
+    assert.ok(!verify(p, kp.publicKey, m, new Uint8Array(0), sig));
+    const hedged = kp.sign(m, ctx, { hedged: true });
+    assert.ok(verify(p, kp.publicKey, m, ctx, hedged));
+  }
+});
+
+test('key file roundtrip (mode 0600, no overwrite)', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'mldsa-'));
+  const path = join(dir, 'k.json');
+  const kp = MlDsaKeypair.generate(44);
+  await writeKeyFile(path, kp);
+  assert.equal((await stat(path)).mode & 0o777, 0o600);
+  await assert.rejects(writeKeyFile(path, kp));
+  const back = await readKeyFile(path);
+  assert.deepEqual(back.publicKey, kp.publicKey);
+  const bad = { ...kp.toJSON(), public_key: '00'.repeat(1312) };
+  assert.throws(() => MlDsaKeypair.fromJSON(bad));
+});
+
+test('base58 roundtrip', () => {
+  for (const s of ['11111111111111111111111111111111', BLOCKHASH, 'MLDSASigVerify11111111111111111111111111111']) {
+    assert.equal(bs58encode(bs58decode(s)), s);
+  }
+});
+
+test('vault signed message layout', () => {
+  const vault = bs58encode(new Uint8Array(32).fill(1));
+  const m = vaultSignedMessage(vault, 5n, {
+    type: 'Transfer',
+    destination: bs58encode(new Uint8Array(32).fill(2)),
+    lamports: 0x0102030405060708n,
+  });
+  assert.equal(m.length, 98);
+  assert.equal(new TextDecoder().decode(m.slice(0, 17)), 'x1-mldsa-vault-v1');
+  assert.deepEqual(m.slice(49, 57), u64le(5));
+  assert.equal(m[57], 1);
+  assert.deepEqual([...m.slice(90, 98)], [8, 7, 6, 5, 4, 3, 2, 1]);
+  const r = vaultSignedMessage(vault, 1, { type: 'RotateKey', newParameterSet: 44, newMldsaPubkey: new Uint8Array(1312) });
+  assert.equal(r.length, 59 + 1312);
+  assert.equal(r[57], 3);
+  const s = vaultSignedMessage(vault, 0, { type: 'SetPolicy', policy: 1, hybridEd25519: vault });
+  assert.equal(s.length, 59 + 32);
+});
+
+test('vault / registered key account layouts', () => {
+  const pk = new Uint8Array(1312).fill(5);
+  const data = concatBytes(new Uint8Array([1, 44, 1, 0]), u64le(3), u64le(2), new Uint8Array(32).fill(8), pk);
+  const v = decodeVaultAccount(data);
+  assert.equal(v.nonce, 3n);
+  assert.equal(v.rotation, 2n);
+  assert.equal(v.policy, 1);
+  assert.deepEqual(v.mldsaPubkey, pk);
+  const reg = encodeRegisteredKeyAccount(44, pk);
+  assert.equal(reg.length, 1320);
+  assert.deepEqual([...reg.slice(0, 8)], [1, 44, 0, 0, 0, 0, 0, 0]);
+});
+
+test('precompile instruction layout', () => {
+  const ix = mldsaInstruction(44, new Uint8Array(1312).fill(1), new Uint8Array(2420).fill(2), fromHex('68656c6c6f'), fromHex('637478'));
+  assert.equal(ix.data.length, 24 + 1312 + 2420 + 3 + 5);
+  assert.equal(ix.messageOffset, 24 + 1312 + 2420 + 3);
+});
+
+test('verify-send tx is byte-identical to Rust mldsa-cli', () => {
+  const kp = new MlDsaKeypair(44, SEED);
+  const tx = buildVerifyTx({
+    payer,
+    keypair: kp,
+    message: fromHex('00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff'),
+    recentBlockhash: BLOCKHASH,
+  });
+  assert.equal(tx.size, 3970);
+  assert.equal(tx.wire[0], 0x81);
+  assert.equal(tx.signature, '5PRQAbuVDd8CyGA3m3kfuweKGtNYMwAMzPwP4LuRYWZ6z9Tb5doQZiYKTY7g6dzXgXPYWsby5V8KHfv7xUqywReW');
+  assert.equal(sha(tx.wire), '930dd424f7f368a3f88e4fae8bb40156fe2385d9b5efce8485eb6d259680a289');
+});
+
+test('hybrid-send tx is byte-identical to Rust mldsa-cli', () => {
+  const kp = new MlDsaKeypair(44, SEED);
+  const tx = buildHybridTx({
+    payer,
+    keypair: kp,
+    ed25519Signer: edSigner,
+    message: fromHex('0011223344556677'),
+    recentBlockhash: BLOCKHASH,
+  });
+  assert.equal(tx.size, 4094);
+  assert.equal(tx.signature, '2FdNScsLZ2AWgpDCFt26EoZ31ng3i8SEtps4zW4sDtZPp85Y7g5vTXRBCoRb7hrM9vQh6cpCVCqpSZuiiLdYrta3');
+  assert.equal(sha(tx.wire), '43ba8f4dc12fd2384d69d283500a6433e2bad8951a217a59adcb573fb9f521f6');
+});
+
+test('oversize hybrid is rejected', () => {
+  const kp = new MlDsaKeypair(44, SEED);
+  assert.throws(
+    () => buildHybridTx({ payer, keypair: kp, ed25519Signer: edSigner, message: new Uint8Array(64), recentBlockhash: BLOCKHASH }),
+    /over the 4096-byte v1 limit/,
+  );
+});

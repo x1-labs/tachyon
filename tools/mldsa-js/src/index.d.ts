@@ -1,0 +1,152 @@
+export type ParameterSet = 44 | 65 | 87;
+export type Address = string | Uint8Array;
+
+export declare const MLDSA_PROGRAM_ID: string;
+export declare const ED25519_PROGRAM_ID: string;
+export declare const VAULT_PROGRAM_ID: string;
+export declare const SYSTEM_PROGRAM_ID: string;
+export declare const ENABLE_MLDSA_ACCOUNTS_FEATURE: string;
+export declare const ENABLE_MLDSA_FEE_MODEL_FEATURE: string;
+export declare const VAULT_SEED_PREFIX: Uint8Array;
+export declare const NATIVE_ADDRESS_DOMAIN: Uint8Array;
+export declare const VAULT_MESSAGE_DOMAIN: Uint8Array;
+export declare const KEY_FILE_KIND: 'x1-mldsa-key';
+export declare const V1_PREFIX: 0x81;
+export declare const MAX_V1_TX_SIZE: 4096;
+export declare const CURRENT_INSTRUCTION_INDEX: 0xffff;
+export declare const PARAMETER_SETS: Readonly<Record<ParameterSet, { publicKeySize: number; signatureSize: number }>>;
+export declare const VaultActionTag: Readonly<{ Transfer: 1; TransferToken: 2; RotateKey: 3; SetPolicy: 4 }>;
+export declare const DEFAULT_V1_CONFIG: Readonly<V1Config>;
+
+export interface KeyFile {
+  kind: 'x1-mldsa-key';
+  version: 1;
+  parameter_set: ParameterSet;
+  seed: string;
+  public_key?: string;
+}
+
+export declare class MlDsaKeypair {
+  constructor(parameterSet: ParameterSet, seed: Uint8Array);
+  static generate(parameterSet?: ParameterSet): MlDsaKeypair;
+  static fromJSON(obj: KeyFile | string): MlDsaKeypair;
+  readonly parameterSet: ParameterSet;
+  readonly seed: Uint8Array;
+  readonly publicKey: Uint8Array;
+  toJSON(): KeyFile;
+  sign(message: Uint8Array, context?: Uint8Array, opts?: { hedged?: boolean }): Uint8Array;
+  vaultAddress(programId?: Address): ProgramAddress;
+  nativeAddress(): string;
+}
+
+export interface ProgramAddress {
+  address: string;
+  bytes: Uint8Array;
+  bump: number;
+}
+
+export declare function verify(p: ParameterSet, publicKey: Uint8Array, message: Uint8Array, context: Uint8Array, signature: Uint8Array): boolean;
+export declare function readKeyFile(path: string): Promise<MlDsaKeypair>;
+export declare function writeKeyFile(path: string, keypair: MlDsaKeypair, opts?: { force?: boolean }): Promise<void>;
+export declare function readSolanaKeypair(path: string): Promise<Uint8Array>;
+
+export declare function vaultSeedHash(p: number, mldsaPubkey: Uint8Array): Uint8Array;
+export declare function isOnCurve(bytes: Uint8Array): boolean;
+export declare function createProgramAddress(seeds: Uint8Array[], programId: Address): Uint8Array;
+export declare function findProgramAddress(seeds: Uint8Array[], programId: Address): ProgramAddress;
+export declare function vaultPda(p: number, mldsaPubkey: Uint8Array, programId?: Address): ProgramAddress;
+export declare function nativeAddress(p: number, mldsaPubkey: Uint8Array): string;
+
+export type VaultAction =
+  | { type: 'Transfer'; destination: Address; lamports: bigint | number }
+  | { type: 'TransferToken'; tokenProgram: Address; mint: Address; destAta: Address; amount: bigint | number }
+  | { type: 'RotateKey'; newParameterSet: number; newMldsaPubkey: Uint8Array }
+  | { type: 'SetPolicy'; policy: 0 | 1; hybridEd25519?: Address };
+
+export declare function vaultActionPayload(action: VaultAction): Uint8Array;
+export declare function vaultSignedMessage(vault: Address, nonce: bigint | number, action: VaultAction): Uint8Array;
+
+export interface VaultAccount {
+  version: number;
+  parameterSet: number;
+  policy: number;
+  nonce: bigint;
+  rotation: bigint;
+  hybridEd25519: string;
+  mldsaPubkey: Uint8Array;
+}
+export declare function decodeVaultAccount(data: Uint8Array): VaultAccount;
+export declare function encodeRegisteredKeyAccount(p: ParameterSet, publicKey: Uint8Array, flags?: number): Uint8Array;
+
+export interface AccountMeta {
+  pubkey: Address;
+  isSigner: boolean;
+  isWritable: boolean;
+}
+export interface Instruction {
+  programId: Address;
+  accounts: AccountMeta[];
+  data: Uint8Array;
+}
+export declare function mldsaInstruction(
+  p: ParameterSet, publicKey: Uint8Array, signature: Uint8Array, message: Uint8Array, context?: Uint8Array,
+): Instruction & { messageOffset: number };
+export declare function signedMldsaInstruction(keypair: MlDsaKeypair, message: Uint8Array, context?: Uint8Array): Instruction & { messageOffset: number };
+export declare function ed25519InstructionReferencing(
+  ed25519SecretKey: Uint8Array, message: Uint8Array, messageIxIndex: number, messageOffset: number,
+): Instruction;
+
+export interface V1Config {
+  priorityFee?: bigint | number;
+  computeUnitLimit?: number;
+  loadedAccountsDataSizeLimit?: number;
+  heapSize?: number;
+}
+export interface CompiledV1Message {
+  bytes: Uint8Array;
+  numSigners: number;
+  accountKeys: string[];
+}
+export interface SignedTx {
+  wire: Uint8Array;
+  signature: string;
+  size: number;
+}
+export declare function compileV1Message(payer: Address, instructions: Instruction[], recentBlockhash: Address, config?: V1Config): CompiledV1Message;
+export declare function signV1Transaction(message: CompiledV1Message, signers: Uint8Array[]): SignedTx;
+export declare function buildVerifyTx(o: {
+  payer: Uint8Array; keypair: MlDsaKeypair; message: Uint8Array; context?: Uint8Array; recentBlockhash: Address; config?: V1Config;
+}): SignedTx;
+export declare function buildHybridTx(o: {
+  payer: Uint8Array; keypair: MlDsaKeypair; ed25519Signer: Uint8Array; message: Uint8Array; context?: Uint8Array; recentBlockhash: Address; config?: V1Config;
+}): SignedTx;
+
+export interface TxResult {
+  signature: string;
+  slot: number;
+  ok: boolean;
+  err: unknown;
+  cu: number | null;
+  fee: number | null;
+}
+export declare class Rpc {
+  constructor(url?: string);
+  call<T = unknown>(method: string, params?: unknown[]): Promise<T>;
+  latestBlockhash(): Promise<string>;
+  sendWire(wire: Uint8Array, opts?: { skipPreflight?: boolean }): Promise<string>;
+  confirm(signature: string, timeoutMs?: number): Promise<TxResult>;
+  getAccountData(address: string): Promise<Uint8Array | null>;
+}
+
+export declare function bs58encode(bytes: Uint8Array): string;
+export declare function bs58decode(s: string): Uint8Array;
+export declare function addressBytes(a: Address): Uint8Array;
+export declare function concatBytes(...parts: Uint8Array[]): Uint8Array;
+export declare function toHex(b: Uint8Array): string;
+export declare function fromHex(h: string): Uint8Array;
+export declare function u64le(v: bigint | number): Uint8Array;
+
+/** Throws until the vault program's instruction encoding is published (notes/vault-ix.md). */
+export declare function vaultInstruction(): never;
+/** Throws until the native ML-DSA account wire format is published (notes/native-wire.md). */
+export declare function nativeAccountTransfer(): never;

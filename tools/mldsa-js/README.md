@@ -1,0 +1,60 @@
+# x1-mldsa-sdk
+
+The JavaScript SDK for X1's ML-DSA support (FIPS 204, post-quantum signatures). It is the JS counterpart of
+[`mldsa-cli`](../mldsa-cli). It uses the same key file format, and its address derivations, vault messages and
+transactions match the Rust code byte for byte. `test/sdk.test.js` checks this against vectors produced by the Rust CLI.
+
+The package is named `x1-mldsa-sdk`. It is not published to npm (`"private": true`). The `@x1` scope was not used
+because we could not confirm who owns it.
+
+Runtime dependencies are `@noble/post-quantum` (ML-DSA), `@noble/hashes` and `@noble/curves`. The package is ESM and
+needs Node 20 or later (it also runs in browsers, apart from the file helpers).
+
+```sh
+npm install
+npm test
+```
+
+## API
+
+```js
+import {
+  MlDsaKeypair, readKeyFile, vaultPda, nativeAddress, vaultSignedMessage,
+  buildVerifyTx, buildHybridTx, Rpc, readSolanaKeypair,
+} from 'x1-mldsa-sdk';
+
+const kp = MlDsaKeypair.generate(44);           // or new MlDsaKeypair(44, seed32)
+kp.vaultAddress();   // { address, bump }: seeds [b"mldsa-vault", sha256(44 || pk)]
+kp.nativeAddress();  // sha256("x1-mldsa-account-v1" || 44 || pk)
+kp.sign(msg, ctx);   // pure ML-DSA, deterministic (pass { hedged: true } for the randomized variant)
+
+// What a vault action signature covers:
+vaultSignedMessage(vault, nonce, { type: 'Transfer', destination, lamports: 1000n });
+
+// v1 transactions (4096-byte SIMD-0385 format)
+const rpc = new Rpc('http://127.0.0.1:18899');
+const payer = await readSolanaKeypair('payer.json');   // Ed25519 fee payer (throwaway)
+const tx = buildVerifyTx({ payer, keypair: kp, message, recentBlockhash: await rpc.latestBlockhash() });
+await rpc.sendWire(tx.wire);
+console.log(await rpc.confirm(tx.signature));   // { signature, slot, ok, err, cu, fee }
+```
+
+`buildHybridTx` adds an Ed25519 precompile instruction. That instruction reads the message bytes from the ML-DSA
+instruction, so they appear only once in the transaction. With the default v1 config, a hybrid transaction with an
+8-byte message is 4094 bytes, so the message can be at most 10 bytes.
+
+Low-level builders: `mldsaInstruction`, `ed25519InstructionReferencing`, `compileV1Message` and `signV1Transaction`.
+`compileV1Message` orders accounts the same way as `solana_message::v1::Message::try_compile`.
+
+Vault instructions (`vaultInstruction`) and native ML-DSA account transactions (`nativeAccountTransfer`) throw
+`not yet implemented` until the vault program and the native-account wire format are published.
+
+## CLI
+
+```sh
+node bin/x1-mldsa.js keygen --out mldsa-key.json
+node bin/x1-mldsa.js addresses --key mldsa-key.json
+node bin/x1-mldsa.js verify-send --url http://127.0.0.1:18899 --key mldsa-key.json --payer payer.json
+node bin/x1-mldsa.js hybrid-send --url http://127.0.0.1:18899 --key mldsa-key.json --payer payer.json --ed25519 ed.json --msg-hex 78312d6d6c647361
+# add --dry-run [--blockhash HASH] to print size + base64 without sending
+```

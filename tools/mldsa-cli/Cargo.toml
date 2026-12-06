@@ -1,0 +1,42 @@
+[package]
+name = "x1-mldsa-cli"
+description = "mldsa-cli: ML-DSA (FIPS 204) keys, address derivation and transaction tooling for X1"
+version = { workspace = true }
+authors = { workspace = true }
+repository = { workspace = true }
+homepage = { workspace = true }
+license = { workspace = true }
+edition = { workspace = true }
+publish = false
+
+[[bin]]
+name = "mldsa-cli"
+path = "src/main.rs"
+
+[lib]
+name = "x1_mldsa_cli"
+path = "src/lib.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+base64 = { workspace = true }
+clap = { version = "4.5.31", features = ["derive"] }
+hex = { workspace = true }
+ml-dsa = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.10.9"
+solana-commitment-config = { workspace = true }
+solana-hash = { workspace = true }
+solana-instruction = { workspace = true, features = ["std"] }
+solana-keypair = { workspace = true }
+solana-message = { workspace = true }
+solana-pubkey = { workspace = true, features = ["std", "curve25519", "sha2"] }
+solana-rpc-client = { workspace = true }
+solana-rpc-client-api = { workspace = true }
+solana-signature = { workspace = true, features = ["std"] }
+solana-signer = { workspace = true }
+solana-transaction = { workspace = true }
+x1-mldsa-program = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

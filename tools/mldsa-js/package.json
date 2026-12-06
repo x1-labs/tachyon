@@ -1,0 +1,35 @@
+{
+  "name": "x1-mldsa-sdk",
+  "version": "0.1.0",
+  "description": "ML-DSA (FIPS 204) keys, X1 address derivation and v1 transaction builders for the X1 ML-DSA precompile, vault and native accounts",
+  "type": "module",
+  "main": "src/index.js",
+  "types": "src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.js"
+    }
+  },
+  "files": [
+    "src",
+    "bin",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "Apache-2.0",
+  "private": true,
+  "dependencies": {
+    "@noble/curves": "^2.4.0",
+    "@noble/hashes": "^2.4.0",
+    "@noble/post-quantum": "^0.7.1"
+  },
+  "bin": {
+    "x1-mldsa": "bin/x1-mldsa.js"
+  }
+}
