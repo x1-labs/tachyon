@@ -28,7 +28,7 @@ run() {
 "$CLI" account airdrop --url "$URL" --key "$K/native.json" --lamports 2000000000
 run native-transfer                ok   "$URL" --lamports 1000000 --skip-preflight
 run native-transfer-preflight      ok   "$URL" --lamports 1000001
-run native-transfer-tampered       fail "$URL" --lamports 1000002 --skip-preflight
+run native-transfer-tampered       fail "$URL" --lamports 1000002 --skip-preflight --tamper
 "$CLI" account show --url "$URL" --key "$K/native.json"
 if [ -n "$OFF" ]; then
   "$CLI" account airdrop --url "$OFF" --key "$K/native.json" --lamports 2000000000 || true
