@@ -83,3 +83,42 @@ fn keygen_force_sets_0600_on_existing_file() {
         0o600
     );
 }
+
+#[test]
+fn vault_message_offline_with_cluster() {
+    let dir = tempfile::tempdir().unwrap();
+    let k = keygen(dir.path(), "k.json", "44");
+    let to = "11111111111111111111111111111112";
+    let base = ["vault", "message", "--key", &k, "--nonce", "7"];
+    let run = |extra: &[&str]| {
+        let mut a: Vec<&str> = base.to_vec();
+        a.extend_from_slice(extra);
+        a.extend_from_slice(&["transfer", "--to", to, "--lamports", "1000"]);
+        cli(&a)
+    };
+    let (ok, by_name, err) = run(&["--cluster", "x1-localnet"]);
+    assert!(ok, "{err}");
+    let m = by_name.trim();
+    // "x1-mldsa-vault-v2" || cluster_id || vault || nonce || tag || payload = 130 bytes.
+    assert_eq!(m.len(), 260);
+    assert!(m.starts_with(&hex_of(b"x1-mldsa-vault-v2")));
+    let cid = &m[34..98];
+    assert_eq!(
+        cid,
+        "cf6ee4386bb010b960cd2d05a9707fd8ab731dd249154ed84cb4b8b6fb1306e9"
+    );
+    let (ok, by_id, err) = run(&["--cluster-id", cid]);
+    assert!(ok, "{err}");
+    assert_eq!(by_id, by_name);
+    let (ok, other, _) = run(&["--cluster", "x1-mainnet"]);
+    assert!(ok && other != by_name);
+    // No cluster given: refused (the signature would not verify anywhere).
+    let (ok, _, err) = run(&[]);
+    assert!(!ok && err.contains("--cluster"), "{err}");
+    let (ok, _, err) = run(&["--cluster-id", "abcd"]);
+    assert!(!ok && err.contains("32 bytes"), "{err}");
+}
+
+fn hex_of(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}

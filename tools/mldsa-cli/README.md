@@ -60,7 +60,8 @@ mldsa-cli vault transfer-token --url .. --payer payer.json --key mldsa-key.json 
     --dest-ata <TOKEN ACCOUNT> --amount N [--token-program ..] [--source <vault token account, default: vault ATA>]
 mldsa-cli vault rotate   --url .. --payer payer.json --key old.json --new-key new.json
 mldsa-cli vault set-policy --url .. --payer payer.json --key mldsa-key.json --policy 1 --new-hybrid ed.json
-mldsa-cli vault message  --key mldsa-key.json --nonce 0 transfer --to <PUBKEY> --lamports 1000   # bytes to sign (hex)
+mldsa-cli vault message  --key mldsa-key.json --cluster x1-localnet --nonce 0 transfer --to <PUBKEY> --lamports 1000   # bytes to sign (hex)
+#   or --cluster-id <64 hex> (offline), or --url URL (reads cluster id and nonce from the vault account)
 
 # Native ML-DSA accounts (enable_mldsa_accounts)
 mldsa-cli account airdrop  --url http://127.0.0.1:48899 --key mldsa-key.json --lamports 1000000000
@@ -94,10 +95,19 @@ build it and prints how many bytes it is over.
 
 ## Vault commands
 
-All vault actions read the vault account over RPC to get the nonce and the current key. They refuse to run if
-`--key` is not the key stored in the vault. They sign the message
-`b"x1-mldsa-vault-v1" || vault || nonce || tag || payload` with an empty context and send it in **inline** mode,
-where the 2420-byte signature sits inside the vault instruction.
+The CLI speaks **vault v2** (`pq-vault/notes/vault-ix.md`, agent C's round-2 program; v1 accounts and signatures are
+not accepted by that program). All vault actions read the vault account over RPC to get the nonce, the current key and
+the cluster id. They refuse to run if `--key` is not the key stored in the vault, or if the account is not owned by the
+vault program. They sign the message
+`b"x1-mldsa-vault-v2" || cluster_id || vault || nonce || tag || payload` with an empty context and send it in
+**inline** mode, where the 2420-byte signature sits inside the vault instruction.
+
+- **Cluster binding:** `cluster_id = sha256("x1-mldsa-vault-cluster" || name)` for the cluster name the vault program
+  was built with (`x1-localnet` for localnet builds). `Create` stores it in the vault account (bytes 1396..1428 for
+  ML-DSA-44); `vault show` prints it and its name when known. A signature for one cluster does not verify on another.
+- **Token transfers:** the signed `TransferToken` payload is `token_program || mint || source || dest || amount`, so
+  the debited vault token account (`--source`, default the vault's ATA) is signed. `source == dest` is refused.
+- Account v2: `cache_flags` at byte 1428, full size 21976 (5592..21976 while `Prepare` is pending).
 
 - `--mode precompile` builds a separate `MLDSASigVerify` instruction instead. No action fits in 4096 bytes this way
   today, so the CLI refuses to send it and prints how many bytes it is over.
@@ -111,6 +121,8 @@ where the 2420-byte signature sits inside the vault instruction.
   `0x0c` (about 0.59M CU each), until `cache_flags == 0x1f`. Until then, actions fail with `Custom(13)`
   (`CacheNotReady`). Measured on localnet: create 0.27M CU, transfer 0.70M CU, rotate 1.07M CU.
 - Vault transactions default to a compute-unit limit of 1,400,000 and a loaded-data limit of 8 MiB.
+- The vault program supports ML-DSA-44 keys only: `vault-address`, `vault create` and `vault rotate --new-key` refuse
+  65/87 keys, and `keygen` prints `vault address: n/a` for them.
 
 | tx (inline mode) | size |
 |---|---|

@@ -19,7 +19,10 @@ export const ENABLE_MLDSA_FEE_MODEL_FEATURE = '6tdHgfQSqJRzetPr9VscMEWq5Ca7JV7Ph
 
 export const VAULT_SEED_PREFIX = utf8('mldsa-vault');
 export const NATIVE_ADDRESS_DOMAIN = utf8('x1-mldsa-account-v2');
-export const VAULT_MESSAGE_DOMAIN = utf8('x1-mldsa-vault-v1');
+export const VAULT_MESSAGE_DOMAIN = utf8('x1-mldsa-vault-v2');
+export const VAULT_CLUSTER_DOMAIN = utf8('x1-mldsa-vault-cluster');
+export const VAULT_ACCOUNT_VERSION = 2;
+export const KNOWN_CLUSTERS = Object.freeze(['x1-localnet', 'x1-devnet', 'x1-testnet', 'x1-mainnet']);
 export const KEY_FILE_KIND = 'x1-mldsa-key';
 
 export const V1_PREFIX = 0x81;
@@ -370,7 +373,7 @@ export function nativeAddress(parameterSet, mldsaPubkey) {
  * `b"x1-mldsa-vault-v1" || vault (32) || nonce (u64 le) || tag (u8) || payload`.
  * `action` is one of:
  *   { type: 'Transfer', destination, lamports }
- *   { type: 'TransferToken', tokenProgram, mint, destAta, amount }
+ *   { type: 'TransferToken', tokenProgram, mint, source, destAta, amount }  (source = vault-owned token account, signed)
  *   { type: 'RotateKey', newParameterSet, newMldsaPubkey }
  *   { type: 'SetPolicy', policy, hybridEd25519 }
  */
@@ -382,6 +385,7 @@ export function vaultActionPayload(action) {
       return concatBytes(
         addressBytes(action.tokenProgram),
         addressBytes(action.mint),
+        addressBytes(requireSource(action)),
         addressBytes(action.destAta),
         u64le(action.amount),
       );
@@ -407,33 +411,81 @@ export function vaultActionPayload(action) {
   }
 }
 
-export function vaultSignedMessage(vault, nonce, action) {
+/**
+ * `sha256("x1-mldsa-vault-cluster" || name)`: the cluster id the vault program
+ * is built with (C's localnet builds use "x1-localnet"). `Create` stores it in
+ * the vault account; every vault signature covers it.
+ */
+export function clusterId(name) {
+  return sha256(concatBytes(VAULT_CLUSTER_DOMAIN, utf8(name)));
+}
+
+/** The known cluster name for a 32-byte id, or null. */
+export function clusterName(id) {
+  return KNOWN_CLUSTERS.find((n) => compareBytes(clusterId(n), id) === 0) ?? null;
+}
+
+function requireSource(action) {
+  if (action.source == null) throw new Error('TransferToken needs source (the vault-owned token account; it is signed)');
+  if (bs58encode(addressBytes(action.source)) === bs58encode(addressBytes(action.destAta))) {
+    throw new Error('TransferToken source and destAta must differ');
+  }
+  return action.source;
+}
+
+/**
+ * Vault v2 signed message:
+ * `"x1-mldsa-vault-v2" || clusterId (32) || vault (32) || nonce (u64 le) || tag (u8) || payload`.
+ * `clusterId` is the 32 bytes stored in the vault account
+ * (`decodeVaultAccount(data).clusterId`), or `clusterId(name)` offline.
+ */
+export function vaultSignedMessage(clusterIdBytes, vault, nonce, action) {
+  if (!(clusterIdBytes instanceof Uint8Array) || clusterIdBytes.length !== 32) {
+    throw new Error('vaultSignedMessage needs the 32-byte cluster id first (vault v2)');
+  }
   const tag = VaultActionTag[action.type];
   if (tag === undefined) throw new Error(`unknown vault action ${action.type}`);
   return concatBytes(
     VAULT_MESSAGE_DOMAIN,
+    clusterIdBytes,
     addressBytes(vault),
     u64le(nonce),
-    new Uint8Array([tag]),
+    Uint8Array.of(tag),
     vaultActionPayload(action),
   );
 }
 
-/** Decode a version-1 vault account (INTERFACES.md layout). */
+/** Smallest / full v2 vault data length for a public key length (5592 / 21976 for ML-DSA-44). */
+export const vaultMinLen = (pkLen) => 52 + pkLen + 68 + 64 + 4096;
+export const vaultFullLen = (pkLen) => 52 + pkLen + 68 + 64 + 4096 + 16384;
+
+/**
+ * Decode a version-2 vault account (pq-vault/notes/vault-ix.md):
+ * 0 version=2 | 1 parameter_set | 2 policy | 3 bump | 4 nonce | 12 rotation | 20 hybrid(32)
+ * | 52 pubkey(N) | 52+N seed_hash(32) | 84+N cluster_id(32) | 116+N cache_flags | 117+N reserved(3) | key cache.
+ */
 export function decodeVaultAccount(data) {
   if (data.length < 52) throw new Error('vault account too short');
-  if (data[0] !== 1) throw new Error(`unsupported vault account version ${data[0]}`);
+  if (data[0] !== VAULT_ACCOUNT_VERSION) {
+    throw new Error(`unsupported vault account version ${data[0]} (this SDK speaks vault v${VAULT_ACCOUNT_VERSION})`);
+  }
   const p = paramInfo(data[1]);
-  if (data.length < 52 + p.publicKeySize) throw new Error('vault account too short for its public key');
+  const n = p.publicKeySize;
+  if (data.length < 52 + n + 68) throw new Error('vault account too short for its public key, seed hash and cluster id');
+  if (data.length > vaultFullLen(n)) throw new Error(`vault account longer than a v2 vault (${data.length} > ${vaultFullLen(n)})`);
   const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
   return {
     version: data[0],
     parameterSet: data[1],
     policy: data[2],
+    bump: data[3],
     nonce: dv.getBigUint64(4, true),
     rotation: dv.getBigUint64(12, true),
     hybridEd25519: bs58encode(data.slice(20, 52)),
-    mldsaPubkey: data.slice(52, 52 + p.publicKeySize),
+    mldsaPubkey: data.slice(52, 52 + n),
+    seedHash: data.slice(52 + n, 84 + n),
+    clusterId: data.slice(84 + n, 116 + n),
+    cacheFlags: data[116 + n],
   };
 }
 
@@ -728,9 +780,11 @@ export function nextPrepareMask(cacheFlags) {
   return missing.length ? missing.reduce((m, r) => m | (1 << r), 0) : null;
 }
 
-/** cache_flags byte of a vault account (offset 1396 for ML-DSA-44), or null. */
+/** cache_flags byte of a v2 vault account (offset 1428 for ML-DSA-44), or null. */
 export function vaultCacheFlags(data) {
-  return data.length > 1396 ? data[1396] : null;
+  if (data.length < 2 || data[0] !== VAULT_ACCOUNT_VERSION || !PARAMETER_SETS[data[1]]) return null;
+  const at = 116 + PARAMETER_SETS[data[1]].publicKeySize;
+  return data.length > at ? data[at] : null;
 }
 
 /**
@@ -738,7 +792,7 @@ export function vaultCacheFlags(data) {
  * `signature` null/undefined selects precompile mode (instructions sysvar
  * appended; caller adds the MLDSASigVerify instruction).
  */
-export function vaultInstruction({ feePayer, vault, action, signature, tokenSource, hybridSigners = [] }) {
+export function vaultInstruction({ feePayer, vault, action, signature, hybridSigners = [] }) {
   const accounts = [
     { pubkey: feePayer, isSigner: true, isWritable: true },
     { pubkey: vault, isSigner: false, isWritable: true },
@@ -750,11 +804,10 @@ export function vaultInstruction({ feePayer, vault, action, signature, tokenSour
       body = u64le(action.lamports);
       break;
     case 'TransferToken':
-      if (!tokenSource) throw new Error('TransferToken needs tokenSource (the vault-owned token account)');
       accounts.push(
         { pubkey: action.tokenProgram, isSigner: false, isWritable: false },
         { pubkey: action.mint, isSigner: false, isWritable: false },
-        { pubkey: tokenSource, isSigner: false, isWritable: true },
+        { pubkey: requireSource(action), isSigner: false, isWritable: true },
         { pubkey: action.destAta, isSigner: false, isWritable: true },
       );
       body = u64le(action.amount);
@@ -780,16 +833,16 @@ export function vaultInstruction({ feePayer, vault, action, signature, tokenSour
 }
 
 /**
- * Sign and build an inline-mode vault action tx. `nonce` comes from the
- * vault account (decodeVaultAccount(...).nonce). `hybrid` are Ed25519
+ * Sign and build an inline-mode vault action tx. `clusterId` and `nonce`
+ * come from the vault account (decodeVaultAccount(...)). `hybrid` are Ed25519
  * seeds/keypairs that co-sign (hybrid policy / SetPolicy).
  */
-export function buildVaultActionTx({ payer, keypair, vault, nonce, action, tokenSource, hybrid = [], recentBlockhash, config = VAULT_V1_CONFIG }) {
+export function buildVaultActionTx({ payer, keypair, clusterId: cid, vault, nonce, action, hybrid = [], recentBlockhash, config = VAULT_V1_CONFIG }) {
   if (keypair.parameterSet !== 44) throw new Error(`the vault program supports ML-DSA-44 keys only (got ML-DSA-${keypair.parameterSet})`);
   const payerPub = ed25519.getPublicKey(payer.slice(0, 32));
-  const signature = keypair.sign(vaultSignedMessage(vault, nonce, action));
+  const signature = keypair.sign(vaultSignedMessage(cid, vault, nonce, action));
   const hybridPubs = hybrid.map((h) => ed25519.getPublicKey(h.slice(0, 32)));
-  const ix = vaultInstruction({ feePayer: payerPub, vault, action, signature, tokenSource, hybridSigners: hybridPubs });
+  const ix = vaultInstruction({ feePayer: payerPub, vault, action, signature, hybridSigners: hybridPubs });
   const msg = compileV1Message(payerPub, [ix], recentBlockhash, config);
   const byKey = new Map([[bs58encode(payerPub), payer], ...hybrid.map((h, i) => [bs58encode(hybridPubs[i]), h])]);
   return checkSize(signV1Transaction(msg, msg.accountKeys.slice(0, msg.numSigners).map((k) => byKey.get(k))));

@@ -28,8 +28,10 @@ kp.vaultAddress();   // { address, bump }: seeds [b"mldsa-vault", sha256(44 || p
 kp.nativeAddress();  // v2: first bump 255..0 with sha256("x1-mldsa-account-v2" || 44 || pk || bump) off the Ed25519 curve
 kp.sign(msg, ctx);   // pure ML-DSA, deterministic (pass { hedged: true } for the randomized variant)
 
-// What a vault action signature covers:
-vaultSignedMessage(vault, nonce, { type: 'Transfer', destination, lamports: 1000n });
+// What a vault action signature covers (vault v2: bound to the cluster id stored in the vault account):
+const acct = decodeVaultAccount(await rpc.getAccountData(vault));   // { nonce, clusterId, cacheFlags, ... }
+vaultSignedMessage(acct.clusterId, vault, acct.nonce, { type: 'Transfer', destination, lamports: 1000n });
+// offline: vaultSignedMessage(clusterId('x1-localnet'), vault, nonce, action)
 
 // v1 transactions (4096-byte SIMD-0385 format)
 const rpc = new Rpc('http://127.0.0.1:18899');
@@ -47,8 +49,10 @@ Low-level builders: `mldsaInstruction`, `ed25519InstructionReferencing`, `compil
 `compileV1Message` orders accounts the same way as `solana_message::v1::Message::try_compile`.
 
 Vault: `vaultCreateInstruction`, `vaultInstruction` (inline or precompile mode), and `buildVaultActionTx`. The last
-one signs an inline-mode action. You pass the nonce yourself, from `decodeVaultAccount(await
-rpc.getAccountData(vault)).nonce`. `associatedTokenAddress` finds the vault's token account. 
+one signs an inline-mode action. You pass `clusterId` and `nonce` yourself, from `decodeVaultAccount(await
+rpc.getAccountData(vault))`. A `TransferToken` action carries `source` (the vault-owned token account, which is signed
+and must differ from `destAta`); `associatedTokenAddress` finds the vault's ATA. The vault program and these builders
+accept ML-DSA-44 keys only. 
 
 Native ML-DSA accounts (`native-wire.md`): `buildNativeTransferTx` and `buildNativeTx` build transactions whose fee
 payer and only required signer is the ML-DSA address. There is no Ed25519 payer. Slot 0 holds the ML-DSA marker and

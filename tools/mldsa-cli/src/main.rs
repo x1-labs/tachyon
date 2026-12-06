@@ -210,13 +210,27 @@ enum VaultCmd {
         vault: Option<Pubkey>,
     },
     /// Print the bytes an ML-DSA signature must cover for an action (hex).
+    /// The v2 message includes the vault's cluster id: give --cluster NAME or
+    /// --cluster-id HEX to build it offline, or --url to read it (and the
+    /// nonce, if --nonce is omitted) from the vault account.
     Message {
         #[arg(long)]
         key: PathBuf,
         #[arg(long)]
         vault: Option<Pubkey>,
+        /// Nonce to sign (default with --url: the vault's current nonce).
         #[arg(long)]
-        nonce: u64,
+        nonce: Option<u64>,
+        /// Cluster name the vault program was built with (e.g. x1-localnet);
+        /// cluster id = sha256("x1-mldsa-vault-cluster" || name).
+        #[arg(long, conflicts_with_all = ["cluster_id", "url"])]
+        cluster: Option<String>,
+        /// Cluster id as 64 hex characters (as printed by `vault show`).
+        #[arg(long, conflicts_with = "url")]
+        cluster_id: Option<String>,
+        /// RPC URL to read the cluster id (and nonce) from the vault account.
+        #[arg(long)]
+        url: Option<String>,
         #[command(subcommand)]
         action: ActionArgs,
     },
@@ -335,6 +349,9 @@ enum ActionArgs {
         token_program: Pubkey,
         #[arg(long)]
         mint: Pubkey,
+        /// Vault-owned source token account (default: the vault's ATA). Signed.
+        #[arg(long)]
+        source: Option<Pubkey>,
         #[arg(long)]
         dest_ata: Pubkey,
         #[arg(long)]
@@ -353,7 +370,7 @@ enum ActionArgs {
 }
 
 impl ActionArgs {
-    fn to_action(&self) -> Result<VaultAction> {
+    fn to_action(&self, vault: &Pubkey) -> Result<VaultAction> {
         Ok(match self {
             Self::Transfer { to, lamports } => VaultAction::Transfer {
                 destination: *to,
@@ -362,16 +379,25 @@ impl ActionArgs {
             Self::TransferToken {
                 token_program,
                 mint,
+                source,
                 dest_ata,
                 amount,
             } => VaultAction::TransferToken {
                 token_program: *token_program,
                 mint: *mint,
+                source: source
+                    .unwrap_or_else(|| vault::associated_token_address(vault, mint, token_program)),
                 dest_ata: *dest_ata,
                 amount: *amount,
             },
             Self::Rotate { new_key } => {
                 let k = MlDsaKeypair::read(new_key)?;
+                derive::check_44_key(
+                    "the vault program",
+                    k.parameter_set().into(),
+                    &k.public_key(),
+                )
+                .context("--new-key")?;
                 VaultAction::RotateKey {
                     new_parameter_set: k.parameter_set().into(),
                     new_mldsa_pubkey: k.public_key(),
@@ -727,6 +753,13 @@ fn run(cli: Cli) -> Result<()> {
     Ok(())
 }
 
+/// 32-byte cluster id from 64 hex characters.
+fn parse_cluster_id(h: &str) -> Result<[u8; 32]> {
+    decode_hex("cluster-id", h)?
+        .try_into()
+        .map_err(|_| anyhow!("--cluster-id must be 32 bytes (64 hex characters)"))
+}
+
 /// `--vault` if given, else the key's vault PDA (ML-DSA-44 keys only).
 fn vault_address_for(key: &MlDsaKeypair, vault: Option<Pubkey>) -> Result<Pubkey> {
     match vault {
@@ -766,7 +799,6 @@ fn vault_action(
     va: VaultTxArgs,
     label: &str,
     action: VaultAction,
-    token_source: Option<Pubkey>,
     extra_hybrid: Option<Keypair>,
 ) -> Result<()> {
     let key = MlDsaKeypair::read(&va.key)?;
@@ -780,7 +812,7 @@ fn vault_action(
         );
     }
     let nonce = va.nonce.unwrap_or(state.nonce);
-    let message = vault::vault_signed_message(&vault, nonce, &action);
+    let message = vault::vault_signed_message(&state.cluster_id, &vault, nonce, &action);
     let signature = key.sign(&message, b"")?;
 
     let mut hybrid = Vec::new();
@@ -826,7 +858,6 @@ fn vault_action(
             &payer.pubkey(),
             &vault,
             &action,
-            token_source.as_ref(),
             inline_sig,
             &hybrid_keys,
         )?);
@@ -862,7 +893,9 @@ fn vault_cmd(cmd: VaultCmd) -> Result<()> {
                     "hybrid_ed25519": v.hybrid_ed25519.to_string(),
                     "mldsa_pubkey_sha256": pk_hash,
                     "key_matches": v.mldsa_pubkey == kp.public_key(),
-                    "seed_hash": v.seed_hash.map(hex::encode),
+                    "seed_hash": hex::encode(v.seed_hash),
+                    "cluster_id": hex::encode(v.cluster_id),
+                    "cluster": vault::cluster_name(&v.cluster_id),
                     "cache_flags": vault::cache_flags(&acc.data),
                 }))?
             );
@@ -871,11 +904,24 @@ fn vault_cmd(cmd: VaultCmd) -> Result<()> {
             key,
             vault,
             nonce,
+            cluster,
+            cluster_id,
+            url,
             action,
         } => {
             let kp = MlDsaKeypair::read(&key)?;
             let pda = vault_address_for(&kp, vault)?;
-            let m = vault::vault_signed_message(&pda, nonce, &action.to_action()?);
+            let (cid, nonce) = match (cluster, cluster_id, url) {
+                (Some(name), None, None) => (vault::cluster_id(&name), nonce),
+                (None, Some(h), None) => (parse_cluster_id(&h)?, nonce),
+                (None, None, Some(url)) => {
+                    let state = fetch_vault(&rpc(&url), &pda)?;
+                    (state.cluster_id, Some(nonce.unwrap_or(state.nonce)))
+                }
+                _ => bail!("give one of --cluster NAME, --cluster-id HEX or --url URL"),
+            };
+            let nonce = nonce.ok_or_else(|| anyhow!("--nonce is required without --url"))?;
+            let m = vault::vault_signed_message(&cid, &pda, nonce, &action.to_action(&pda)?);
             println!("{}", hex::encode(m));
         }
         VaultCmd::Create {
@@ -951,7 +997,6 @@ fn vault_cmd(cmd: VaultCmd) -> Result<()> {
                 lamports,
             },
             None,
-            None,
         )?,
         VaultCmd::TransferToken {
             va,
@@ -971,10 +1016,10 @@ fn vault_cmd(cmd: VaultCmd) -> Result<()> {
                 VaultAction::TransferToken {
                     token_program,
                     mint,
+                    source,
                     dest_ata,
                     amount,
                 },
-                Some(source),
                 None,
             )?
         }
@@ -993,7 +1038,6 @@ fn vault_cmd(cmd: VaultCmd) -> Result<()> {
                     new_parameter_set: nk.parameter_set().into(),
                     new_mldsa_pubkey: nk.public_key(),
                 },
-                None,
                 None,
             )?
         }
@@ -1018,7 +1062,6 @@ fn vault_cmd(cmd: VaultCmd) -> Result<()> {
                     policy,
                     hybrid_ed25519,
                 },
-                None,
                 new_hybrid.filter(|_| policy == 1),
             )?
         }

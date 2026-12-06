@@ -484,7 +484,10 @@ mod tests {
             lamports: 1,
         };
         let sig = k
-            .sign(&vault_signed_message(&vault, 0, &action), b"")
+            .sign(
+                &vault_signed_message(&crate::vault::cluster_id("x1-localnet"), &vault, 0, &action),
+                b"",
+            )
             .unwrap();
         let opts = TxOptions {
             compute_unit_limit: Some(1_400_000),
@@ -499,7 +502,6 @@ mod tests {
                 &payer.pubkey(),
                 &vault,
                 &action,
-                None,
                 Some(&sig),
                 &hk,
             )
@@ -530,7 +532,15 @@ mod tests {
         let bh = Hash::new_from_array([42u8; 32]);
         let size_of = |action: VaultAction, hybrid: &[&Keypair]| {
             let sig = k
-                .sign(&vault_signed_message(&vault, 0, &action), b"")
+                .sign(
+                    &vault_signed_message(
+                        &crate::vault::cluster_id("x1-localnet"),
+                        &vault,
+                        0,
+                        &action,
+                    ),
+                    b"",
+                )
                 .unwrap();
             let hk: Vec<Pubkey> = hybrid.iter().map(|h| h.pubkey()).collect();
             let ix = authorized_instruction(
@@ -538,7 +548,6 @@ mod tests {
                 &payer.pubkey(),
                 &vault,
                 &action,
-                None,
                 Some(&sig),
                 &hk,
             )
@@ -592,7 +601,8 @@ mod tests {
         );
     }
 
-    /// Cross-check vector for the JS SDK (`buildVaultActionTx`).
+    /// Cross-check vector for the JS SDK (`buildVaultActionTx`): vault v2,
+    /// cluster id `cluster_id("x1-localnet")`, nonce 7.
     #[test]
     fn vault_transfer_vector() {
         use crate::vault::{VaultAction, authorized_instruction, vault_signed_message};
@@ -605,14 +615,16 @@ mod tests {
             lamports: 1_000,
         };
         let sig = k
-            .sign(&vault_signed_message(&vault, 7, &action), b"")
+            .sign(
+                &vault_signed_message(&crate::vault::cluster_id("x1-localnet"), &vault, 7, &action),
+                b"",
+            )
             .unwrap();
         let ix = authorized_instruction(
             &crate::derive::VAULT_PROGRAM_ID,
             &payer.pubkey(),
             &vault,
             &action,
-            None,
             Some(&sig),
             &[],
         )
