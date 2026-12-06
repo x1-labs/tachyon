@@ -76,6 +76,7 @@ impl Bank {
         error_counters: &mut TransactionErrorMetrics,
     ) -> (Vec<TransactionCheckResult>, Option<Vec<Option<Slot>>>) {
         let lock_results = self.filter_v1_transactions(sanitized_txs, lock_results);
+        let lock_results = self.filter_mldsa_account_transactions(sanitized_txs, &lock_results);
 
         let lock_results = self.check_age_and_compute_budget_limits(
             sanitized_txs,
@@ -110,6 +111,54 @@ impl Bank {
                     Err(TransactionError::UnsupportedVersion)
                 }
                 Ok(()) => Ok(()),
+            })
+            .collect()
+    }
+
+    /// X1 native ML-DSA accounts (`enable_mldsa_accounts`), enforced per bank
+    /// for every execution path (banking stage, replay, simulation):
+    ///
+    /// * gate off: a transaction with an ML-DSA signer slot is rejected.
+    ///   TPU sigverify reads the gate from the working bank at packet arrival;
+    ///   a buffered transaction may later be executed on a fork where the gate
+    ///   is not active, and replay would reject such a block.
+    /// * gate on: a transaction that invokes `MLDSAAccountAuth` without any
+    ///   ML-DSA signer slot is rejected. Signature verification only checks
+    ///   auth entries for transactions with marker slots, and the precompile
+    ///   itself only checks structure, so without this rule an Ed25519-only
+    ///   transaction could carry a successful auth instruction whose ML-DSA
+    ///   signature was never verified.
+    ///
+    /// Both are reported as `SignatureFailure`, like a failed sigverify: the
+    /// transaction is not processed and pays no fee.
+    fn filter_mldsa_account_transactions<Tx: TransactionWithMeta>(
+        &self,
+        sanitized_txs: &[impl core::borrow::Borrow<Tx>],
+        lock_results: &[TransactionResult<()>],
+    ) -> Vec<TransactionResult<()>> {
+        let enabled = self
+            .feature_set
+            .is_active(&agave_feature_set::enable_mldsa_accounts::id());
+        sanitized_txs
+            .iter()
+            .zip(lock_results)
+            .map(|(tx, lock_result)| {
+                lock_result.clone()?;
+                let tx = tx.borrow();
+                let has_mldsa_signer = x1_mldsa_account::has_mldsa_slots(tx.signatures());
+                let invalid = if enabled {
+                    !has_mldsa_signer
+                        && tx
+                            .program_instructions_iter()
+                            .any(|(program_id, _)| x1_mldsa_account::check_id(program_id))
+                } else {
+                    has_mldsa_signer
+                };
+                if invalid {
+                    Err(TransactionError::SignatureFailure)
+                } else {
+                    Ok(())
+                }
             })
             .collect()
     }
@@ -333,7 +382,10 @@ mod tests {
             instruction::{self as system_instruction, SystemInstruction},
             program as system_program,
         },
-        solana_transaction::{sanitized::MessageHash, versioned::VersionedTransaction},
+        solana_transaction::{
+            sanitized::{MessageHash, SanitizedTransaction},
+            versioned::VersionedTransaction,
+        },
         std::collections::HashSet,
     };
 
@@ -595,6 +647,99 @@ mod tests {
             true,
         );
         rt.unwrap()
+    }
+
+    fn runtime_tx(tx: VersionedTransaction) -> RuntimeTransaction<SanitizedTransaction> {
+        RuntimeTransaction::try_create(
+            tx,
+            MessageHash::Compute,
+            None,
+            solana_message::SimpleAddressLoader::Enabled(LoadedAddresses::default()),
+            &ReservedAccountKeys::empty_key_set(),
+            true,
+        )
+        .unwrap()
+    }
+
+    /// Native ML-DSA transfer (signature is not checked here).
+    fn mldsa_account_tx() -> RuntimeTransaction<SanitizedTransaction> {
+        use x1_mldsa_account::builder::{MlDsaAccountKeypair, transfer};
+        let key = MlDsaAccountKeypair::from_seed(&[5u8; 32]);
+        runtime_tx(transfer(&key, &Pubkey::new_unique(), 1, Hash::new_unique()).unwrap())
+    }
+
+    fn ed25519_v1_tx() -> RuntimeTransaction<SanitizedTransaction> {
+        let payer = Keypair::new();
+        let ix = system_instruction::transfer(&payer.pubkey(), &Pubkey::new_unique(), 1);
+        let message = v1::Message::try_compile(&payer.pubkey(), &[ix], Hash::new_unique()).unwrap();
+        runtime_tx(VersionedTransaction::try_new(VersionedMessage::V1(message), &[&payer]).unwrap())
+    }
+
+    /// Ed25519-only v1 transaction that carries an `MLDSAAccountAuth`
+    /// instruction with an unverified (all-zero) ML-DSA signature.
+    fn ed25519_tx_with_bogus_auth() -> RuntimeTransaction<SanitizedTransaction> {
+        let payer = Keypair::new();
+        let mut data = vec![1u8, x1_mldsa_account::AUTH_VERSION, 0, 1];
+        data.resize(
+            x1_mldsa_account::AUTH_HEADER_SIZE + x1_mldsa_account::AUTH_ENTRY_SIZE,
+            0,
+        );
+        let ix =
+            solana_instruction::Instruction::new_with_bytes(x1_mldsa_account::id(), &data, vec![]);
+        let message = v1::Message::try_compile_with_config(
+            &payer.pubkey(),
+            &[ix],
+            Hash::new_unique(),
+            x1_mldsa_account::builder::default_config(),
+        )
+        .unwrap();
+        runtime_tx(VersionedTransaction::try_new(VersionedMessage::V1(message), &[&payer]).unwrap())
+    }
+
+    #[test]
+    fn test_filter_mldsa_account_transactions_gate_off() {
+        let bank = Bank::default_for_tests();
+        assert!(
+            !bank
+                .feature_set
+                .is_active(&agave_feature_set::enable_mldsa_accounts::id())
+        );
+        let mldsa = mldsa_account_tx();
+        let ed25519 = ed25519_v1_tx();
+        let filtered = bank
+            .filter_mldsa_account_transactions::<RuntimeTransaction<SanitizedTransaction>>(
+                &[&mldsa, &ed25519],
+                &[Ok(()), Ok(())],
+            );
+        assert_eq!(
+            filtered,
+            vec![Err(TransactionError::SignatureFailure), Ok(())]
+        );
+        // existing errors are kept
+        let filtered = bank
+            .filter_mldsa_account_transactions::<RuntimeTransaction<SanitizedTransaction>>(
+                &[&mldsa],
+                &[Err(TransactionError::AccountInUse)],
+            );
+        assert_eq!(filtered, vec![Err(TransactionError::AccountInUse)]);
+    }
+
+    #[test]
+    fn test_filter_mldsa_account_transactions_gate_on() {
+        let mut bank = Bank::default_for_tests();
+        bank.activate_feature(&agave_feature_set::enable_mldsa_accounts::id());
+        let mldsa = mldsa_account_tx();
+        let ed25519 = ed25519_v1_tx();
+        let bogus_auth = ed25519_tx_with_bogus_auth();
+        let filtered = bank
+            .filter_mldsa_account_transactions::<RuntimeTransaction<SanitizedTransaction>>(
+                &[&mldsa, &ed25519, &bogus_auth],
+                &[Ok(()), Ok(()), Ok(())],
+            );
+        assert_eq!(
+            filtered,
+            vec![Ok(()), Ok(()), Err(TransactionError::SignatureFailure)]
+        );
     }
 
     #[test]

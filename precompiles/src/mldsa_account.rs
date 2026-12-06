@@ -2,11 +2,29 @@
 //!
 //! The auth instruction (program id `MLDSAAccountAuth111111111111111111111111111`)
 //! carries the ML-DSA public keys and signatures of a v1 transaction's native
-//! ML-DSA signers. The signatures cover the whole transaction message and are
-//! verified during signature verification (sigverify / replay / bank), before
-//! fees are charged, by `x1_mldsa_account::check_transaction_signatures`. At
-//! execution time the instruction is a precompile that only re-checks the
-//! structure of its data; it consumes no compute units.
+//! ML-DSA signers. The signatures cover the whole transaction message, which
+//! a precompile cannot see, so they are verified during signature
+//! verification (TPU sigverify, replay, `Bank::verify_transaction`, RPC),
+//! before fees are charged, by `x1_mldsa_account::check_transaction_signatures`.
+//!
+//! **Security contract.** This `verify` only re-checks the structure of the
+//! instruction data and consumes no compute units. A successful auth
+//! instruction is nevertheless always backed by a real ML-DSA verification,
+//! because a transaction can only reach execution if:
+//!
+//! * it has ML-DSA signer slots: then signature verification required exactly
+//!   one auth instruction, every entry matched to a marker slot, each entry's
+//!   public key deriving its signer address, and every ML-DSA signature
+//!   verifying over the message (with the instruction's account list empty);
+//!   or
+//! * it has no ML-DSA signer slot: then `Bank::check_transactions` rejects it
+//!   with `SignatureFailure` if it invokes this program at all (no fee, not
+//!   committed), on every path (banking stage, replay, simulation).
+//!
+//! Precompile verification only runs for top-level instructions. Programs
+//! should rely on the signer flag of the ML-DSA address
+//! (`AccountInfo::is_signer`), not on the presence of this instruction in
+//! the Instructions sysvar.
 
 use {
     agave_feature_set::FeatureSet, solana_precompile_error::PrecompileError,
@@ -56,6 +74,8 @@ mod tests {
         let mut active = FeatureSet::default();
         active.activate(&enable_mldsa_accounts::id(), 0);
         let ix = CompiledInstruction::new_from_raw_parts(0, auth_data(), vec![]);
-        assert!(crate::verify_if_precompile(&id(), &ix, &[ix.clone()], &active).is_ok());
+        assert!(
+            crate::verify_if_precompile(&id(), &ix, std::slice::from_ref(&ix), &active).is_ok()
+        );
     }
 }
