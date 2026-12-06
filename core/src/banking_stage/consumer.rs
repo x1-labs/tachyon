@@ -768,6 +768,7 @@ mod tests {
             validate_fee_vote_transaction_instructions: true,
             enforce_minimum_transaction_fee: false,
             require_vote_submission_for_fee_exemption: false,
+            enable_tx_v1_8k: false,
         };
         // Opcode gate active: only genuine submissions are fee-exempt; everything
         // else pays a normal fee.
@@ -936,6 +937,7 @@ mod tests {
             validate_fee_vote_transaction_instructions: true,
             enforce_minimum_transaction_fee: true,
             require_vote_submission_for_fee_exemption: true,
+            enable_tx_v1_8k: false,
         };
         // Legacy: submission-opcode gate inactive, so any single vote-program
         // instruction (including Withdraw) rides the exemption.

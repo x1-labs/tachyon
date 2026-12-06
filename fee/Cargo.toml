@@ -26,6 +26,7 @@ solana-packet = { workspace = true }
 solana-pubkey = { workspace = true }
 solana-sdk-ids = { workspace = true }
 solana-svm-transaction = { workspace = true }
+solana-transaction = { workspace = true }
 solana-vote-interface = { workspace = true, features = ["bincode"] }
 
 [dev-dependencies]
@@ -38,5 +39,7 @@ solana-message = { workspace = true }
 solana-native-token = { workspace = true }
 solana-signer = { workspace = true }
 solana-system-interface = { workspace = true }
+solana-transaction = { workspace = true, features = ["wincode"] }
 spl-memo-interface = { workspace = true }
 test-case = { workspace = true }
+wincode = { workspace = true }
