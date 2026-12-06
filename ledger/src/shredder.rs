@@ -428,6 +428,72 @@ mod tests {
         run_test_data_shredder(0x1234_5678_9abc_def0, is_last_in_slot);
     }
 
+    /// A signed v1 transaction of exactly `size` serialized bytes.
+    fn v1_transaction_of_size(size: usize) -> solana_transaction::versioned::VersionedTransaction {
+        use {
+            solana_instruction::Instruction,
+            solana_message::{VersionedMessage, v1},
+            solana_transaction::versioned::VersionedTransaction,
+        };
+        let payer = Keypair::new();
+        let program_id = Pubkey::new_unique();
+        let build = |data_len: usize| {
+            let ix = Instruction::new_with_bytes(program_id, &vec![0xa5; data_len], vec![]);
+            let message = v1::Message::try_compile(&payer.pubkey(), &[ix], Hash::default()).unwrap();
+            VersionedTransaction::try_new(VersionedMessage::V1(message), &[&payer]).unwrap()
+        };
+        let overhead = wincode::serialized_size(&build(512)).unwrap() as usize - 512;
+        let tx = build(size - overhead);
+        assert_eq!(wincode::serialized_size(&tx).unwrap() as usize, size);
+        tx
+    }
+
+    /// enable_tx_v1_8k: entries carrying 8192-byte v1 transactions (each one
+    /// spanning several data shreds) shred, reassemble and deserialize
+    /// unchanged, alone and mixed with small transactions.
+    #[test_matrix([true, false])]
+    fn test_shred_entries_with_8k_v1_transactions(is_last_in_slot: bool) {
+        let keypair = Arc::new(Keypair::new());
+        let shredder = Shredder::new(1_000, 999, 0, 0).unwrap();
+        let small = {
+            let keypair0 = Keypair::new();
+            system_transaction::transfer(&keypair0, &Pubkey::new_unique(), 1, Hash::default())
+        };
+        let entries: Vec<_> = (0..6)
+            .map(|i| Entry {
+                num_hashes: 1,
+                hash: Hash::new_unique(),
+                transactions: match i % 3 {
+                    0 => vec![v1_transaction_of_size(8192)],
+                    1 => vec![
+                        v1_transaction_of_size(8192),
+                        small.clone().into(),
+                        v1_transaction_of_size(4097),
+                    ],
+                    _ => vec![small.clone().into(); 3],
+                },
+            })
+            .collect();
+        let (data_shreds, coding_shreds) = shredder.entries_to_merkle_shreds_for_tests(
+            &keypair,
+            &entries,
+            is_last_in_slot,
+            Hash::new_from_array(rand::rng().random()), // chained_merkle_root
+            0,                                          // next_shred_index
+            0,                                          // next_code_index
+            &ReedSolomonCache::default(),
+            &mut ProcessShredsStats::default(),
+        );
+        // Every 8 KiB transaction needs several shreds' worth of payload.
+        assert!(data_shreds.len() > 4 * 8192 / 1232);
+        for shred in data_shreds.iter().chain(&coding_shreds) {
+            assert!(shred.verify(&keypair.pubkey()));
+        }
+        let deshred_payload = Shredder::deshred(data_shreds.iter().map(Shred::payload)).unwrap();
+        let deshred_entries: Vec<Entry> = wincode::deserialize(&deshred_payload).unwrap();
+        assert_eq!(entries, deshred_entries);
+    }
+
     #[test_matrix([true, false])]
     fn test_deserialize_shred_payload(is_last_in_slot: bool) {
         let keypair = Arc::new(Keypair::new());
