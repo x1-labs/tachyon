@@ -770,6 +770,7 @@ mod tests {
             enforce_minimum_transaction_fee: false,
             require_vote_submission_for_fee_exemption: false,
             enable_mldsa_fee_model: false,
+            enable_mldsa_precompile: false,
         };
         // Opcode gate active: only genuine submissions are fee-exempt; everything
         // else pays a normal fee.
@@ -939,6 +940,7 @@ mod tests {
             enforce_minimum_transaction_fee: true,
             require_vote_submission_for_fee_exemption: true,
             enable_mldsa_fee_model: false,
+            enable_mldsa_precompile: false,
         };
         // Legacy: submission-opcode gate inactive, so any single vote-program
         // instruction (including Withdraw) rides the exemption.

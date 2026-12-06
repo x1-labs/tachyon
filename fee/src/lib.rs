@@ -1,7 +1,7 @@
 #![cfg(feature = "agave-unstable-api")]
 use {
     agave_feature_set::{
-        FeatureSet, enable_mldsa_fee_model, enable_secp256r1_precompile,
+        FeatureSet, enable_mldsa_fee_model, enable_mldsa_precompile, enable_secp256r1_precompile,
         enforce_minimum_transaction_fee, require_vote_submission_for_fee_exemption,
         validate_fee_vote_transaction_instructions,
     },
@@ -65,8 +65,27 @@ pub struct FeeFeatures {
     ///   the 200,000-CU non-builtin default, and
     /// * a v1 transaction's `TransactionConfig.compute_unit_limit` replaces
     ///   the assumed 200,000 CU per non-builtin instruction (exactly as a
-    ///   `SetComputeUnitLimit` instruction does for legacy / v0).
+    ///   `SetComputeUnitLimit` instruction does for legacy / v0), and
+    /// * every non-vote transaction is charged at least [`MINIMUM_BASE_FEE`],
+    ///   as with `enforce_minimum_transaction_fee`.
     pub enable_mldsa_fee_model: bool,
+    /// X1 `enable_mldsa_precompile`. The ML-DSA precompile is priced per
+    /// signature only while both this and `enable_mldsa_fee_model` are active
+    /// (the same condition the cost model uses); otherwise its program id is
+    /// an ordinary non-builtin.
+    pub enable_mldsa_precompile: bool,
+}
+
+impl FeeFeatures {
+    /// Whether ML-DSA precompile instructions are priced per signature.
+    fn price_mldsa_precompile(&self) -> bool {
+        self.enable_mldsa_fee_model && self.enable_mldsa_precompile
+    }
+
+    /// Whether the [`MINIMUM_BASE_FEE`] floor applies.
+    fn minimum_base_fee(&self) -> bool {
+        self.enforce_minimum_transaction_fee || self.enable_mldsa_fee_model
+    }
 }
 
 impl From<&FeatureSet> for FeeFeatures {
@@ -80,6 +99,7 @@ impl From<&FeatureSet> for FeeFeatures {
             require_vote_submission_for_fee_exemption: feature_set
                 .is_active(&require_vote_submission_for_fee_exemption::ID),
             enable_mldsa_fee_model: feature_set.is_active(&enable_mldsa_fee_model::ID),
+            enable_mldsa_precompile: feature_set.is_active(&enable_mldsa_precompile::ID),
         }
     }
 }
@@ -106,10 +126,13 @@ pub const MLDSA_VERIFY_COMPUTE_UNITS: u64 = x1_mldsa_program::MLDSA_VERIFY_COMPU
 
 /// Fee-model cost of one ML-DSA precompile instruction: the number of
 /// signatures it declares (its first data byte, as counted by the cost model)
-/// times [`MLDSA_VERIFY_COMPUTE_UNITS`]. An instruction with no data declares
-/// zero signatures; the precompile rejects it.
+/// times [`MLDSA_VERIFY_COMPUTE_UNITS`].
+///
+/// An instruction with no data, or declaring zero signatures, is charged as
+/// one signature: the precompile rejects it, and it must never be cheaper
+/// than a valid one (or free).
 fn mldsa_instruction_cost(instruction: &SVMInstruction) -> u64 {
-    u64::from(instruction.data.first().copied().unwrap_or(0))
+    u64::from(instruction.data.first().copied().unwrap_or(0).max(1))
         .saturating_mul(MLDSA_VERIFY_COMPUTE_UNITS)
 }
 
@@ -257,7 +280,7 @@ fn get_transaction_cost(
     let mut has_custom_compute_limit = false;
 
     for (program_id, instruction) in message.program_instructions_iter() {
-        if fee_features.enable_mldsa_fee_model && x1_mldsa_program::check_id(program_id) {
+        if fee_features.price_mldsa_precompile() && x1_mldsa_program::check_id(program_id) {
             let cost = mldsa_instruction_cost(&instruction);
             builtin_costs = builtin_costs.saturating_add(cost);
             trace!("ML-DSA precompile {program_id:?}: {cost} CU (total: {builtin_costs})");
@@ -281,15 +304,22 @@ fn get_transaction_cost(
     // (`TransactionConfig`). Honor it the same way a `SetComputeUnitLimit`
     // instruction is honored below: it replaces the assumed per-instruction
     // cost of the non-builtin instructions.
+    //
+    // A v1 message's compute-budget instructions are not executed as budget
+    // requests, so with the gate on they never override the default either:
+    // without a configured limit from the caller, the 200,000-CU per
+    // instruction default stands.
+    let is_v1 = message.version() == TransactionVersion::Number(1);
     if bpf_costs > 0
         && fee_features.enable_mldsa_fee_model
-        && message.version() == TransactionVersion::Number(1)
+        && is_v1
         && let Some(limit) = v1_compute_unit_limit
     {
         bpf_costs = u64::from(limit).min(MAX_COMPUTE_UNIT_LIMIT.into());
         trace!("v1 compute unit limit: {bpf_costs} CU");
     } else if bpf_costs > 0
         && has_custom_compute_limit
+        && !(fee_features.enable_mldsa_fee_model && is_v1)
         && let Ok(limits) =
             process_compute_budget_instructions(message.program_instructions_iter(), &feature_set)
     {
@@ -396,9 +426,11 @@ pub fn calculate_fee_details_with_compute_unit_limit(
 
     let compute_units = get_transaction_cost(message, compute_unit_limit, fee_features);
     let mut base_fee = compute_units.saturating_mul(BASE_FEE_MULTIPLIER);
-    if fee_features.enforce_minimum_transaction_fee {
+    if fee_features.minimum_base_fee() {
         // Apply the minimum base fee so a transaction computing zero compute
-        // units is still charged.
+        // units is still charged. `enable_mldsa_fee_model` implies it: with
+        // that gate a v1 transaction with an unset or zero compute-unit limit
+        // prices its non-builtin instructions at 0 CU.
         base_fee = base_fee.max(MINIMUM_BASE_FEE);
     }
     let fee_details = FeeDetails::new(base_fee, prioritization_fee);
@@ -596,6 +628,7 @@ mod tests {
             enforce_minimum_transaction_fee: false,
             require_vote_submission_for_fee_exemption: false,
             enable_mldsa_fee_model: false,
+            enable_mldsa_precompile: false,
         }
     }
 
@@ -793,6 +826,7 @@ mod tests {
             enforce_minimum_transaction_fee: minimum_fee,
             require_vote_submission_for_fee_exemption: require_submission,
             enable_mldsa_fee_model: false,
+            enable_mldsa_precompile: false,
         }
     }
 
@@ -994,6 +1028,7 @@ mod tests {
     fn mldsa_fee_features(enabled: bool) -> FeeFeatures {
         FeeFeatures {
             enable_mldsa_fee_model: enabled,
+            enable_mldsa_precompile: true,
             ..fee_features(true, true, true)
         }
     }
@@ -1084,8 +1119,8 @@ mod tests {
         // Legacy / v0: the per-signature cost applies too.
         let legacy = new_sanitized_message(Message::new(&[mldsa_ix(2)], Some(&payer)));
         assert_eq!(calculate_fee(&legacy, 5000, 0, features), 2 * 144_000);
-        // An instruction with no data declares no signatures (the precompile
-        // rejects it); the minimum base fee still applies.
+        // An instruction with no data, or declaring zero signatures, is
+        // rejected by the precompile and is charged as one signature.
         let empty = v1_message(
             &payer,
             &[solana_instruction::Instruction::new_with_bytes(
@@ -1095,7 +1130,9 @@ mod tests {
             )],
             None,
         );
-        assert_eq!(calculate_fee(&empty, 5000, 0, features), MINIMUM_BASE_FEE);
+        assert_eq!(calculate_fee(&empty, 5000, 0, features), 144_000);
+        let zero = v1_message(&payer, &[mldsa_ix(0)], None);
+        assert_eq!(calculate_fee(&zero, 5000, 0, features), 144_000);
         // Priority fee is added on top.
         let message = v1_message(&payer, &[mldsa_ix(1)], None);
         assert_eq!(calculate_fee(&message, 5000, 777, features), 144_777);
@@ -1119,6 +1156,20 @@ mod tests {
         assert_eq!(
             calculate_fee_with_compute_unit_limit(&message, 5000, 0, Some(0), features),
             144_000
+        );
+        // Without a configured v1 limit, a compute-budget instruction in a v1
+        // message does not override the 200,000-CU default.
+        let message = v1_message(
+            &payer,
+            &[
+                ComputeBudgetInstruction::set_compute_unit_limit(1),
+                consumer_ix(&payer),
+            ],
+            None,
+        );
+        assert_eq!(
+            calculate_fee(&message, 5000, 0, features),
+            (150 + 200_000) * BASE_FEE_MULTIPLIER
         );
         // The limit is clamped to MAX_COMPUTE_UNIT_LIMIT.
         let message = v1_message(&payer, &ixs, Some(u32::MAX));
@@ -1148,6 +1199,83 @@ mod tests {
         assert_eq!(
             calculate_fee_with_compute_unit_limit(&legacy, 5000, 0, Some(10_000), features),
             (14_400 + 200_000) * BASE_FEE_MULTIPLIER
+        );
+    }
+    #[test]
+    fn test_mldsa_fee_gate_on_minimum_fee_without_enforce_minimum() {
+        // `enable_mldsa_fee_model` on, `enforce_minimum_transaction_fee` off:
+        // nothing the fee model makes cheap may become free.
+        let payer = Pubkey::new_unique();
+        let features = FeeFeatures {
+            enforce_minimum_transaction_fee: false,
+            ..mldsa_fee_features(true)
+        };
+        // A non-builtin instruction with an unset / zero v1 limit.
+        for limit in [None, Some(0)] {
+            let message = v1_message(&payer, &[consumer_ix(&payer)], limit);
+            assert_eq!(
+                calculate_fee_with_compute_unit_limit(
+                    &message,
+                    5000,
+                    0,
+                    Some(limit.unwrap_or(0)),
+                    features
+                ),
+                MINIMUM_BASE_FEE
+            );
+        }
+        // An ML-DSA precompile instruction declaring zero signatures, or with
+        // no data: never cheaper than one signature.
+        for data in [&[][..], &[0u8, 1, 2][..]] {
+            let ix =
+                solana_instruction::Instruction::new_with_bytes(x1_mldsa_program::id(), data, vec![]);
+            let message = v1_message(&payer, &[ix], None);
+            assert_eq!(
+                calculate_fee_with_compute_unit_limit(&message, 5000, 0, Some(0), features),
+                144_000
+            );
+        }
+        // A transaction with no instructions.
+        let message = v1_message(&payer, &[], None);
+        assert_eq!(
+            calculate_fee_with_compute_unit_limit(&message, 5000, 0, Some(0), features),
+            MINIMUM_BASE_FEE
+        );
+        // ... and never cheaper than the cheapest Ed25519-only transaction (a
+        // system transfer).
+        let transfer = new_sanitized_message(Message::new(
+            &[system_instruction::transfer(&payer, &Pubkey::new_unique(), 1)],
+            Some(&payer),
+        ));
+        assert_eq!(calculate_fee(&transfer, 5000, 0, features), MINIMUM_BASE_FEE);
+
+        // Both gates off: unchanged (no floor; the old zero-fee behavior for
+        // an instruction-less transaction).
+        let off = FeeFeatures {
+            enforce_minimum_transaction_fee: false,
+            ..mldsa_fee_features(false)
+        };
+        let message = v1_message(&payer, &[], None);
+        assert_eq!(calculate_fee(&message, 5000, 0, off), 0);
+    }
+
+    #[test]
+    fn test_mldsa_fee_gate_on_precompile_inactive() {
+        // `enable_mldsa_fee_model` on but `enable_mldsa_precompile` off: the
+        // ML-DSA id is an ordinary non-builtin (as for a validator without
+        // ML-DSA support), consistent with the cost model.
+        let payer = Pubkey::new_unique();
+        let features = FeeFeatures {
+            enable_mldsa_precompile: false,
+            ..mldsa_fee_features(true)
+        };
+        let legacy = new_sanitized_message(Message::new(&[mldsa_ix(1)], Some(&payer)));
+        assert_eq!(calculate_fee(&legacy, 5000, 0, features), 2_000_000);
+        // In v1 it is priced from the configured limit like any non-builtin.
+        let message = v1_message(&payer, &[mldsa_ix(1)], Some(10_000));
+        assert_eq!(
+            calculate_fee_with_compute_unit_limit(&message, 5000, 0, Some(10_000), features),
+            100_000
         );
     }
 }
