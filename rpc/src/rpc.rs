@@ -3870,6 +3870,13 @@ pub mod rpc_full {
                 min_context_slot,
             })?;
 
+            // Verify before sanitizing: see `verify_transaction_signatures`.
+            let verification_error = if skip_preflight {
+                None
+            } else {
+                verify_transaction_signatures(&unsanitized_tx).err()
+            };
+
             let transaction = sanitize_transaction(
                 unsanitized_tx,
                 preflight_bank,
@@ -3900,8 +3907,6 @@ pub mod rpc_full {
             }
 
             if !skip_preflight {
-                let verification_error = transaction.verify().err();
-
                 if verification_error.is_none() && !meta.config.skip_preflight_health_check {
                     match meta.health.check() {
                         RpcHealthStatus::Ok => (),
@@ -4035,18 +4040,19 @@ pub mod rpc_full {
                 });
             }
 
+            // Verify before sanitizing: see `verify_transaction_signatures`.
+            let verification_error = if sig_verify {
+                verify_transaction_signatures(&unsanitized_tx).err()
+            } else {
+                None
+            };
+
             let transaction = sanitize_transaction(
                 unsanitized_tx,
                 bank,
                 bank.get_reserved_account_keys(),
                 bank.feature_set.snapshot().limit_instruction_accounts,
             )?;
-
-            let verification_error = if sig_verify {
-                transaction.verify().err()
-            } else {
-                None
-            };
 
             let simulation_result = if let Some(err) = verification_error {
                 TransactionSimulationResult::new_error(err)
@@ -4446,6 +4452,31 @@ where
             ))
         })
         .map(|output| (wire_output, output))
+}
+
+/// Verify the transaction's signatures over the serialized message.
+///
+/// This deliberately verifies the unsanitized `VersionedTransaction` instead of
+/// calling `SanitizedTransaction::verify()`: for v1 (SIMD-0385) messages the
+/// latter (solana-transaction 4.1.1) re-serializes the message with
+/// `v1::serialize`, which omits the leading `V1_PREFIX` byte, while signers,
+/// TPU sigverify and `Bank::verify_transaction` all use
+/// `VersionedMessage::serialize()` (prefix included). Using the sanitized
+/// path made RPC preflight reject every valid v1 transaction with
+/// `SignatureFailure`. For legacy/v0 transactions both paths sign the same
+/// bytes, so behavior is unchanged.
+fn verify_transaction_signatures(
+    transaction: &VersionedTransaction,
+) -> std::result::Result<(), TransactionError> {
+    if transaction
+        .verify_with_results()
+        .iter()
+        .all(|verified| *verified)
+    {
+        Ok(())
+    } else {
+        Err(TransactionError::SignatureFailure)
+    }
 }
 
 fn sanitize_transaction(
@@ -9347,6 +9378,42 @@ pub mod tests {
         .unwrap_err();
         assert_eq!(err.code, ErrorCode::InvalidParams);
         assert!(err.message.contains("too large"), "{}", err.message);
+    }
+
+    #[test]
+    fn test_verify_transaction_signatures_v1() {
+        let tx = large_versioned_transaction(true, 2_000);
+        assert_eq!(verify_transaction_signatures(&tx), Ok(()));
+        // `SanitizedTransaction::verify()` signs over the v1 message without
+        // its V1_PREFIX byte and therefore rejects this valid transaction;
+        // that is why RPC verifies the unsanitized transaction instead.
+        let sanitized = sanitize_transaction(
+            tx.clone(),
+            SimpleAddressLoader::Disabled,
+            &ReservedAccountKeys::empty_key_set(),
+            true,
+        )
+        .unwrap();
+        assert_eq!(sanitized.verify(), Err(TransactionError::SignatureFailure));
+
+        let mut tampered = tx;
+        tampered.signatures[0] = Signature::from([1u8; 64]);
+        assert_eq!(
+            verify_transaction_signatures(&tampered),
+            Err(TransactionError::SignatureFailure)
+        );
+
+        // Legacy transactions: unchanged behavior, both paths agree.
+        let legacy = large_versioned_transaction(false, 100);
+        assert_eq!(verify_transaction_signatures(&legacy), Ok(()));
+        let sanitized = sanitize_transaction(
+            legacy,
+            SimpleAddressLoader::Disabled,
+            &ReservedAccountKeys::empty_key_set(),
+            true,
+        )
+        .unwrap();
+        assert_eq!(sanitized.verify(), Ok(()));
     }
 
     #[test]
