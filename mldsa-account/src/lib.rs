@@ -394,7 +394,9 @@ fn signing_payload_parsed(message: &[u8], auth: &V1Instruction<'_>, num_entries:
 /// Verify one ML-DSA-44 signature with the native-account context.
 ///
 /// Goes through `x1-mldsa-verify`, the validator's single ML-DSA verify entry
-/// point (AWS-LC or RustCrypto by cargo feature); wrong lengths are a reject.
+/// point (AWS-LC on x86_64, otherwise RustCrypto; see that crate); wrong
+/// lengths are a reject. Needs the `verify` feature (default).
+#[cfg(feature = "verify")]
 pub fn verify_mldsa_44(public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {
     x1_mldsa_verify::verify(
         x1_mldsa_verify::Level::MlDsa44,
@@ -412,6 +414,7 @@ pub fn verify_mldsa_44(public_key: &[u8], message: &[u8], signature: &[u8]) -> b
 /// `signatures` the transaction's signature slots and `account_keys` its
 /// static account keys (signers first). Transactions without ML-DSA marker
 /// slots take the unchanged Ed25519 path.
+#[cfg(feature = "verify")]
 pub fn check_transaction_signatures(
     message: &[u8],
     signatures: &[Signature],
@@ -507,6 +510,7 @@ pub fn check_transaction_signatures(
 }
 
 /// Boolean form of [`check_transaction_signatures`].
+#[cfg(feature = "verify")]
 pub fn verify_transaction_signatures(
     message: &[u8],
     signatures: &[Signature],
