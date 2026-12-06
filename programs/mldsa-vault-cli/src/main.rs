@@ -15,7 +15,8 @@
 //! 3. bad signature / other key / swapped destination / signature for another
 //!    cluster id -> rejected
 //! 4. replay of the step-2 instruction (new tx, same ML-DSA sig) -> rejected;
-//!    expired action, replay of a failed action after expiry -> rejected;
+//!    expired action, replay of a failed action after expiry, validity
+//!    window > 216,000 slots -> rejected;
 //!    Cancel consumes the nonce and voids an outstanding signature
 //! 5. rotate A -> B (pending); revert too early rejected; old key rejected,
 //!    new key accepted (confirms); revert after confirmation rejected
@@ -193,6 +194,7 @@ const E_CACHE_NOT_READY: u32 = 13;
 const E_EXPIRED: u32 = 15;
 const E_REVERT_TOO_EARLY: u32 = 16;
 const E_NO_PENDING_ROTATION: u32 = 17;
+const E_VALIDITY_TOO_LONG: u32 = 19;
 
 struct Ctx {
     rpc: Rpc,
@@ -209,6 +211,14 @@ struct Ctx {
 
 /// Validity window of signed actions (slots after the current slot).
 const VALID_SLOTS: u64 = 600;
+const _: () = assert!(VALID_SLOTS <= vix::MAX_VALIDITY_SLOTS);
+
+/// Client-side rule (same bound as the program): refuse to sign a
+/// `valid_until_slot` in the past or more than `MAX_VALIDITY_SLOTS` ahead of
+/// the current slot.
+fn client_window_ok(current_slot: u64, valid_until_slot: u64) -> bool {
+    valid_until_slot >= current_slot && valid_until_slot - current_slot <= vix::MAX_VALIDITY_SLOTS
+}
 
 impl Ctx {
     /// Build, sign and send a v1 transaction; record the outcome.
@@ -379,7 +389,9 @@ impl Ctx {
     /// Fresh `valid_until_slot` (current slot + [`VALID_SLOTS`]); also kept
     /// in `self.vu` for the instruction data.
     fn until(&mut self) -> u64 {
-        self.vu = self.slot() + VALID_SLOTS;
+        let slot = self.slot();
+        self.vu = slot + VALID_SLOTS;
+        assert!(client_window_ok(slot, self.vu));
         self.vu
     }
 
@@ -408,6 +420,10 @@ fn signed_transfer(
     lamports: u64,
     valid_until_slot: u64,
 ) -> Instruction {
+    assert!(
+        client_window_ok(cx.slot(), valid_until_slot),
+        "refusing to sign: valid_until_slot outside the allowed window"
+    );
     let msg = vix::signed_message(
         cluster,
         vault,
@@ -820,6 +836,45 @@ fn main() {
         "replay of the failed transfer after expiry",
         Expect::Custom(E_EXPIRED),
         &[failed_ix],
+        &[],
+    );
+    // Validity window cap (round 5): what a buggy client, or one fed a far
+    // too high slot by its RPC, would sign. The driver's own guard refuses
+    // it (`client_window_ok`); the program refuses it too.
+    let far = cx.slot() + vix::MAX_VALIDITY_SLOTS + 1_000;
+    let refused = !client_window_ok(cx.slot(), far);
+    cx.check(
+        "client refuses a window > MAX_VALIDITY_SLOTS",
+        refused,
+        format!(
+            "client_window_ok(slot, slot + {}) = {}",
+            vix::MAX_VALIDITY_SLOTS + 1_000,
+            !refused
+        ),
+    );
+    let msg = vix::signed_message(
+        &cluster,
+        &vault,
+        cx.vault_nonce(&vault),
+        far,
+        vix::TAG_TRANSFER,
+        &vix::transfer_payload(&dest, amount),
+    );
+    cx.send(
+        "transfer signed with valid_until > slot + 216000",
+        Expect::Custom(E_VALIDITY_TOO_LONG),
+        &[vix::transfer(
+            &program,
+            &fp,
+            &vault,
+            &dest,
+            amount,
+            &vix::Extra {
+                valid_until_slot: far,
+                signature: Some(key_a.sign(&msg)),
+                ..Default::default()
+            },
+        )],
         &[],
     );
     // Cancel voids an outstanding signature at the current nonce.
@@ -1501,6 +1556,15 @@ mod tests {
 
     /// The guard the driver signs through: a vault whose stored id is not
     /// the locally derived one for the selected cluster is refused.
+    #[test]
+    fn client_validity_window() {
+        assert!(client_window_ok(100, 100));
+        assert!(client_window_ok(100, 100 + vix::MAX_VALIDITY_SLOTS));
+        assert!(!client_window_ok(100, 101 + vix::MAX_VALIDITY_SLOTS));
+        assert!(!client_window_ok(100, 99));
+        assert!(!client_window_ok(100, u64::MAX));
+    }
+
     #[test]
     fn refuses_to_sign_for_mismatched_cluster() {
         let mut d = vec![0u8; state::off_cache(1312) + 4160];
