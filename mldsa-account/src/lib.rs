@@ -545,10 +545,14 @@ pub fn verify_transaction_signatures(
     check_transaction_signatures(message, signatures, account_keys, mldsa_accounts_enabled).is_ok()
 }
 
-/// Number of ML-DSA signer signatures declared by an auth instruction's data
-/// (its first byte), as counted by the cost and fee models.
+/// Number of ML-DSA signer signatures an auth instruction is priced for by
+/// the cost and fee models: its declared `num_entries` (first data byte),
+/// capped at [`MAX_AUTH_ENTRIES`]. A transaction that executes always has
+/// exactly one entry (the verifier rejects any other count), so the cap only
+/// matters for transactions that are rejected anyway; it keeps a raw byte such
+/// as 255 from inflating their cost or fee estimate.
 pub fn num_signatures_in_auth_data(data: &[u8]) -> u64 {
-    u64::from(data.first().copied().unwrap_or(0))
+    u64::from(data.first().copied().unwrap_or(0).min(MAX_AUTH_ENTRIES))
 }
 
 #[cfg(test)]

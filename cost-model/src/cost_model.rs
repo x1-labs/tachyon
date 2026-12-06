@@ -1063,18 +1063,16 @@ mod tests {
             assert_eq!(auth_cost.num_mldsa_instruction_signatures(), 0);
         }
 
-        // Gate on: each declared entry costs one ML-DSA verify.
+        // Gate on: each auth instruction is priced for at most
+        // MAX_AUTH_ENTRIES (1) entry, whatever its raw count byte says.
         let feature_set = FeatureSet::all_enabled();
         let auth_cost = CostModel::calculate_cost(&auth_tx, &feature_set);
         let unknown_cost = CostModel::calculate_cost(&unknown_tx, &feature_set);
         assert_eq!(
             auth_cost.signature_cost(),
-            SIGNATURE_COST + 7 * 255 * MLDSA_VERIFY_COST
+            SIGNATURE_COST + 7 * MLDSA_VERIFY_COST
         );
-        assert_eq!(
-            auth_cost.sum(),
-            unknown_cost.sum() + 7 * 255 * MLDSA_VERIFY_COST
-        );
+        assert_eq!(auth_cost.sum(), unknown_cost.sum() + 7 * MLDSA_VERIFY_COST);
         // The precompile counter is unaffected.
         assert_eq!(auth_cost.num_mldsa_instruction_signatures(), 0);
     }

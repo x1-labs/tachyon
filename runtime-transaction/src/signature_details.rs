@@ -66,10 +66,11 @@ impl PrecompileSignatureDetailsBuilder {
                     .wrapping_add(get_num_signatures_in_instruction(instruction));
             }
             ProgramIdStatus::MlDsaAccount => {
-                self.value.num_mldsa_account_signatures = self
-                    .value
-                    .num_mldsa_account_signatures
-                    .wrapping_add(get_num_signatures_in_instruction(instruction));
+                // Capped at MAX_AUTH_ENTRIES, same as the fee model.
+                self.value.num_mldsa_account_signatures =
+                    self.value.num_mldsa_account_signatures.wrapping_add(
+                        x1_mldsa_account::num_signatures_in_auth_data(instruction.data),
+                    );
             }
         }
     }
@@ -264,12 +265,15 @@ mod tests {
         let instructions = [
             make_instruction(&program_ids, 0, &[1, 1]),
             make_instruction(&program_ids, 1, &[2, 0]),
+            // a raw count above MAX_AUTH_ENTRIES (1) is capped; 0 stays 0
+            make_instruction(&program_ids, 0, &[255]),
+            make_instruction(&program_ids, 0, &[0]),
         ];
         let signature_details = get_precompile_signature_details(instructions.into_iter());
         // The auth instruction is not a precompile signature: it has its own
         // counter, priced by the cost model only with the feature active.
         assert_eq!(signature_details.num_mldsa_instruction_signatures, 2);
-        assert_eq!(signature_details.num_mldsa_account_signatures, 1);
+        assert_eq!(signature_details.num_mldsa_account_signatures, 2);
     }
 
     #[test]

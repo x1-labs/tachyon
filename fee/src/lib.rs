@@ -721,6 +721,17 @@ mod tests {
         let mut features = fee_features(true, true, true);
         features.enable_mldsa_accounts = enabled;
         assert_eq!(calculate_fee(&message, 5000, 0, features), expected);
+
+        // A raw count byte above MAX_AUTH_ENTRIES is capped at one signer
+        // (such a transaction is rejected before fees anyway).
+        let transfer = system_instruction::transfer(&payer, &Pubkey::new_unique(), 1);
+        let auth = solana_instruction::Instruction::new_with_bytes(
+            x1_mldsa_account::id(),
+            &[255, 1],
+            vec![],
+        );
+        let message = new_sanitized_message(Message::new(&[transfer, auth], Some(&payer)));
+        assert_eq!(calculate_fee(&message, 5000, 0, features), expected);
     }
 
     /// Build FeeFeatures with all four fee gates explicitly specified.
