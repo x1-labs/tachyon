@@ -1,7 +1,8 @@
 //! End-to-end localnet driver for the ML-DSA vault program.
 //!
 //! ```text
-//! mldsa-vault-e2e --url http://127.0.0.1:38899 --out-dir DIR [--program-id ID] [--cu-limit N] [--rollback create|finish]
+//! mldsa-vault-e2e --url http://127.0.0.1:38899 --out-dir DIR [--program-id ID] [--cu-limit N]
+//!                 [--cluster NAME (default x1-localnet)] [--rollback create|finish]
 //! ```
 //!
 //! Generates throwaway keys, airdrops a throwaway Ed25519 fee payer, and runs
@@ -19,6 +20,9 @@
 //! 7. SPL token transfer out of a vault-owned token account; swapped source
 //!    token account and source == destination rejected; replay rejected
 //! 8. precompile-introspection mode: measured; does not fit in 4096 bytes
+//!
+//! Messages are signed with `cluster_id(--cluster)` derived locally; the
+//! driver refuses to sign (exit 1) if the vault's stored cluster id differs.
 //!
 //! Every failing step must fail with the expected program error
 //! (`Custom(n)`) or RPC rejection, balances are checked after every transfer,
@@ -185,6 +189,9 @@ struct Ctx {
     rpc: Rpc,
     program: Pubkey,
     cu_limit: u32,
+    /// Cluster the user selected (`--cluster`); the signing cluster id is
+    /// derived from it locally, never read from the account.
+    cluster_name: String,
     payer: Keypair,
     results: Vec<Value>,
 }
@@ -300,14 +307,51 @@ impl Ctx {
             .push(json!({"step": step, "expect": "check", "check": detail, "pass": pass}));
     }
 
-    /// Cluster id stored in the vault (part of every signed message).
-    fn vault_cluster(&self, vault: &Pubkey) -> [u8; 32] {
+    /// The cluster id to sign with: `cluster_id(--cluster)`, derived locally,
+    /// and only if the vault's stored id matches (recorded as a check row).
+    /// Refuses to sign (exits non-zero) on a mismatch: the account data comes
+    /// from an RPC node that may be hostile or on another cluster.
+    fn signing_cluster(&mut self, vault: &Pubkey) -> [u8; 32] {
         let d = self.rpc.account_data(vault).expect("vault missing");
-        state::VaultView::new(&d)
-            .expect("vault layout")
-            .cluster_id()
-            .try_into()
-            .unwrap()
+        let r = vix::signing_cluster_id(&d, &self.cluster_name);
+        let detail = format!(
+            "expected cluster_id({:?}) = {}, check {:?}",
+            self.cluster_name,
+            Hash::new_from_array(vix::cluster_id(&self.cluster_name)),
+            r.as_ref().map(|_| "ok")
+        );
+        self.check(
+            &format!("vault cluster id == --cluster {}", self.cluster_name),
+            r.is_ok(),
+            detail,
+        );
+        match r {
+            Ok(id) => id,
+            Err(e) => {
+                println!("refusing to sign: vault cluster mismatch: {e:?}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    /// Show that the guard refuses a cluster other than the selected one
+    /// (what a wallet set to another cluster would do with this vault).
+    fn check_refuses_other_cluster(&mut self, vault: &Pubkey) {
+        let other = if self.cluster_name == "x1-mainnet" {
+            "x1-testnet"
+        } else {
+            "x1-mainnet"
+        };
+        let d = self.rpc.account_data(vault).expect("vault missing");
+        let r = vix::signing_cluster_id(&d, other);
+        self.check(
+            &format!("client set to {other} refuses to sign"),
+            matches!(r, Err(vix::ClusterCheckError::Mismatch { .. })),
+            format!(
+                "signing_cluster_id(vault, {other:?}) = {:?}",
+                r.map(|_| "ok").map_err(|_| "Mismatch")
+            ),
+        );
     }
 
     fn vault_nonce(&self, vault: &Pubkey) -> u64 {
@@ -388,6 +432,8 @@ fn main() {
     // `--rollback create|finish`: two-phase check of switching the program
     // from the `syscall` build back to the built-in verifier (see `rollback`).
     let mut rollback: Option<String> = None;
+    // Cluster the vault program was built for (X1_MLDSA_VAULT_CLUSTER).
+    let mut cluster_name = "x1-localnet".to_string();
     let args: Vec<String> = std::env::args().collect();
     let mut i = 1;
     while i < args.len() {
@@ -397,6 +443,7 @@ fn main() {
             "--program-id" => program = args[i + 1].clone(),
             "--cu-limit" => cu_limit = args[i + 1].parse().expect("--cu-limit"),
             "--rollback" => rollback = Some(args[i + 1].clone()),
+            "--cluster" => cluster_name = args[i + 1].clone(),
             a => panic!("unknown arg {a}"),
         }
         i += 2;
@@ -416,6 +463,7 @@ fn main() {
         rpc,
         program,
         cu_limit,
+        cluster_name,
         payer,
         results: vec![],
     };
@@ -435,12 +483,8 @@ fn main() {
         &[],
     );
     cx.prepare(&vault, "after create");
-    let cluster = cx.vault_cluster(&vault);
-    println!(
-        "  vault cluster id: {} (x1-localnet = {})",
-        Hash::new_from_array(cluster),
-        Hash::new_from_array(vix::cluster_id("x1-localnet"))
-    );
+    let cluster = cx.signing_cluster(&vault);
+    cx.check_refuses_other_cluster(&vault);
     cx.send(
         "fund vault 10 XNT (system transfer)",
         Expect::Ok,
@@ -1001,7 +1045,9 @@ fn main() {
     md.push_str("| # | step | expect | ok/err | pass | size (B) | CU | fee | slot | signature |\n");
     md.push_str("|---|---|---|---|---|---|---|---|---|---|\n");
     for (i, r) in cx.results.iter().enumerate() {
-        let status = if r["ok"] == json!(true) {
+        let status = if let Some(c) = r.get("check") {
+            c.as_str().unwrap_or_default().replace('|', "/")
+        } else if r["ok"] == json!(true) {
             "ok".to_string()
         } else {
             format!(
@@ -1067,6 +1113,7 @@ fn rollback_check(cx: &mut Ctx, phase: &str, out_dir: &str) {
                 &[vix::create(&program, &fp, 44, &key.pk)],
                 &[],
             );
+            cx.signing_cluster(&vault);
             cx.prepare(&vault, "syscall build");
             cx.send(
                 "rollback: fund vault 2 XNT",
@@ -1098,7 +1145,7 @@ fn rollback_check(cx: &mut Ctx, phase: &str, out_dir: &str) {
                 .unwrap();
             let key = MlDsaKey::from_seed(seed);
             let vault = Pubkey::from_str(st["vault"].as_str().unwrap()).unwrap();
-            let cluster = cx.vault_cluster(&vault);
+            let cluster = cx.signing_cluster(&vault);
             let dest = Keypair::new().pubkey();
             let transfer = |cx: &Ctx| {
                 let n = cx.vault_nonce(&vault);
@@ -1163,5 +1210,29 @@ fn rollback_check(cx: &mut Ctx, phase: &str, out_dir: &str) {
     println!("all_pass = {all_pass}");
     if !all_pass {
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The guard the driver signs through: a vault whose stored id is not
+    /// the locally derived one for the selected cluster is refused.
+    #[test]
+    fn refuses_to_sign_for_mismatched_cluster() {
+        let mut d = vec![0u8; state::off_cache(1312) + 4160];
+        d[state::OFF_VERSION] = state::VERSION;
+        d[state::OFF_PARAMETER_SET] = 44;
+        let o = state::off_cluster_id(1312);
+        d[o..o + 32].copy_from_slice(&vix::cluster_id("x1-localnet"));
+        assert_eq!(
+            vix::signing_cluster_id(&d, "x1-localnet"),
+            Ok(vix::cluster_id("x1-localnet"))
+        );
+        assert!(matches!(
+            vix::signing_cluster_id(&d, "x1-mainnet"),
+            Err(vix::ClusterCheckError::Mismatch { .. })
+        ));
     }
 }
