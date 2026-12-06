@@ -1075,3 +1075,58 @@ fn prepare_reports_unreachable_rows() {
     env.prepare();
     assert_eq!(env.flags(), CACHE_READY);
 }
+
+// ---- round 5 ----
+
+#[test]
+fn validity_window_is_capped() {
+    let k = key(32);
+    let mut env = create(&k);
+    let dest = Acct::new(Pubkey::new_unique(), false, true, SYSTEM, 0);
+    let mut others = vec![dest.clone()];
+    // u64::MAX (what a far-future or lying-RPC client might sign) is refused
+    // before verification, also with a bad signature.
+    let ix = transfer_ix(&env, &k, &dest.key, 1, u64::MAX);
+    assert_eq!(
+        env.exec(&ix, &mut others),
+        custom(VaultError::ValidityTooLong)
+    );
+    let mut bad = ix.clone();
+    let n = bad.data.len();
+    bad.data[n - 1] ^= 1;
+    assert_eq!(
+        env.exec(&bad, &mut others),
+        custom(VaultError::ValidityTooLong)
+    );
+    // One past the cap is refused; exactly the cap is accepted.
+    let ix = transfer_ix(
+        &env,
+        &k,
+        &dest.key,
+        1,
+        START_SLOT + vix::MAX_VALIDITY_SLOTS + 1,
+    );
+    assert_eq!(
+        env.exec(&ix, &mut others),
+        custom(VaultError::ValidityTooLong)
+    );
+    // The same signature becomes acceptable once the slot advances into range.
+    set_slot(START_SLOT + 1);
+    env.exec(&ix, &mut others).unwrap();
+    assert_eq!(env.nonce(), 1);
+    let ix = transfer_ix(
+        &env,
+        &k,
+        &dest.key,
+        1,
+        START_SLOT + 1 + vix::MAX_VALIDITY_SLOTS,
+    );
+    env.exec(&ix, &mut others).unwrap();
+    assert_eq!(others[0].lamports, 2);
+    // Cancel is capped too.
+    let late = env.cancel_ix(&k, u64::MAX);
+    assert_eq!(
+        env.exec(&late, &mut []),
+        custom(VaultError::ValidityTooLong)
+    );
+}

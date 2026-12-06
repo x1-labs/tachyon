@@ -5,13 +5,19 @@
 //!   `[b"mldsa-vault", sha256(parameter_set || initial_mldsa_pubkey)]`. It holds
 //!   XNT directly (lamports) and can own SPL token accounts.
 //! * Every spending / admin action carries an ML-DSA signature over
-//!   `b"x1-mldsa-vault-v2" || cluster_id || vault || nonce || tag || payload`
+//!   `b"x1-mldsa-vault-v3" || cluster_id || vault || nonce || valid_until_slot || tag || payload`
 //!   (see [`instruction`]). The stored nonce increments on every authorized
 //!   action, so a signature can never be replayed; `cluster_id` (fixed at
-//!   build time, see [`CLUSTER_NAME`]) stops replay on another cluster.
+//!   build time, see [`CLUSTER_NAME`]) stops replay on another cluster;
+//!   `valid_until_slot` (at most [`instruction::MAX_VALIDITY_SLOTS`] ahead)
+//!   bounds how long an unused signature stays usable. `Cancel` voids one
+//!   earlier.
 //! * The transaction fee payer is any throwaway Ed25519 key or relayer; it
 //!   holds no vault funds and has no authority over the vault.
-//! * `RotateKey` replaces the ML-DSA key; the address does not change.
+//! * `RotateKey` is two-step: it switches to the new key, which must then
+//!   confirm by signing any action; until then (after a confirmation window)
+//!   anyone may `RevertRotate` to the previous key. The address does not
+//!   change.
 //! * Optional hybrid policy: when set, the configured Ed25519 key must also
 //!   sign the transaction, and the vault instruction must be a top-level
 //!   instruction (not a CPI, which would inherit the caller's signers).
@@ -387,8 +393,12 @@ fn authorize(
         valid_until_slot,
     } = *header;
     // Cheap checks first (before ~0.7M CU of verification).
-    if current_slot()? > valid_until_slot {
+    let slot = current_slot()?;
+    if slot > valid_until_slot {
         return Err(VaultError::Expired.into());
+    }
+    if valid_until_slot - slot > MAX_VALIDITY_SLOTS {
+        return Err(VaultError::ValidityTooLong.into());
     }
     let (nonce, pending) = {
         let data = vault.try_borrow_data()?;

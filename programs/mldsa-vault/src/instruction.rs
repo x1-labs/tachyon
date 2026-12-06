@@ -112,6 +112,11 @@ pub const TAG_CANCEL: u8 = 0x06;
 /// Permissionless: restore the previous key of an unconfirmed rotation once
 /// [`ROTATION_CONFIRM_SLOTS`] have passed.
 pub const TAG_REVERT_ROTATE: u8 = 0x07;
+/// Longest accepted validity window: `valid_until_slot` may be at most this
+/// many slots after the current slot (216,000 slots, about 24 h), so a
+/// signature never stays usable longer than that even if a client signs a
+/// far-future slot (bug, or an RPC lying about the current slot).
+pub const MAX_VALIDITY_SLOTS: u64 = 216_000;
 /// Slots the new key has to confirm a rotation before anyone may revert it
 /// (216,000 slots, about 24 h at 400 ms).
 pub const ROTATION_CONFIRM_SLOTS: u64 = 216_000;
@@ -156,7 +161,8 @@ pub fn prepare(program_id: &Pubkey, vault: &Pubkey, row_mask: u8) -> Instruction
 /// Error from [`signing_cluster_id`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClusterCheckError {
-    /// The account data is not an initialized vault (version 2).
+    /// The account data is not an initialized vault (current layout version,
+    /// [`crate::state::VERSION`]).
     NotAVault,
     /// The vault belongs to another cluster than the one the user selected.
     Mismatch {

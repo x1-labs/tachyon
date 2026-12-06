@@ -26,8 +26,14 @@ effort; maintainers must deploy under a key they control).
   node, a mempool observer) can submit it, with any fee payer, as long as the nonce has not moved and the slot
   has not passed. In particular an action that *failed* (e.g. insufficient funds) does not consume the nonce
   and stays valid until it expires. Clients should therefore use a short window (e.g. current slot + 150,
-  about a minute), and an owner who wants to void an outstanding signature earlier signs a `Cancel`
-  (tag 6, empty payload), which only consumes the nonce.
+  about a minute; the e2e test driver uses 600), and an owner who wants to void an outstanding signature
+  earlier signs a `Cancel` (tag 6, empty payload), which only consumes the nonce. The program caps the window:
+  `valid_until_slot` more than 216,000 slots (`MAX_VALIDITY_SLOTS`, ~24 h) after the current slot fails with
+  `ValidityTooLong` (Custom 19), so even a client bug or an RPC lying about the current slot cannot produce a
+  signature that stays usable longer than about a day. The cap bounds the *length* of the usable window, not its
+*start*: a signature for a far-future slot X is refused now but becomes usable during the ~day before X. So
+clients must also sanity-check the current slot they sign against (e.g. compare several RPC nodes, or the
+slot implied by the cluster's age) and refuse to sign a window longer than the cap.
 * **Cluster binding:** `cluster_id = sha256(b"x1-mldsa-vault-cluster" || cluster_name)` is fixed when the
   program is built (`X1_MLDSA_VAULT_CLUSTER`, e.g. `x1-mainnet`, `x1-testnet`, `x1-localnet`), written into
   the vault by `Create`, and part of every signed message. The same program id and the same ML-DSA key
@@ -47,9 +53,16 @@ effort; maintainers must deploy under a key they control).
   and confirms the rotation (A is erased). If B never confirms — e.g. the public key was corrupted on its way to
   the signer, so nobody holds its secret — **anyone** can send `RevertRotate` (tag 7) after 216,000 slots
   (~24 h) to restore A; before that it fails with `RevertTooEarly` (16), and with nothing pending with
-  `NoPendingRotation` (17). While a rotation is pending A can no longer sign. Confirm right after the two
-  `Prepare` transactions: if A was rotated away because it may be compromised, an unconfirmed rotation can be
-  reverted to A by anyone after the window. The vault address does not change.
+  `NoPendingRotation` (17). While a rotation is pending A can no longer sign. The vault address does not change.
+  **A rotation is not complete until `rotation_pending` reads 0.** After the window the revert has **no
+  deadline**: until B confirms, anyone can restore A at any time, without a signature. Therefore:
+  - keep A until the rotation is confirmed. If A is destroyed and the rotation is later reverted, the vault is
+    controlled by a key nobody holds and its funds are locked;
+  - if A may be compromised, confirm immediately. Otherwise the attacker can revert after the window and spend
+    with A;
+  - clients should send `RotateKey` → `Prepare` ×2 → a B-signed `Cancel` as one flow, and report failure if
+    `rotation_pending` is still 1. The e2e driver checks this. A confirming action that fails, even after
+    verification, leaves the rotation pending.
   *Why not both signatures in one `RotateKey`:* two 2420-byte signatures plus the 1312-byte key do not fit in
   a 4096-byte v1 transaction, and the built-in verifier can only verify a key whose 20.5 KB cache has been built
   on chain (a from-scratch verification is ~2.3M CU, over the 1.4M limit). The two-step flow works the same way
@@ -117,17 +130,20 @@ account layout in `src/state.rs`, and client builders (`instruction::transfer`, 
   4096-byte v1 transaction **no vault action fits** (precompile data alone is 3854 bytes for a Transfer). It is
   kept for future larger transaction limits.
 
-Measured on a local validator (mode 0, built-in verifier; layout v1 — v2/v3 add 8 bytes of `valid_until_slot`
-to signed transactions and do not change CU materially; see `pq-vault/notes/RESULTS.md` for the current run):
+Measured on a local validator (mode 0, built-in verifier, layout v3; see `pq-vault/notes/RESULTS.md` for the
+runs):
 
 | action | tx size | CU |
 |---|---|---|
 | Create | 1563 B | 0.27M |
-| Prepare (2 rows), ×2 after Create / RotateKey | 217 B | 0.59M |
-| Transfer | 2679 B | 0.70M |
-| TransferToken | 2778 B | 0.71M |
-| SetPolicy / hybrid Transfer | 2768 B / 2776 B | 0.70M |
-| RotateKey | 3951 B | 1.07M |
+| Prepare (2 rows), ×2 after Create / RotateKey / RevertRotate | 217 B | 0.59M |
+| Transfer | 2687 B | 0.70M |
+| TransferToken | 2786 B | 0.72M |
+| SetPolicy / hybrid Transfer | 2776 B / 2784 B | 0.70M |
+| Cancel | 2646 B | 0.70M |
+| RotateKey | 3959 B | 1.07M |
+| RevertRotate (failing: too early / nothing pending) | 216 B | < 1k |
+| RevertRotate (success; host-tested only, needs 216,000 slots) | 216 B | ~0.4M (estimate: recomputes `tr` / `NTT(t1)`); set a CU limit, the 200k default is not enough |
 
 With `--features syscall` (validated against a validator with `enable_mldsa_verify_syscall`): every authorized
 action is ~16–20k CU (the syscall charges ~14.4k), `Prepare` is a no-op apart from growing the account.

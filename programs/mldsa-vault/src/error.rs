@@ -39,6 +39,9 @@ pub enum VaultError {
     /// `Prepare` asked for a row the account is not yet large enough to hold
     /// (send the row masks in order: 0x03, then 0x0c).
     RowNotReachable = 18,
+    /// `valid_until_slot` is more than
+    /// [`crate::instruction::MAX_VALIDITY_SLOTS`] ahead of the current slot.
+    ValidityTooLong = 19,
 }
 
 impl From<VaultError> for ProgramError {
