@@ -8542,10 +8542,12 @@ dependencies = [
  "solana-signer",
  "solana-svm-transaction",
  "solana-system-interface 3.2.0",
+ "solana-transaction",
  "solana-vote-interface",
  "spl-memo-interface",
  "test-case",
  "x1-mldsa-account",
+ "x1-mldsa-program",
 ]
 
 [[package]]
@@ -10997,6 +10999,7 @@ dependencies = [
  "assert_matches",
  "bincode",
  "libsecp256k1",
+ "ml-dsa",
  "num-traits",
  "solana-account 4.3.0",
  "solana-account-info",
@@ -11037,6 +11040,7 @@ dependencies = [
  "solana-transaction-context",
  "test-case",
  "thiserror 2.0.18",
+ "x1-mldsa-program",
 ]
 
 [[package]]
