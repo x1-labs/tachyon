@@ -3869,6 +3869,7 @@ pub mod rpc_full {
                 commitment: preflight_commitment,
                 min_context_slot,
             })?;
+            verify_transaction_size::<VersionedTransaction>(&wire_transaction, preflight_bank)?;
 
             // Verify before sanitizing: see `verify_transaction_signatures`.
             let verification_error = if skip_preflight {
@@ -4013,13 +4014,14 @@ pub mod rpc_full {
                     "unsupported encoding: {tx_encoding}. Supported encodings: base58, base64"
                 ))
             })?;
-            let (_, mut unsanitized_tx) =
+            let (wire_transaction, mut unsanitized_tx) =
                 decode_and_deserialize::<VersionedTransaction>(data, binary_encoding)?;
 
             let bank = &*meta.get_bank_with_config(RpcContextConfig {
                 commitment,
                 min_context_slot,
             })?;
+            verify_transaction_size::<VersionedTransaction>(&wire_transaction, bank)?;
             let mut blockhash: Option<RpcBlockhash> = None;
             if replace_recent_blockhash {
                 if sig_verify {
@@ -4309,11 +4311,12 @@ pub mod rpc_full {
             config: Option<RpcContextConfig>,
         ) -> Result<RpcResponse<Option<u64>>> {
             debug!("get_fee_for_message rpc request received");
-            let (_, message) = decode_and_deserialize::<VersionedMessage>(
+            let (wire_message, message) = decode_and_deserialize::<VersionedMessage>(
                 data,
                 TransactionBinaryEncoding::Base64,
             )?;
             let bank = &*meta.get_bank_with_config(config.unwrap_or_default())?;
+            verify_transaction_size::<VersionedMessage>(&wire_message, bank)?;
             let sanitized_versioned_message = SanitizedVersionedMessage::try_from(message)
                 .map_err(|err| {
                     Error::invalid_params(format!("invalid transaction message: {err}"))
@@ -4371,27 +4374,52 @@ fn rpc_perf_sample_from_perf_sample(slot: u64, sample: PerfSample) -> RpcPerfSam
     }
 }
 
-// Worst-case (all 0xff) encodings of a `v1::MAX_TRANSACTION_SIZE` payload,
-// which is the largest thing any of the decode paths below accept.
-const MAX_BASE58_SIZE: usize = 5594; // Golden, bump if v1::MAX_TRANSACTION_SIZE changes
-const MAX_BASE64_SIZE: usize = 5464; // Golden, bump if v1::MAX_TRANSACTION_SIZE changes
-const MAX_RAW_SIZE: usize = solana_message::v1::MAX_TRANSACTION_SIZE;
+// Worst-case (all 0xff) encodings of an `enable_tx_v1_8k::MAX_TRANSACTION_SIZE`
+// payload, which is the largest thing any of the decode paths below accept.
+const MAX_BASE58_SIZE: usize = 11188; // Golden, bump if enable_tx_v1_8k::MAX_TRANSACTION_SIZE changes
+const MAX_BASE64_SIZE: usize = 10924; // Golden, bump if enable_tx_v1_8k::MAX_TRANSACTION_SIZE changes
+const MAX_RAW_SIZE: usize = agave_feature_set::enable_tx_v1_8k::MAX_TRANSACTION_SIZE;
 
-/// Maximum decoded size for a serialized transaction or message.
+fn is_v1_payload(wire_output: &[u8]) -> bool {
+    wire_output.first() == Some(&solana_message::v1::V1_PREFIX)
+}
+
+/// Maximum decoded size for a serialized transaction or message, before the
+/// bank (and therefore the feature set) is known.
 ///
 /// SIMD-0385 v1 transactions (and v1 messages) start with `V1_PREFIX`
 /// (0x81); legacy/v0 transactions start with the `short_vec` signature count
 /// (always < 0x80) and legacy/v0 messages with a byte that is never 0x81. v1
-/// payloads may be up to `v1::MAX_TRANSACTION_SIZE` (4096) bytes; everything
-/// else keeps the `PACKET_DATA_SIZE` (1232) limit. Whether v1 is actually
-/// enabled (`enable_tx_v1`) is enforced later by sanitization / the bank,
-/// exactly as on the TPU path.
+/// payloads may be up to `enable_tx_v1_8k::MAX_TRANSACTION_SIZE` (8192) bytes
+/// here; everything else keeps the `PACKET_DATA_SIZE` (1232) limit. The
+/// feature-dependent v1 limit (4096 until `enable_tx_v1_8k` is active) is
+/// applied by [`verify_transaction_size`] once the bank is known, and whether
+/// v1 is enabled at all (`enable_tx_v1`) by sanitization / the bank, exactly
+/// as on the TPU path.
 fn max_decoded_size(wire_output: &[u8]) -> usize {
-    if wire_output.first() == Some(&solana_message::v1::V1_PREFIX) {
-        solana_message::v1::MAX_TRANSACTION_SIZE
+    if is_v1_payload(wire_output) {
+        MAX_RAW_SIZE
     } else {
         PACKET_DATA_SIZE
     }
+}
+
+/// Reject a decoded transaction or message that is larger than `bank`'s
+/// feature set allows: v1 payloads over 4096 bytes need `enable_tx_v1_8k`.
+fn verify_transaction_size<T>(wire_output: &[u8], bank: &Bank) -> Result<()> {
+    let max_size = agave_feature_set::max_transaction_size(
+        is_v1_payload(wire_output),
+        bank.feature_set.snapshot().enable_tx_v1_8k,
+    );
+    if wire_output.len() > max_size {
+        return Err(Error::invalid_params(format!(
+            "decoded {} too large: {} bytes (max: {} bytes)",
+            type_name::<T>(),
+            wire_output.len(),
+            max_size
+        )));
+    }
+    Ok(())
 }
 
 fn decode_and_deserialize<T>(
@@ -9169,13 +9197,13 @@ pub mod tests {
         assert_eq!(tx58.len(), MAX_BASE58_SIZE);
         let tx64 = BASE64_STANDARD.encode(&ff_tx);
         assert_eq!(tx64.len(), MAX_BASE64_SIZE);
-        assert_eq!(MAX_RAW_SIZE, 4096);
+        assert_eq!(MAX_RAW_SIZE, 8192);
     }
 
     #[test]
     fn test_decode_and_deserialize_too_large_payloads_fail() {
-        // +3 because +1 and +2 still fit in the base64 encoded worst-case
-        // (4096 % 3 == 1, so 4097 and 4098 bytes both encode to 5464 chars)
+        // +3: 8192 % 3 == 2, so 8193 bytes still encode to the 10924-char
+        // base64 worst case; 8194 and up do not.
         let too_big = MAX_RAW_SIZE + 3;
         let tx_ser = vec![0xffu8; too_big];
 
@@ -9227,9 +9255,10 @@ pub mod tests {
             );
         }
 
-        // v1 payloads (first byte V1_PREFIX) are capped at v1::MAX_TRANSACTION_SIZE.
-        // In base64 a 4097-byte payload still passes the encoded-length check
-        // and is caught by the decoded-size check; in base58 any 4097-byte
+        // v1 payloads (first byte V1_PREFIX) are capped at
+        // enable_tx_v1_8k::MAX_TRANSACTION_SIZE before the bank is known.
+        // In base64 an 8193-byte payload still passes the encoded-length check
+        // and is caught by the decoded-size check; in base58 any 8193-byte
         // payload starting with 0x81 is already over MAX_BASE58_SIZE.
         let too_big = MAX_RAW_SIZE + 1;
         let mut tx_ser = vec![0x00u8; too_big];
@@ -9319,8 +9348,8 @@ pub mod tests {
     }
 
     #[test]
-    fn test_decode_and_deserialize_v1_transaction_up_to_4096_bytes() {
-        for data_len in [1_500, 3_000] {
+    fn test_decode_and_deserialize_v1_transaction_up_to_8192_bytes() {
+        for data_len in [1_500, 3_000, 6_000, 8_000] {
             // v1: accepted up to v1::MAX_TRANSACTION_SIZE in both encodings.
             let tx = large_versioned_transaction(true, data_len);
             let wire = wincode::serialize(&tx).unwrap();
@@ -9367,7 +9396,7 @@ pub mod tests {
             );
         }
 
-        // A v1 transaction over v1::MAX_TRANSACTION_SIZE is rejected.
+        // A v1 transaction over enable_tx_v1_8k::MAX_TRANSACTION_SIZE is rejected.
         let tx = large_versioned_transaction(true, MAX_RAW_SIZE);
         let wire = wincode::serialize(&tx).unwrap();
         assert!(wire.len() > MAX_RAW_SIZE);
@@ -9378,6 +9407,68 @@ pub mod tests {
         .unwrap_err();
         assert_eq!(err.code, ErrorCode::InvalidParams);
         assert!(err.message.contains("too large"), "{}", err.message);
+    }
+
+    /// Serialized v1 (or legacy) transaction of exactly `size` bytes.
+    fn wire_transaction_of_size(v1: bool, size: usize) -> Vec<u8> {
+        let overhead = wincode::serialize(&large_versioned_transaction(v1, 512))
+            .unwrap()
+            .len()
+            - 512;
+        let wire = wincode::serialize(&large_versioned_transaction(v1, size - overhead)).unwrap();
+        assert_eq!(wire.len(), size);
+        wire
+    }
+
+    #[test_case(false; "tx_v1_8k_off")]
+    #[test_case(true; "tx_v1_8k_on")]
+    fn test_verify_transaction_size_tx_v1_8k_gate(enable_tx_v1_8k: bool) {
+        let genesis = create_genesis_config(100);
+        let mut bank = Bank::new_for_tests(&genesis.genesis_config);
+        if enable_tx_v1_8k {
+            bank.activate_feature(&agave_feature_set::enable_tx_v1_8k::id());
+        } else {
+            bank.deactivate_feature(&agave_feature_set::enable_tx_v1_8k::id());
+        }
+        let check = |wire: &[u8]| verify_transaction_size::<VersionedTransaction>(wire, &bank);
+
+        // v1 at the old cap is always fine.
+        assert!(check(&wire_transaction_of_size(true, 4096)).is_ok());
+        // 4097..=8192 only with the gate.
+        for size in [4097, 8192] {
+            let wire = wire_transaction_of_size(true, size);
+            // decode itself accepts it either way ...
+            let (decoded_wire, _) = decode_and_deserialize::<VersionedTransaction>(
+                BASE64_STANDARD.encode(&wire),
+                TransactionBinaryEncoding::Base64,
+            )
+            .unwrap();
+            assert_eq!(decoded_wire, wire);
+            // ... the bank's feature set decides.
+            if enable_tx_v1_8k {
+                assert!(check(&wire).is_ok());
+            } else {
+                assert_eq!(
+                    check(&wire).unwrap_err(),
+                    Error::invalid_params(format!(
+                        "decoded {} too large: {size} bytes (max: 4096 bytes)",
+                        type_name::<VersionedTransaction>(),
+                    ))
+                );
+            }
+        }
+        // 8193 never decodes.
+        let wire = wire_transaction_of_size(true, 8193);
+        assert!(
+            decode_and_deserialize::<VersionedTransaction>(
+                BASE64_STANDARD.encode(&wire),
+                TransactionBinaryEncoding::Base64,
+            )
+            .is_err()
+        );
+        // Legacy keeps PACKET_DATA_SIZE.
+        assert!(check(&wire_transaction_of_size(false, PACKET_DATA_SIZE)).is_ok());
+        assert!(check(&vec![0u8; PACKET_DATA_SIZE + 1]).is_err());
     }
 
     #[test]
