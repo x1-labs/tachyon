@@ -327,6 +327,10 @@ impl solana_runtime_transaction::transaction_meta::TransactionMeta for WritableK
     fn num_mldsa_instruction_signatures(&self) -> u64 {
         0
     }
+
+    fn num_mldsa_account_signatures(&self) -> u64 {
+        0
+    }
 }
 
 #[cfg(feature = "dev-context-only-utils")]

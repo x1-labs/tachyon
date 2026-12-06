@@ -10,10 +10,15 @@
 //! ```
 //!
 //! The key file is JSON: `{"scheme":"ml-dsa-44","parameter_set":44,
-//! "seed":"<64 hex chars>","public_key":"<hex>","address":"<base58>"}`. The
-//! seed is the FIPS 204 key-generation seed (`xi`); keep the file private.
+//! "seed":"<64 hex chars>","public_key":"<hex>","address":"<base58>",
+//! "address_version":2,"bump":N}`. The seed is the FIPS 204 key-generation
+//! seed (`xi`); keep the file private. The address is always re-derived from
+//! the seed (v2, off-curve); a stale `address` field is reported and ignored.
 //! `transfer` prints one JSON line with signature, slot, status, size, fee
 //! and compute units, for RESULTS.md / results.json.
+
+// Command-line argument handling in a dev tool; indexes are bounded by the inputs.
+#![allow(clippy::arithmetic_side_effects)]
 
 use {
     serde_json::{Value, json},
@@ -51,7 +56,16 @@ fn load_key(path: &str) -> MlDsaAccountKeypair {
     let seed: [u8; 32] = hex_decode(v["seed"].as_str().expect("seed"))
         .try_into()
         .expect("32-byte seed");
-    MlDsaAccountKeypair::from_seed(&seed)
+    let key = MlDsaAccountKeypair::from_seed(&seed);
+    let stored = v["address"].as_str().unwrap_or_default();
+    if !stored.is_empty() && stored != key.address().to_string() {
+        eprintln!(
+            "warning: {path}: stored address {stored} is not the v2 (off-curve) address {}; \
+             using the derived address",
+            key.address()
+        );
+    }
+    key
 }
 
 fn main() {
@@ -93,6 +107,8 @@ fn main() {
                 "seed": hex_encode(&seed),
                 "public_key": hex_encode(key.public_key()),
                 "address": key.address().to_string(),
+                "address_version": 2,
+                "bump": key.address_and_bump().unwrap().1,
             });
             std::fs::write(&out, serde_json::to_string_pretty(&body).unwrap()).unwrap();
             #[cfg(unix)]

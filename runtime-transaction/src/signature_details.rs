@@ -9,6 +9,11 @@ pub struct PrecompileSignatureDetails {
     /// Number of ML-DSA (FIPS 204) precompile signatures. Tracked separately
     /// because `solana_message::TransactionSignatureDetails` has no slot for it.
     pub num_mldsa_instruction_signatures: u64,
+    /// Number of native ML-DSA account signer entries declared by
+    /// `MLDSAAccountAuth` instructions (first data byte). Kept separate from
+    /// the precompile count because it is only priced while
+    /// `enable_mldsa_accounts` is active (the cost model gates it).
+    pub num_mldsa_account_signatures: u64,
 }
 
 pub(crate) struct PrecompileSignatureDetailsBuilder {
@@ -25,6 +30,7 @@ impl Default for PrecompileSignatureDetailsBuilder {
                 num_ed25519_instruction_signatures: 0,
                 num_secp256r1_instruction_signatures: 0,
                 num_mldsa_instruction_signatures: 0,
+                num_mldsa_account_signatures: 0,
             },
         }
     }
@@ -59,6 +65,12 @@ impl PrecompileSignatureDetailsBuilder {
                     .num_mldsa_instruction_signatures
                     .wrapping_add(get_num_signatures_in_instruction(instruction));
             }
+            ProgramIdStatus::MlDsaAccount => {
+                self.value.num_mldsa_account_signatures = self
+                    .value
+                    .num_mldsa_account_signatures
+                    .wrapping_add(get_num_signatures_in_instruction(instruction));
+            }
         }
     }
 
@@ -90,6 +102,7 @@ enum ProgramIdStatus {
     Ed25519,
     Secp256r1,
     MlDsa,
+    MlDsaAccount,
 }
 
 struct SignatureDetailsFilter {
@@ -127,10 +140,13 @@ impl SignatureDetailsFilter {
             ProgramIdStatus::Ed25519
         } else if program_id == &solana_sdk_ids::secp256r1_program::ID {
             ProgramIdStatus::Secp256r1
-        } else if program_id == &x1_mldsa_program::ID || program_id == &x1_mldsa_account::ID {
-            // Native ML-DSA account signers (auth instruction, first data
-            // byte = number of entries) are priced like precompile signatures.
+        } else if program_id == &x1_mldsa_program::ID {
             ProgramIdStatus::MlDsa
+        } else if program_id == &x1_mldsa_account::ID {
+            // Native ML-DSA account signers (auth instruction, first data
+            // byte = number of entries). Counted separately: the cost model
+            // prices these only while `enable_mldsa_accounts` is active.
+            ProgramIdStatus::MlDsaAccount
         } else {
             ProgramIdStatus::NotSignature
         }
@@ -250,7 +266,10 @@ mod tests {
             make_instruction(&program_ids, 1, &[2, 0]),
         ];
         let signature_details = get_precompile_signature_details(instructions.into_iter());
-        assert_eq!(signature_details.num_mldsa_instruction_signatures, 3);
+        // The auth instruction is not a precompile signature: it has its own
+        // counter, priced by the cost model only with the feature active.
+        assert_eq!(signature_details.num_mldsa_instruction_signatures, 2);
+        assert_eq!(signature_details.num_mldsa_account_signatures, 1);
     }
 
     #[test]

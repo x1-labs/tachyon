@@ -28,7 +28,7 @@ ml-dsa = { workspace = true, optional = true, features = ["alloc"] }
 solana-hash = { workspace = true, optional = true }
 solana-instruction = { workspace = true, optional = true, features = ["std"] }
 solana-message = { workspace = true, optional = true }
-solana-pubkey = { workspace = true }
+solana-pubkey = { workspace = true, features = ["curve25519"] }
 solana-sha256-hasher = { workspace = true, features = ["sha2"] }
 solana-signature = { workspace = true, features = ["verify"] }
 solana-signer = { workspace = true, optional = true }

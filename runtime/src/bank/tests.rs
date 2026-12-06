@@ -12623,6 +12623,14 @@ fn test_mldsa_native_account_fee_payer_and_transfer() {
             Some(TransactionError::SignatureFailure)
         );
     }
+    // Execution path without sigverify (banking stage on a gate-off fork):
+    // check_transactions rejects it before any fee is charged.
+    assert_eq!(
+        bank.try_process_entry_transactions(vec![tx.clone()])
+            .unwrap(),
+        vec![Err(TransactionError::SignatureFailure)]
+    );
+    assert_eq!(bank.get_balance(&address), 10_000_000);
     drop(tx);
 
     // Activate the feature the way a cluster would.
@@ -12677,4 +12685,39 @@ fn test_mldsa_native_account_fee_payer_and_transfer() {
     );
     assert_eq!(bank.get_balance(&destination), 1_234_567);
     assert_eq!(bank.get_balance(&address), 10_000_000 - 1_234_567 - fee);
+
+    // An Ed25519-only transaction carrying an auth instruction with an
+    // unverified (all-zero) ML-DSA signature for the ML-DSA address must not
+    // succeed: the auth precompile would otherwise "succeed" without any
+    // ML-DSA verification having run.
+    let mint = Keypair::new();
+    bank.store_account(
+        &mint.pubkey(),
+        &AccountSharedData::new(10_000_000, 0, &system_program::id()),
+    );
+    let mut data = vec![1u8, x1_mldsa_account::AUTH_VERSION, 0, 1];
+    data.extend_from_slice(key.public_key());
+    data.resize(
+        x1_mldsa_account::AUTH_HEADER_SIZE + x1_mldsa_account::AUTH_ENTRY_SIZE,
+        0,
+    );
+    let bogus = v1::Message::try_compile_with_config(
+        &mint.pubkey(),
+        &[Instruction::new_with_bytes(auth_id, &data, vec![])],
+        bank.last_blockhash(),
+        x1_mldsa_account::builder::default_config(),
+    )
+    .unwrap();
+    let bogus = VersionedTransaction::try_new(VersionedMessage::V1(bogus), &[&mint]).unwrap();
+    // Its Ed25519 signature is valid, so sigverify alone passes it ...
+    assert!(
+        bank.verify_transaction(bogus.clone(), TransactionVerificationMode::FullVerification)
+            .is_ok()
+    );
+    // ... but the bank refuses to process it (no fee, no success).
+    assert_eq!(
+        bank.try_process_entry_transactions(vec![bogus]).unwrap(),
+        vec![Err(TransactionError::SignatureFailure)]
+    );
+    assert_eq!(bank.get_balance(&mint.pubkey()), 10_000_000);
 }
