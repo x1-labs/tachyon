@@ -480,7 +480,7 @@ fn main() {
     cx.send(
         "transfer 1 XNT, valid ML-DSA sig (nonce 0)",
         Expect::Ok,
-        &[good_ix.clone()],
+        std::slice::from_ref(&good_ix),
         &[],
     );
     let dest_bal = cx.rpc.balance(&dest);
