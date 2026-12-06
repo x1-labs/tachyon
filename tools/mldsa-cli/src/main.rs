@@ -231,6 +231,21 @@ enum VaultCmd {
         #[command(flatten)]
         txo: TxArgs,
     },
+    /// Fill the vault's on-chain key cache (permissionless; needed after
+    /// create and after rotate). Repeats until the cache is complete.
+    Prepare {
+        #[command(flatten)]
+        net: NetArgs,
+        #[arg(long)]
+        key: PathBuf,
+        #[arg(long)]
+        vault: Option<Pubkey>,
+        /// Maximum number of Prepare transactions to send.
+        #[arg(long, default_value_t = 8)]
+        max_rounds: u32,
+        #[command(flatten)]
+        txo: TxArgs,
+    },
     /// Transfer lamports out of the vault.
     Transfer {
         #[command(flatten)]
@@ -826,6 +841,7 @@ fn vault_cmd(cmd: VaultCmd) -> Result<()> {
                     "mldsa_pubkey_sha256": pk_hash,
                     "key_matches": v.mldsa_pubkey == kp.public_key(),
                     "seed_hash": v.seed_hash.map(hex::encode),
+                    "cache_flags": vault::cache_flags(&acc.data),
                 }))?
             );
         }
@@ -864,6 +880,41 @@ fn vault_cmd(cmd: VaultCmd) -> Result<()> {
                 }
                 tx::build_v1(payer, &ixs, bh, &opts)
             })?;
+        }
+        VaultCmd::Prepare {
+            net,
+            key,
+            vault: vault_arg,
+            max_rounds,
+            txo,
+        } => {
+            let kp = MlDsaKeypair::read(&key)?;
+            let vault = vault_address_for(&kp, vault_arg);
+            let client = rpc(&net.url);
+            let opts = txo.options(VAULT_CU, VAULT_LOADED);
+            for round in 1..=max_rounds {
+                let acc = client
+                    .get_account(&vault)
+                    .with_context(|| format!("fetching {vault}"))?;
+                let flags = vault::cache_flags(&acc.data);
+                eprintln!(
+                    "round {round}: data_len {} cache_flags {flags:?}",
+                    acc.data.len()
+                );
+                if flags == Some(vault::CACHE_COMPLETE) {
+                    eprintln!("key cache complete");
+                    return Ok(());
+                }
+                run_send(&net, &txo, "vault-prepare", &[], |payer, bh| {
+                    let ix = vault::prepare_instruction(
+                        &VAULT_PROGRAM_ID,
+                        &vault,
+                        vault::PREPARE_ALL_ROWS,
+                    );
+                    tx::build_v1(payer, &[ix], bh, &opts)
+                })?;
+            }
+            bail!("key cache still incomplete after {max_rounds} Prepare transactions");
         }
         VaultCmd::Transfer { va, to, lamports } => vault_action(
             va,

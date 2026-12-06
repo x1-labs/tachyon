@@ -39,9 +39,11 @@ run() {
 }
 
 run vault-create            ok   vault create --key "$K/vault-key.json" --fund 1000000000
+"$CLI" vault prepare --url "$URL" --payer "$K/payer.json" --key "$K/vault-key.json" --skip-preflight --json | tee -a "$OUT/prepare.jsonl" || true
 run vault-transfer          ok   vault transfer --key "$K/vault-key.json" --to "$DEST" --lamports 100000000
 run vault-transfer-replay   fail vault transfer --key "$K/vault-key.json" --to "$DEST" --lamports 100000000 --nonce 0
 run vault-transfer-tampered fail vault transfer --key "$K/vault-key.json" --to "$DEST" --lamports 100000000 --tamper
 run vault-rotate            ok   vault rotate --key "$K/vault-key.json" --new-key "$K/vault-key2.json"
+"$CLI" vault prepare --url "$URL" --payer "$K/payer.json" --key "$K/vault-key2.json" --vault "$VAULT" --skip-preflight --json | tee -a "$OUT/prepare.jsonl" || true
 run vault-transfer-newkey   ok   vault transfer --key "$K/vault-key2.json" --vault "$VAULT" --to "$DEST" --lamports 100000000
 "$CLI" vault show --url "$URL" --key "$K/vault-key2.json" --vault "$VAULT"

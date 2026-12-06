@@ -200,6 +200,30 @@ impl VaultAccount {
 /// Vault instruction tags (first data byte).
 pub mod ix_tag {
     pub const CREATE: u8 = 0x00;
+    /// Permissionless: fill the on-chain key cache (rows of Â) for the stored
+    /// key; needed after Create and after every RotateKey.
+    pub const PREPARE: u8 = 0x05;
+}
+
+/// Row mask selecting every row of Â in [`prepare_instruction`].
+pub const PREPARE_ALL_ROWS: u8 = 0x0f;
+/// `cache_flags` value once tr/NTT(t1) and all four rows are cached.
+pub const CACHE_COMPLETE: u8 = 0x1f;
+
+/// `Prepare`: data `05 | row_mask`, accounts `vault (w)`.
+pub fn prepare_instruction(program_id: &Pubkey, vault: &Pubkey, row_mask: u8) -> Instruction {
+    Instruction {
+        program_id: *program_id,
+        accounts: vec![AccountMeta::new(*vault, false)],
+        data: vec![ix_tag::PREPARE, row_mask],
+    }
+}
+
+/// Key-cache flags byte of a vault account (offset `84 + N`), if present.
+pub fn cache_flags(data: &[u8]) -> Option<u8> {
+    let p = MlDsaParameterSet::from_u8(*data.get(1)?)?;
+    data.get(VAULT_ACCOUNT_HEADER + p.public_key_size() + 32)
+        .copied()
 }
 
 /// Signature verification mode (second data byte of authorized instructions).
@@ -522,6 +546,20 @@ mod tests {
         let keys: Vec<_> = ix.accounts.iter().map(|a| a.pubkey).collect();
         assert_eq!(keys, vec![fp, v, pk(4), pk(5), pk(7), pk(6)]);
         assert_eq!(&ix.data[2..10], &11u64.to_le_bytes());
+    }
+
+    #[test]
+    fn prepare_layout_and_cache_flags() {
+        let ix = prepare_instruction(&crate::derive::VAULT_PROGRAM_ID, &pk(2), PREPARE_ALL_ROWS);
+        assert_eq!(ix.data, vec![5, 0x0f]);
+        assert_eq!(ix.accounts.len(), 1);
+        assert!(ix.accounts[0].is_writable && !ix.accounts[0].is_signer);
+        let mut d = vec![0u8; 1400];
+        d[0] = 1;
+        d[1] = 44;
+        d[1396] = 0x1f;
+        assert_eq!(cache_flags(&d), Some(CACHE_COMPLETE));
+        assert_eq!(cache_flags(&d[..1396]), None);
     }
 
     #[test]
