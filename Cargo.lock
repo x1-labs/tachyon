@@ -10991,6 +10991,7 @@ dependencies = [
  "assert_matches",
  "bincode",
  "libsecp256k1",
+ "ml-dsa",
  "num-traits",
  "solana-account 4.3.0",
  "solana-account-info",
@@ -11031,6 +11032,7 @@ dependencies = [
  "solana-transaction-context",
  "test-case",
  "thiserror 2.0.18",
+ "x1-mldsa-program",
 ]
 
 [[package]]

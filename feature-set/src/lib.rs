@@ -90,6 +90,7 @@ pub struct FeatureSnapshot {
     pub define_ltds_fee_only_semantics: bool,
     pub validate_chained_block_id_2: bool,
     pub loaderv3_programdata_size_floor: bool,
+    pub enable_mldsa_verify_syscall: bool,
 }
 
 impl From<&AHashMap<Pubkey, u64>> for FeatureSnapshot {
@@ -208,6 +209,7 @@ impl From<&AHashMap<Pubkey, u64>> for FeatureSnapshot {
             define_ltds_fee_only_semantics: is_active(&define_ltds_fee_only_semantics::ID),
             validate_chained_block_id_2: is_active(&validate_chained_block_id_2::ID),
             loaderv3_programdata_size_floor: is_active(&loaderv3_programdata_size_floor::ID),
+            enable_mldsa_verify_syscall: is_active(&enable_mldsa_verify_syscall::ID),
         }
     }
 }
@@ -375,6 +377,7 @@ impl FeatureSet {
             relax_post_exec_min_balance_check: snapshot.relax_post_exec_min_balance_check,
             define_ltds_fee_only_semantics: snapshot.define_ltds_fee_only_semantics,
             loaderv3_programdata_size_floor: snapshot.loaderv3_programdata_size_floor,
+            enable_mldsa_verify_syscall: snapshot.enable_mldsa_verify_syscall,
         }
     }
 }
@@ -1748,6 +1751,13 @@ pub mod enable_mldsa_fee_model {
     solana_pubkey::declare_id!("6tdHgfQSqJRzetPr9VscMEWq5Ca7JV7Phfjr8QJJeNg1");
 }
 
+pub mod enable_mldsa_verify_syscall {
+    //! X1: register the `sol_mldsa_verify` syscall, which lets an on-chain
+    //! program verify an ML-DSA (FIPS 204) signature against a public key it
+    //! reads from account data (see `x1-mldsa-program::syscall`).
+    solana_pubkey::declare_id!("87ggcN6zBF9U9kBedtn31dkn5sdpn77fQHGbUTE8k4K4");
+}
+
 pub static FEATURE_NAMES: LazyLock<AHashMap<Pubkey, &'static str>> = LazyLock::new(|| {
     [
         (secp256k1_program_enabled::id(), "secp256k1 program"),
@@ -2852,6 +2862,10 @@ pub static FEATURE_NAMES: LazyLock<AHashMap<Pubkey, &'static str>> = LazyLock::n
         (
             enable_mldsa_fee_model::id(),
             "X1: ML-DSA fee model (per-signature precompile cost, honor v1 CU limit)",
+        ),
+        (
+            enable_mldsa_verify_syscall::id(),
+            "X1: sol_mldsa_verify syscall (ML-DSA verify against account-held public key)",
         ),
     ]
     .iter()

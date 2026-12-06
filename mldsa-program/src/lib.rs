@@ -100,6 +100,8 @@
 
 use {solana_instruction::Instruction, std::fmt};
 
+pub mod syscall;
+
 solana_pubkey::declare_id!("MLDSASigVerify11111111111111111111111111111");
 
 /// Compute units charged per ML-DSA signature verified by the precompile
