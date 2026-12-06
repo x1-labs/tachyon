@@ -3,11 +3,12 @@
 //   x1-mldsa keygen --out FILE [--param 44]
 //   x1-mldsa addresses --key FILE
 //   x1-mldsa verify-send --url URL --key FILE --payer FILE [--msg-hex HEX] [--dry-run]
+//   x1-mldsa account-transfer --url URL --key FILE --to PUBKEY --lamports N [--dry-run]
 //   x1-mldsa hybrid-send --url URL --key FILE --payer FILE --ed25519 FILE --msg-hex HEX [--dry-run]
 import { createHash } from 'node:crypto';
 import {
   MlDsaKeypair, readKeyFile, writeKeyFile, readSolanaKeypair, fromHex, bs58decode,
-  buildVerifyTx, buildHybridTx, Rpc,
+  buildVerifyTx, buildHybridTx, buildNativeTransferTx, Rpc,
 } from '../src/index.js';
 
 const [cmd, ...rest] = process.argv.slice(2);
@@ -66,8 +67,16 @@ try {
       await send((recentBlockhash) => buildHybridTx({ payer, keypair, ed25519Signer, message, recentBlockhash }));
       break;
     }
+    case 'account-transfer': {
+      const keypair = await readKeyFile(need('key'));
+      args.url ??= 'http://127.0.0.1:48899';
+      await send((recentBlockhash) => buildNativeTransferTx({
+        keypair, to: need('to'), lamports: BigInt(need('lamports')), recentBlockhash,
+      }));
+      break;
+    }
     default:
-      console.error('usage: x1-mldsa keygen|addresses|verify-send|hybrid-send ... (see README.md)');
+      console.error('usage: x1-mldsa keygen|addresses|verify-send|hybrid-send|account-transfer ... (see README.md)');
       process.exit(2);
   }
 } catch (e) {

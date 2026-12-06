@@ -48,8 +48,12 @@ Low-level builders: `mldsaInstruction`, `ed25519InstructionReferencing`, `compil
 
 Vault: `vaultCreateInstruction`, `vaultInstruction` (inline or precompile mode), and `buildVaultActionTx`. The last
 one signs an inline-mode action. You pass the nonce yourself, from `decodeVaultAccount(await
-rpc.getAccountData(vault)).nonce`. `associatedTokenAddress` finds the vault's token account. Native ML-DSA account
-transactions (`nativeAccountTransfer`) throw `not yet implemented` until the native-account wire format is published.
+rpc.getAccountData(vault)).nonce`. `associatedTokenAddress` finds the vault's token account. 
+
+Native ML-DSA accounts (`native-wire.md`): `buildNativeTransferTx` and `buildNativeTx` build transactions whose fee
+payer and only required signer is the ML-DSA address. There is no Ed25519 payer. Slot 0 holds the ML-DSA marker and
+an auth instruction carries the public key and signature. A transfer is 4000 bytes. The validator needs
+`enable_mldsa_accounts` to be active.
 
 ## CLI
 
@@ -57,6 +61,7 @@ transactions (`nativeAccountTransfer`) throw `not yet implemented` until the nat
 node bin/x1-mldsa.js keygen --out mldsa-key.json
 node bin/x1-mldsa.js addresses --key mldsa-key.json
 node bin/x1-mldsa.js verify-send --url http://127.0.0.1:18899 --key mldsa-key.json --payer payer.json
+node bin/x1-mldsa.js account-transfer --url http://127.0.0.1:48899 --key mldsa-key.json --to <PUBKEY> --lamports 1000
 node bin/x1-mldsa.js hybrid-send --url http://127.0.0.1:18899 --key mldsa-key.json --payer payer.json --ed25519 ed.json --msg-hex 78312d6d6c647361
 # add --dry-run [--blockhash HASH] to print size + base64 without sending
 ```

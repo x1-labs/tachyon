@@ -657,7 +657,62 @@ export function buildVaultActionTx({ payer, keypair, vault, nonce, action, token
   return checkSize(signV1Transaction(msg, msg.accountKeys.slice(0, msg.numSigners).map((k) => byKey.get(k))));
 }
 
-/** Native ML-DSA account transactions: pending notes/native-wire.md. */
-export function nativeAccountTransfer() {
-  throw new Error('not yet implemented: native ML-DSA account tx format waits for native-accounts (notes/native-wire.md)');
+// ---------------------------------------------- native ML-DSA accounts
+// native-accounts/notes/native-wire.md (feature enable_mldsa_accounts).
+
+export const NATIVE_AUTH_PROGRAM_ID = 'MLDSAAccountAuth111111111111111111111111111';
+export const NATIVE_SIGNING_CONTEXT = utf8('x1-mldsa-account-v1');
+export const NATIVE_DEFAULT_CONFIG = Object.freeze({ computeUnitLimit: 1_000, loadedAccountsDataSizeLimit: 64 * 1024 });
+const AUTH_SIG_OFFSET = 2 + 2 + 1312; // header + signer_index/scheme + pubkey
+
+/** 64-byte slot: b"x1-mldsa-account-v1" (zero-padded to 31) || scheme 1 || sha256(sig). */
+export function nativeSignatureSlot(mldsaSignature) {
+  const slot = new Uint8Array(64);
+  slot.set(NATIVE_ADDRESS_DOMAIN, 0);
+  slot[31] = 1;
+  slot.set(sha256(mldsaSignature), 32);
+  return slot;
+}
+
+/**
+ * Build a v1 tx whose fee payer is the native ML-DSA account of `keypair`
+ * (ML-DSA-44). `ed25519Signers`: extra co-signer seeds/keypairs.
+ */
+export function buildNativeTx({ keypair, instructions, recentBlockhash, config = NATIVE_DEFAULT_CONFIG, ed25519Signers = [] }) {
+  if (keypair.parameterSet !== 44) throw new Error('native ML-DSA accounts support ML-DSA-44 only');
+  const payer = keypair.nativeAddress();
+  const auth = {
+    programId: NATIVE_AUTH_PROGRAM_ID,
+    accounts: [],
+    data: concatBytes(new Uint8Array([1, 1, 0, 1]), keypair.publicKey, new Uint8Array(2420)),
+  };
+  const msg = compileV1Message(payer, [...instructions, auth], recentBlockhash, config);
+  if (msg.accountKeys[0] !== payer) throw new Error('ML-DSA address is not the fee payer');
+  // Locate the auth instruction data in the serialized message: it is the
+  // last instruction, so its data is the last bytes.
+  const sigStart = msg.bytes.length - auth.data.length + AUTH_SIG_OFFSET;
+  const sig = keypair.sign(msg.bytes, NATIVE_SIGNING_CONTEXT); // signature bytes are still zero
+  const bytes = Uint8Array.from(msg.bytes);
+  bytes.set(sig, sigStart);
+  const slots = [nativeSignatureSlot(sig)];
+  for (const k of msg.accountKeys.slice(1, msg.numSigners)) {
+    const s = ed25519Signers.find((e) => bs58encode(ed25519.getPublicKey(e.slice(0, 32))) === k);
+    if (!s) throw new Error(`missing Ed25519 signer ${k}`);
+    slots.push(ed25519.sign(bytes, s.slice(0, 32)));
+  }
+  const wire = concatBytes(bytes, ...slots);
+  return checkSize({ wire, signature: bs58encode(slots[0]), size: wire.length });
+}
+
+/** System transfer from the native ML-DSA account of `keypair` (4000 bytes). */
+export function buildNativeTransferTx({ keypair, to, lamports, recentBlockhash, config }) {
+  const ix = {
+    programId: SYSTEM_PROGRAM_ID,
+    accounts: [
+      { pubkey: keypair.nativeAddress(), isSigner: true, isWritable: true },
+      { pubkey: to, isSigner: false, isWritable: true },
+    ],
+    data: concatBytes(u32le(2), u64le(lamports)),
+  };
+  return buildNativeTx({ keypair, instructions: [ix], recentBlockhash, config });
 }

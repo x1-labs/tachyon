@@ -9,6 +9,7 @@
 
 pub mod derive;
 pub mod key;
+pub mod native;
 pub mod tx;
 pub mod vault;
 
@@ -33,5 +34,7 @@ pub(crate) mod test_vectors {
     /// 1000 lamports, blockhash 4uQeVj5t…, CU 1.4M, loaded 8 MiB).
     pub const VAULT_TRANSFER_WIRE_SHA256: &str =
         "a09154019ee192b3d0dd68883fa1995c6495860bcf317eaa7e18480320200d91";
+    pub const NATIVE_TRANSFER_WIRE_SHA256: &str =
+        "e342a66e828596cb75accae474b93801cc038794290cfa4324e7685ea2217596";
     pub const SEED_0_31_NATIVE_ADDRESS: &str = "34V9zBKdKLT65kXa6iRgzWTkzqegoWi4VpUbrp9Rrj2p";
 }

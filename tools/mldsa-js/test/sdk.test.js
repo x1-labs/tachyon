@@ -181,3 +181,16 @@ test('inline vault transfer tx is byte-identical to Rust mldsa-cli', async () =>
   assert.equal(ix.data[1], 1);
   assert.equal(ix.accounts[3].pubkey, INSTRUCTIONS_SYSVAR_ID);
 });
+
+test('native ML-DSA account transfer is byte-identical to Rust (and agent D builder)', async () => {
+  const { buildNativeTransferTx } = await import('../src/index.js');
+  const kp = new MlDsaKeypair(44, SEED);
+  const tx = buildNativeTransferTx({
+    keypair: kp,
+    to: bs58encode(new Uint8Array(32).fill(3)),
+    lamports: 1000n,
+    recentBlockhash: bs58encode(new Uint8Array(32).fill(42)),
+  });
+  assert.equal(tx.size, 4000);
+  assert.equal(sha(tx.wire), 'e342a66e828596cb75accae474b93801cc038794290cfa4324e7685ea2217596');
+});

@@ -160,5 +160,13 @@ export declare function buildVaultActionTx(o: {
   payer: Uint8Array; keypair: MlDsaKeypair; vault: Address; nonce: bigint | number; action: VaultAction;
   tokenSource?: Address; hybrid?: Uint8Array[]; recentBlockhash: Address; config?: V1Config;
 }): SignedTx;
-/** Throws until the native ML-DSA account wire format is published (notes/native-wire.md). */
-export declare function nativeAccountTransfer(): never;
+export declare const NATIVE_AUTH_PROGRAM_ID: string;
+export declare const NATIVE_SIGNING_CONTEXT: Uint8Array;
+export declare const NATIVE_DEFAULT_CONFIG: Readonly<V1Config>;
+export declare function nativeSignatureSlot(mldsaSignature: Uint8Array): Uint8Array;
+export declare function buildNativeTx(o: {
+  keypair: MlDsaKeypair; instructions: Instruction[]; recentBlockhash: Address; config?: V1Config; ed25519Signers?: Uint8Array[];
+}): SignedTx;
+export declare function buildNativeTransferTx(o: {
+  keypair: MlDsaKeypair; to: Address; lamports: bigint | number; recentBlockhash: Address; config?: V1Config;
+}): SignedTx;

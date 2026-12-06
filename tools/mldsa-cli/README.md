@@ -63,7 +63,8 @@ mldsa-cli vault message  --key mldsa-key.json --nonce 0 transfer --to <PUBKEY> -
 
 # Native ML-DSA accounts (enable_mldsa_accounts)
 mldsa-cli account airdrop  --url http://127.0.0.1:48899 --key mldsa-key.json --lamports 1000000000
-mldsa-cli account transfer --url http://127.0.0.1:48899 --key mldsa-key.json --to <PUBKEY> --lamports ..
+mldsa-cli account show     --url http://127.0.0.1:48899 --key mldsa-key.json
+mldsa-cli account transfer --url http://127.0.0.1:48899 --key mldsa-key.json --to <PUBKEY> --lamports ..   # no --payer
 ```
 
 Options shared by `verify-send` and `hybrid-send`:
@@ -112,11 +113,19 @@ where the 2420-byte signature sits inside the vault instruction.
 | transfer | 2679 bytes (2776 with a hybrid co-signer) |
 | rotate | 3951 bytes |
 
-## Status of the account commands
+## Native ML-DSA accounts
 
-`account airdrop` and `native-address` work now. `account transfer` prints the native address and exits with
-`not yet implemented`. It will be wired up once the native-account work publishes its wire format
-(`notes/native-wire.md`).
+`account transfer` follows the wire format in `native-accounts/notes/native-wire.md`. The fee payer and only
+signer is the native address `sha256("x1-mldsa-account-v1" || 44 || pk)`. Signature slot 0 holds
+`magic || 0x01 || sha256(mldsa_sig)`, and an auth instruction to `MLDSAAccountAuth111…` carries the public key and
+the ML-DSA-44 signature. The signature covers the message with the auth signature bytes zeroed, using context
+`x1-mldsa-account-v1`.
+
+- A transfer is 4000 bytes, with a default compute-unit limit of 1000 and a loaded-data limit of 64 KiB.
+- `--tamper` corrupts the ML-DSA signature and updates the slot hash to match, so only the ML-DSA check fails.
+- The transactions are byte-identical to the native-accounts reference builder (`x1_mldsa_account::builder::transfer`),
+  and its verifier accepts them.
+- The validator needs `enable_mldsa_accounts` to be active. With the feature off, the transaction is rejected.
 
 ## Smoke test
 

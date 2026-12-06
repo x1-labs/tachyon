@@ -14,7 +14,7 @@ use {
     x1_mldsa_cli::{
         MlDsaKeypair,
         derive::{self, VAULT_PROGRAM_ID},
-        key, parse_parameter_set,
+        key, native, parse_parameter_set,
         tx::{self, TxOptions},
         vault::{self, VaultAccount, VaultAction},
     },
@@ -383,7 +383,8 @@ enum AccountCmd {
         #[arg(long)]
         lamports: u64,
     },
-    /// Transfer from the native ML-DSA account; the ML-DSA key is fee payer.
+    /// Transfer from the native ML-DSA account; the ML-DSA key is the fee
+    /// payer and only signer (no Ed25519 payer). Needs enable_mldsa_accounts.
     Transfer {
         #[arg(long, default_value = "http://127.0.0.1:48899")]
         url: String,
@@ -393,6 +394,18 @@ enum AccountCmd {
         to: Pubkey,
         #[arg(long)]
         lamports: u64,
+        /// Use this recent blockhash instead of asking the RPC.
+        #[arg(long)]
+        blockhash: Option<solana_hash::Hash>,
+        #[command(flatten)]
+        txo: TxArgs,
+    },
+    /// Show the native account's address and balance.
+    Show {
+        #[arg(long, default_value = "http://127.0.0.1:48899")]
+        url: String,
+        #[arg(long)]
+        key: PathBuf,
     },
 }
 
@@ -407,13 +420,6 @@ fn read_payer(path: &PathBuf) -> Result<Keypair> {
 
 fn rpc(url: &str) -> RpcClient {
     RpcClient::new_with_commitment(url.to_string(), CommitmentConfig::confirmed())
-}
-
-fn not_yet(what: &str, status_file: &str) -> Result<()> {
-    bail!(
-        "not yet implemented: `{what}` waits for the on-chain side ({status_file}); \
-         see notes/INTERFACES.md"
-    )
 }
 
 fn run_send(
@@ -440,9 +446,18 @@ fn run_send(
         signers.extend_from_slice(extra_signers);
         tx = tx::tamper_mldsa_signature(tx, &signers)?;
     }
+    finish_send(&client, &tx, txo, label)
+}
+
+fn finish_send(
+    client: &RpcClient,
+    tx: &solana_transaction::versioned::VersionedTransaction,
+    txo: &TxArgs,
+    label: &str,
+) -> Result<()> {
     if txo.dry_run {
-        let wire = tx::wire_bytes(&tx)?;
-        let size = tx::check_size(&tx)?;
+        let wire = tx::wire_bytes(tx)?;
+        let size = tx::check_size(tx)?;
         use base64::Engine;
         let b64 = base64::engine::general_purpose::STANDARD.encode(&wire);
         if txo.json {
@@ -458,7 +473,7 @@ fn run_send(
         }
         return Ok(());
     }
-    let report = tx::send_and_report(&client, &tx, txo.skip_preflight)?;
+    let report = tx::send_and_report(client, tx, txo.skip_preflight)?;
     if txo.json {
         let mut v = report.to_json();
         v["command"] = json!(label);
@@ -654,16 +669,39 @@ fn run(cli: Cli) -> Result<()> {
                     .context("confirming airdrop")?;
                 println!("airdropped {lamports} lamports to {addr}: {sig}");
             }
-            AccountCmd::Transfer { key, .. } => {
+            AccountCmd::Transfer {
+                url,
+                key,
+                to,
+                lamports,
+                blockhash,
+                txo,
+            } => {
                 let kp = MlDsaKeypair::read(&key)?;
-                eprintln!(
-                    "native address: {}",
-                    derive::native_address(kp.parameter_set().into(), &kp.public_key())
+                let client = rpc(&url);
+                let bh = match blockhash {
+                    Some(h) => h,
+                    None => client
+                        .get_latest_blockhash()
+                        .context("getLatestBlockhash")?,
+                };
+                let d = native::default_options();
+                let opts = txo.options(
+                    d.compute_unit_limit.unwrap_or(0),
+                    d.loaded_accounts_data_size_limit.unwrap_or(0),
                 );
-                not_yet(
-                    "account transfer",
-                    "native-accounts/notes/STATUS, notes/native-wire.md",
-                )?
+                let mut t = native::transfer(&kp, &to, lamports, bh, &opts)?;
+                if txo.tamper {
+                    t = native::tamper(t)?;
+                }
+                eprintln!("from (native ML-DSA address): {}", native::address(&kp)?);
+                finish_send(&client, &t, &txo, "account-transfer")?;
+            }
+            AccountCmd::Show { url, key } => {
+                let kp = MlDsaKeypair::read(&key)?;
+                let addr = native::address(&kp)?;
+                let bal = rpc(&url).get_balance(&addr).context("getBalance")?;
+                println!("{}", json!({"address": addr.to_string(), "lamports": bal}));
             }
         },
     }
