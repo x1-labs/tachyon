@@ -76,6 +76,9 @@ Measured on a local validator (mode 0, built-in verifier):
 | SetPolicy / hybrid Transfer | 2768 B / 2776 B | 0.70M |
 | RotateKey | 3951 B | 1.07M |
 
+With `--features syscall` (validated against a validator with `enable_mldsa_verify_syscall`): every authorized
+action is ~16–20k CU (the syscall charges ~14.4k), `Prepare` is a no-op apart from growing the account.
+
 Set `compute_unit_limit` (≤ 1,400,000) and `loaded_accounts_data_size_limit` in the v1 transaction config; v1
 defaults both to 0.
 

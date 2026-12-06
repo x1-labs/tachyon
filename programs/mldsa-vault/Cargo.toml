@@ -24,6 +24,7 @@ cu-trace = []
 solana-program = { version = "=4.0.0", default-features = false }
 sha3 = { version = "=0.10.8", default-features = false }
 solana-instructions-sysvar = "=3.0.0"
+solana-define-syscall = "=5.4.0"
 
 [dev-dependencies]
 ml-dsa = { version = "=0.1.2", default-features = false, features = ["alloc"] }

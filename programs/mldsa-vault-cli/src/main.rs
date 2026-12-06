@@ -1,7 +1,7 @@
 //! End-to-end localnet driver for the ML-DSA vault program.
 //!
 //! ```text
-//! mldsa-vault-e2e --url http://127.0.0.1:38899 --out-dir DIR
+//! mldsa-vault-e2e --url http://127.0.0.1:38899 --out-dir DIR [--program-id ID] [--cu-limit N]
 //! ```
 //!
 //! Generates throwaway keys, airdrops a throwaway Ed25519 fee payer, and runs
@@ -148,6 +148,7 @@ impl MlDsaKey {
 struct Ctx {
     rpc: Rpc,
     program: Pubkey,
+    cu_limit: u32,
     payer: Keypair,
     results: Vec<Value>,
 }
@@ -162,9 +163,9 @@ impl Ctx {
         extra_signers: &[&Keypair],
     ) -> bool {
         // v1 configs default to zero limits: set CU and loaded-data limits explicitly.
-        let vault_ix = ixs.iter().any(|ix| ix.program_id == x1_mldsa_vault::ID);
+        let vault_ix = ixs.iter().any(|ix| ix.program_id == self.program);
         let config = v1::TransactionConfig::empty()
-            .with_compute_unit_limit(if vault_ix { 1_400_000 } else { 200_000 })
+            .with_compute_unit_limit(if vault_ix { self.cu_limit } else { 200_000 })
             .with_loaded_accounts_data_size_limit(4 * 1024 * 1024);
         let msg = v1::Message::try_compile_with_config(
             &self.payer.pubkey(),
@@ -318,6 +319,9 @@ fn main() {
     let mut url = "http://127.0.0.1:38899".to_string();
     let mut out_dir = ".".to_string();
     let mut program = x1_mldsa_vault::ID.to_string();
+    // Compute-unit limit for vault transactions (built-in verifier needs up to
+    // ~1.07M for RotateKey; the syscall build ~20k).
+    let mut cu_limit: u32 = 1_400_000;
     let args: Vec<String> = std::env::args().collect();
     let mut i = 1;
     while i < args.len() {
@@ -325,6 +329,7 @@ fn main() {
             "--url" => url = args[i + 1].clone(),
             "--out-dir" => out_dir = args[i + 1].clone(),
             "--program-id" => program = args[i + 1].clone(),
+            "--cu-limit" => cu_limit = args[i + 1].parse().expect("--cu-limit"),
             a => panic!("unknown arg {a}"),
         }
         i += 2;
@@ -343,6 +348,7 @@ fn main() {
     let mut cx = Ctx {
         rpc,
         program,
+        cu_limit,
         payer,
         results: vec![],
     };
@@ -805,6 +811,7 @@ fn main() {
     let d = cx.rpc.account_data(&vault).unwrap();
     let summary = json!({
         "url": url,
+        "cu_limit": cu_limit,
         "program_id": program.to_string(),
         "vault": vault.to_string(),
         "vault_balance": final_vault,

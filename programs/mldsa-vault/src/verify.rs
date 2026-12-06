@@ -54,21 +54,24 @@ pub fn verify_inline(
 /// SolMlDsaVerifyParams`; SBF syscalls take at most five arguments).
 #[cfg(feature = "syscall")]
 #[repr(C)]
-struct SolMlDsaVerifyParams {
-    signature_addr: u64,
-    signature_len: u64,
-    pubkey_addr: u64,
-    pubkey_len: u64,
-    message_addr: u64,
-    message_len: u64,
-    context_addr: u64,
-    context_len: u64,
-    parameter_set: u64,
+pub struct SolMlDsaVerifyParams {
+    pub signature_addr: u64,
+    pub signature_len: u64,
+    pub pubkey_addr: u64,
+    pub pubkey_len: u64,
+    pub message_addr: u64,
+    pub message_len: u64,
+    pub context_addr: u64,
+    pub context_len: u64,
+    pub parameter_set: u64,
 }
 
+// `define_syscall!` emits a static (murmur3-hashed) syscall on SBPF v3 and a
+// dynamically relocated `extern "C"` symbol on older SBPF versions.
 #[cfg(all(feature = "syscall", target_os = "solana"))]
-extern "C" {
-    fn sol_mldsa_verify(params: *const SolMlDsaVerifyParams) -> u64;
+mod sys {
+    use super::SolMlDsaVerifyParams;
+    solana_define_syscall::define_syscall!(fn sol_mldsa_verify(params: *const SolMlDsaVerifyParams) -> u64);
 }
 
 #[cfg(feature = "syscall")]
@@ -91,7 +94,7 @@ pub fn verify_inline(
         parameter_set: parameter_set as u64,
     };
     #[cfg(target_os = "solana")]
-    let rc = unsafe { sol_mldsa_verify(&params) };
+    let rc = unsafe { sys::sol_mldsa_verify(&params) };
     #[cfg(not(target_os = "solana"))]
     let rc = {
         let _ = &params;
