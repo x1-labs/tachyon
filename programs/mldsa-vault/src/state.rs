@@ -1,34 +1,40 @@
-//! Vault account layout (version 2).
+//! Vault account layout (version 3).
 //!
 //! ```text
 //! offset   size  field
-//! 0        1     version = 2
+//! 0        1     version = 3
 //! 1        1     parameter_set   (44)
 //! 2        1     policy          0 = ML-DSA only; 1 = hybrid (Ed25519 + ML-DSA)
-//! 3        1     bump            PDA bump seed (was "reserved" in the first draft)
+//! 3        1     bump            PDA bump seed
 //! 4        8     nonce           u64 le, starts at 0, +1 per authorized action
 //! 12       8     rotation        u64 le, +1 per RotateKey
 //! 20       32    hybrid_ed25519  all zeros when policy = 0
-//! 52       N     mldsa_pubkey    1312 bytes for ML-DSA-44
+//! 52       N     mldsa_pubkey    1312 bytes for ML-DSA-44 (current key)
 //! 52+N     32    seed_hash       sha256(parameter_set || initial pubkey): the
 //!                                PDA seed, kept so the address survives rotation
 //! 84+N     32    cluster_id      written by Create from the program's build-time
 //!                                cluster ([`crate::CLUSTER_NAME`]); part of every
 //!                                signed message (cross-cluster replay protection)
-//! 116+N    1     cache_flags     bit 0: tr + NTT(t1) ready; bit 1+r: row r of Â ready
-//! 117+N    3     reserved
-//! 120+N    20544 key cache       see `mldsa44` (tr, NTT(t1*2^d), Â); derived on
+//! 116+N    N     previous_pubkey key before a pending RotateKey (zeros otherwise)
+//! 116+2N   8     rotated_slot    u64 le, slot of the pending RotateKey
+//! 124+2N   1     cache_flags     bit 0: tr + NTT(t1) ready; bit 1+r: row r of Â ready
+//! 125+2N   1     rotation_pending 1 while the new key has not confirmed a rotation
+//! 126+2N   2     reserved
+//! 128+2N   20544 key cache       see `mldsa44` (tr, NTT(t1*2^d), Â); derived on
 //!                                chain from mldsa_pubkey, never client-supplied
 //! ```
 //!
-//! Version 2 (round-2 review) added `cluster_id` and moved the cache flags and
-//! cache 32 bytes up. Total size for ML-DSA-44: 1432 + 20544 = 21976 bytes. `Create` allocates the
-//! first 10240 bytes (CPI allocation limit) and funds rent for the full size;
-//! `Prepare` grows the account (<= 10 KiB per instruction) while it fills Â.
+//! Version 2 (round 2) added `cluster_id`; version 3 (round 4) added the
+//! two-step rotation state (`previous_pubkey`, `rotated_slot`,
+//! `rotation_pending`). Older versions are rejected (`NotInitialized`); there is
+//! no migration. Total size for ML-DSA-44: 2752 + 20544 = 23296 bytes. `Create`
+//! allocates the first 10240 bytes (CPI allocation limit) and funds rent for
+//! the full size; `Prepare` grows the account (<= 10 KiB per instruction)
+//! while it fills Â.
 
 use {crate::error::VaultError, solana_program::program_error::ProgramError};
 
-pub const VERSION: u8 = 2;
+pub const VERSION: u8 = 3;
 pub const PARAMETER_SET_ML_DSA_44: u8 = 44;
 pub const POLICY_MLDSA_ONLY: u8 = 0;
 pub const POLICY_HYBRID: u8 = 1;
@@ -73,14 +79,29 @@ pub const fn off_cluster_id(pk_len: usize) -> usize {
     HEADER_LEN + pk_len + 32
 }
 
+/// Offset of `previous_pubkey` for a public key length.
+pub const fn off_previous_pubkey(pk_len: usize) -> usize {
+    HEADER_LEN + pk_len + 64
+}
+
+/// Offset of `rotated_slot` for a public key length.
+pub const fn off_rotated_slot(pk_len: usize) -> usize {
+    HEADER_LEN + 2 * pk_len + 64
+}
+
 /// Offset of `cache_flags` for a public key length.
 pub const fn off_cache_flags(pk_len: usize) -> usize {
-    HEADER_LEN + pk_len + 64
+    HEADER_LEN + 2 * pk_len + 72
+}
+
+/// Offset of `rotation_pending` for a public key length.
+pub const fn off_rotation_pending(pk_len: usize) -> usize {
+    HEADER_LEN + 2 * pk_len + 73
 }
 
 /// Offset of the key cache for a public key length.
 pub const fn off_cache(pk_len: usize) -> usize {
-    HEADER_LEN + pk_len + 68
+    HEADER_LEN + 2 * pk_len + 76
 }
 
 /// Borrowed, validated view of a vault account's data.
@@ -131,6 +152,16 @@ impl<'a> VaultView<'a> {
     pub fn cluster_id(&self) -> &'a [u8] {
         let o = off_cluster_id(self.pk_len);
         &self.data[o..o + 32]
+    }
+    pub fn previous_pubkey(&self) -> &'a [u8] {
+        let o = off_previous_pubkey(self.pk_len);
+        &self.data[o..o + self.pk_len]
+    }
+    pub fn rotated_slot(&self) -> u64 {
+        read_u64(self.data, off_rotated_slot(self.pk_len))
+    }
+    pub fn rotation_pending(&self) -> bool {
+        self.data[off_rotation_pending(self.pk_len)] != 0
     }
     pub fn cache_flags(&self) -> u8 {
         self.data[off_cache_flags(self.pk_len)]

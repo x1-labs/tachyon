@@ -13,12 +13,21 @@ effort; maintainers must deploy under a key they control).
 * **Vault = PDA** of this program, seeds `[b"mldsa-vault", sha256(44 || initial_mldsa_pubkey)]`.
   It holds XNT as lamports and can be the owner/authority of SPL token accounts.
 * **Every action is authorized by an ML-DSA signature** over
-  `b"x1-mldsa-vault-v2" || cluster_id || vault || nonce || tag || payload` (empty FIPS 204 context,
-  pure ML-DSA).
+  `b"x1-mldsa-vault-v3" || cluster_id || vault || nonce || valid_until_slot || tag || payload`
+  (pure ML-DSA with an **empty FIPS 204 context string**; domain separation is done by the `x1-mldsa-vault-v3`
+  prefix inside the message, so other ML-DSA uses of the same key cannot collide with vault messages).
   The public key is **stored in the vault account**, so transactions carry only the 2420-byte signature,
   never the 1312-byte key.
 * **Replay protection:** the account stores a `nonce` that is part of the signed message and increments on
   every authorized action. A reused signature fails (`SignatureInvalid`).
+* **Expiry and Cancel.** Every signed action carries `valid_until_slot` (in the message and the instruction
+  data); after that slot it fails with `Expired` (Custom 15), before any verification work. **A signature is a
+  bearer authorization until its nonce is consumed or it expires:** anyone who obtains it (a relayer, an RPC
+  node, a mempool observer) can submit it, with any fee payer, as long as the nonce has not moved and the slot
+  has not passed. In particular an action that *failed* (e.g. insufficient funds) does not consume the nonce
+  and stays valid until it expires. Clients should therefore use a short window (e.g. current slot + 150,
+  about a minute), and an owner who wants to void an outstanding signature earlier signs a `Cancel`
+  (tag 6, empty payload), which only consumes the nonce.
 * **Cluster binding:** `cluster_id = sha256(b"x1-mldsa-vault-cluster" || cluster_name)` is fixed when the
   program is built (`X1_MLDSA_VAULT_CLUSTER`, e.g. `x1-mainnet`, `x1-testnet`, `x1-localnet`), written into
   the vault by `Create`, and part of every signed message. The same program id and the same ML-DSA key
@@ -32,8 +41,19 @@ effort; maintainers must deploy under a key they control).
   sign** if the vault's stored `cluster_id` differs (`instruction::signing_cluster_id`); never sign with
   the value read from the account (a hostile or misconfigured RPC could otherwise obtain, for example, a
   mainnet-valid signature from a wallet that believes it is on testnet).
-* **Key rotation:** `RotateKey` (signed by the current key) stores a new key and increments `rotation`.
-  The vault address does not change.
+* **Key rotation (two-step, proof of possession).** `RotateKey` (signed by the current key A) switches the
+  vault to the new key B, increments `rotation`, and keeps A as `previous_pubkey` with `rotation_pending = 1`.
+  The **first successful action signed by B** (normally a `Cancel`) proves that B's holder has the secret key
+  and confirms the rotation (A is erased). If B never confirms — e.g. the public key was corrupted on its way to
+  the signer, so nobody holds its secret — **anyone** can send `RevertRotate` (tag 7) after 216,000 slots
+  (~24 h) to restore A; before that it fails with `RevertTooEarly` (16), and with nothing pending with
+  `NoPendingRotation` (17). While a rotation is pending A can no longer sign. Confirm right after the two
+  `Prepare` transactions: if A was rotated away because it may be compromised, an unconfirmed rotation can be
+  reverted to A by anyone after the window. The vault address does not change.
+  *Why not both signatures in one `RotateKey`:* two 2420-byte signatures plus the 1312-byte key do not fit in
+  a 4096-byte v1 transaction, and the built-in verifier can only verify a key whose 20.5 KB cache has been built
+  on chain (a from-scratch verification is ~2.3M CU, over the 1.4M limit). The two-step flow works the same way
+  in the default and `syscall` builds.
 * **Optional hybrid policy:** `SetPolicy` can require that an Ed25519 key also signs every transaction that
   acts on the vault (ML-DSA **and** Ed25519). Enabling it requires the new Ed25519 key to co-sign.
   Whenever an Ed25519 co-signature is required, the vault instruction must be a **top-level**
@@ -56,14 +76,17 @@ effort; maintainers must deploy under a key they control).
 | 3 | `RotateKey` | new parameter set ‖ new public key | fee payer (s), vault (w) |
 | 4 | `SetPolicy` | policy ‖ hybrid Ed25519 key | fee payer (s), vault (w) |
 | 5 | `Prepare` | – (permissionless; fills the key cache) | vault (w) |
+| 6 | `Cancel` | – (empty; consumes the nonce; confirms a pending rotation when signed by the new key) | fee payer (s), vault (w) |
+| 7 | `RevertRotate` | – (permissionless; after the confirmation window) | vault (w) |
 
 `TransferToken` rejects `source == destination` (a no-op that would only consume the nonce) and requires
 `source` and `destination` to be writable before verifying. Token-2022 is supported only for mints **without a
 transfer hook**: the vault passes just the four `TransferChecked` accounts, so a mint with the Transfer Hook
 extension (which needs extra accounts) fails in the token program. `Prepare` takes exactly one byte (row mask
-`0x00..=0x0f`).
+`0x00..=0x0f`); a requested row the account cannot hold yet fails with `RowNotReachable` (18) instead of being
+skipped, so send `0x03` before `0x0c`.
 
-Instruction data is `tag | mode | fields | signature`; see `src/instruction.rs` for the exact layout, the
+Instruction data of signed actions is `tag | mode | valid_until_slot (u64 le) | fields | signature`; see `src/instruction.rs` for the exact layout, the
 account layout in `src/state.rs`, and client builders (`instruction::transfer`, `instruction::signed_message`,
 `instruction::vault_address`, ...). Add the hybrid Ed25519 key as an extra signer account when the policy is hybrid.
 
@@ -81,7 +104,7 @@ account layout in `src/state.rs`, and client builders (`instruction::transfer`, 
   permutations) would need ~2.3M CU, above the 1.4M limit. The vault therefore stores values derived only from its
   public key (`tr`, `NTT(t1·2^d)` and the expanded matrix `Â`, 20.5 KB), computed **on chain** from the stored key:
   `Create` / `RotateKey` compute `tr` and `NTT(t1)`, and two permissionless `Prepare` instructions (row masks
-  `0b0011`, `0b1100`) compute `Â` and grow the account to its full 21,976 bytes (accounts can only be created at
+  `0b0011`, `0b1100`) compute `Â` and grow the account to its full 23,296 bytes (accounts can only be created at
   10 KiB through a CPI and grow 10 KiB per instruction). Authorized actions fail with `CacheNotReady` until the cache
   is complete. With the cache a verification costs ~0.70M CU. The syscall build ignores the cache (its
   `Create` / `RotateKey` leave the cache flags at 0) but keeps the same account size, so the program can be
@@ -94,8 +117,8 @@ account layout in `src/state.rs`, and client builders (`instruction::transfer`, 
   4096-byte v1 transaction **no vault action fits** (precompile data alone is 3854 bytes for a Transfer). It is
   kept for future larger transaction limits.
 
-Measured on a local validator (mode 0, built-in verifier; layout v1 — v2 adds 32 bytes to the account and the
-signed message and does not change transaction sizes; see `pq-vault/notes/RESULTS.md` for the current run):
+Measured on a local validator (mode 0, built-in verifier; layout v1 — v2/v3 add 8 bytes of `valid_until_slot`
+to signed transactions and do not change CU materially; see `pq-vault/notes/RESULTS.md` for the current run):
 
 | action | tx size | CU |
 |---|---|---|
@@ -111,6 +134,29 @@ action is ~16–20k CU (the syscall charges ~14.4k), `Prepare` is a no-op apart 
 
 Set `compute_unit_limit` (≤ 1,400,000) and `loaded_accounts_data_size_limit` in the v1 transaction config; v1
 defaults both to 0.
+
+## Versions and migration
+
+The account layout is version 3 and the signed-message domain `x1-mldsa-vault-v3` (v2 added `cluster_id`;
+v3 added `valid_until_slot` and the rotation state). The program accepts only version-3 accounts and v3
+signatures. **There is no migration** from v1/v2 vaults: those versions only ever existed on local test
+validators. A future layout change on a public cluster needs an explicit migration instruction.
+
+## Security and deployment notes
+
+* **Upgrade authority bounds the post-quantum security.** The program is upgradeable, and its upgrade
+  authority is an ordinary Ed25519 key. Whoever controls that key (including a future quantum attacker who
+  recovers it from its public key) can replace the program and take every vault's funds, whatever ML-DSA key
+  the vaults use. Before mainnet, either make the program **immutable** (`solana program set-upgrade-authority
+  --final`) after review, or hand the upgrade authority to a PQ-controlled key (e.g. an ML-DSA vault/multisig
+  that signs upgrades). Until then the vault is only as quantum-safe as the upgrade authority.
+* **Deploy the `syscall` build on public clusters.** The built-in verifier costs ~0.7M CU per action
+  (1.07M for `RotateKey`, ~0.6M per `Prepare`) while fees are charged per signature, not per CU. A public
+  cluster without CU-based fees should not run the built-in-verifier build: it makes cheap, heavy
+  transactions possible. Prefer the `--features syscall` build (~16–20k CU per action) on any validator that
+  provides `sol_mldsa_verify`, and use the built-in build only on localnet/test clusters or after CU-based fees
+  exist.
+* The program id in this repo is a placeholder; maintainers must deploy under a key they control.
 
 ## Build and test
 
@@ -132,7 +178,13 @@ cd ../mldsa-vault-cli && cargo run --release -- --url http://127.0.0.1:38899 --o
 
 The `mldsa-vault-cli` crate (`mldsa-vault-e2e`) creates a vault, funds it, transfers out with a valid signature,
 checks rejection of a tampered signature, a different key, a swapped destination, a signature for another cluster
-id and a replay, rotates the key, exercises the hybrid policy, moves SPL tokens out of a vault-owned token
+id and a replay, an expired action and the replay of a failed action after expiry, cancels a nonce, rotates
+the key (confirmed by the new key; revert rejected before the window and after confirmation), exercises the
+hybrid policy, moves SPL tokens out of a vault-owned token
 account (rejecting a swapped source account and source == destination), and measures a precompile-mode
-transaction. Each failure must carry the expected `Custom(n)` code, balances are checked, and the process exits
+transaction, then rotates a second vault to a corrupted key (cannot be confirmed, stays revertible). Each
+failure must carry the expected `Custom(n)` code, balances are checked, and the process exits
 non-zero unless every step passed.
+
+`Cargo.lock` is committed for this crate and for `mldsa-vault-cli`; build with `--locked` for reproducible
+artifacts.

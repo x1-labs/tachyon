@@ -323,8 +323,12 @@ pub fn public_key_hash(public_key: &[u8]) -> [u8; 64] {
 }
 
 /// Cache step 0: `tr` and `NTT(t1 * 2^d)` (~0.35M CU on SBF).
-pub fn precompute_tr_t1(public_key: &[u8], cache: &mut [u8]) {
-    assert!(public_key.len() == PUBLIC_KEY_SIZE && cache.len() >= CACHE_A);
+/// `BadLength` if the key is not 1312 bytes or the cache is shorter than
+/// [`CACHE_A`].
+pub fn precompute_tr_t1(public_key: &[u8], cache: &mut [u8]) -> Result<(), VerifyError> {
+    if public_key.len() != PUBLIC_KEY_SIZE || cache.len() < CACHE_A {
+        return Err(VerifyError::BadLength);
+    }
     cache[CACHE_TR..CACHE_TR + 64].copy_from_slice(&public_key_hash(public_key));
     let mut p: Box<Poly> = Box::new([0u32; N]);
     for r in 0..K {
@@ -339,21 +343,24 @@ pub fn precompute_tr_t1(public_key: &[u8], cache: &mut [u8]) {
         let off = CACHE_T1 + r * POLY_BYTES;
         store_poly(&p, &mut cache[off..off + POLY_BYTES]);
     }
+    Ok(())
 }
 
 /// Cache step `1 + r`: row `r` of `Â` (4 SHAKE128 expansions, ~0.25M CU).
-pub fn precompute_a_row(public_key: &[u8], r: usize, cache: &mut [u8]) {
-    assert!(
-        public_key.len() == PUBLIC_KEY_SIZE
-            && r < K
-            && cache.len() >= CACHE_A + (r + 1) * ROW_BYTES
-    );
+/// `BadLength` if the key is not 1312 bytes, `r >= 4`, or the cache does not
+/// reach the end of row `r`.
+pub fn precompute_a_row(public_key: &[u8], r: usize, cache: &mut [u8]) -> Result<(), VerifyError> {
+    if public_key.len() != PUBLIC_KEY_SIZE || r >= K || cache.len() < CACHE_A + (r + 1) * ROW_BYTES
+    {
+        return Err(VerifyError::BadLength);
+    }
     let mut p: Box<Poly> = Box::new([0u32; N]);
     for s in 0..L {
         expand_a_entry(&public_key[..32], r as u8, s as u8, &mut p);
         let off = CACHE_A + (r * L + s) * POLY_BYTES;
         store_poly(&p, &mut cache[off..off + POLY_BYTES]);
     }
+    Ok(())
 }
 
 /// Errors returned by [`verify`].
@@ -381,9 +388,9 @@ pub fn verify(
         return Err(VerifyError::BadLength);
     }
     let mut cache = vec![0u8; CACHE_LEN];
-    precompute_tr_t1(public_key, &mut cache);
+    precompute_tr_t1(public_key, &mut cache)?;
     for r in 0..K {
-        precompute_a_row(public_key, r, &mut cache);
+        precompute_a_row(public_key, r, &mut cache)?;
     }
     verify_cached(&cache, message, signature, context)
 }
@@ -496,6 +503,32 @@ mod tests {
             .unwrap()
             .encode()
             .to_vec()
+    }
+
+    #[test]
+    fn precompute_rejects_bad_lengths() {
+        let pk = keypair([3; 32]).as_ref().to_bytes().to_vec();
+        let mut c = vec![0u8; CACHE_LEN];
+        assert_eq!(
+            precompute_tr_t1(&pk[..1311], &mut c),
+            Err(VerifyError::BadLength)
+        );
+        assert_eq!(
+            precompute_tr_t1(&pk, &mut c[..CACHE_A - 1]),
+            Err(VerifyError::BadLength)
+        );
+        assert_eq!(
+            precompute_a_row(&pk, 4, &mut c),
+            Err(VerifyError::BadLength)
+        );
+        assert_eq!(
+            precompute_a_row(&pk, 1, &mut c[..CACHE_A + 2 * ROW_BYTES - 1]),
+            Err(VerifyError::BadLength)
+        );
+        assert_eq!(precompute_tr_t1(&pk, &mut c), Ok(()));
+        for r in 0..ROWS {
+            assert_eq!(precompute_a_row(&pk, r, &mut c), Ok(()));
+        }
     }
 
     #[test]

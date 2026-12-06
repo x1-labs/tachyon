@@ -28,9 +28,22 @@ use {
 };
 
 const SYSTEM: Pubkey = crate::SYSTEM_PROGRAM_ID;
+/// Slot at the start of every test and the default `valid_until_slot`.
+const START_SLOT: u64 = 100;
+const VALID_UNTIL: u64 = START_SLOT + 150;
+
+/// The `Clock` slot the program sees in host tests.
+pub(crate) fn current_slot() -> u64 {
+    SLOT.with(|s| *s.borrow())
+}
+
+fn set_slot(slot: u64) {
+    SLOT.with(|s| *s.borrow_mut() = slot);
+}
 
 thread_local! {
     static STACK_HEIGHT: RefCell<u64> = const { RefCell::new(1) };
+    static SLOT: RefCell<u64> = const { RefCell::new(START_SLOT) };
     static INVOKED: RefCell<Vec<Instruction>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -88,6 +101,7 @@ fn init() {
     });
     STACK_HEIGHT.with(|h| *h.borrow_mut() = 1);
     INVOKED.with(|v| v.borrow_mut().clear());
+    set_slot(START_SLOT);
 }
 
 #[derive(Clone, Debug)]
@@ -145,6 +159,8 @@ fn run(accts: &mut [Acct], data: &[u8]) -> ProgramResult {
         crate::process_instruction(program_id, &infos, ix_data)
     };
 
+    // A failed instruction leaves the accounts unchanged, as on chain.
+    result?;
     for (a, &o) in accts.iter_mut().zip(&offs) {
         let rd = |at: usize, n: usize| unsafe { std::slice::from_raw_parts(base.add(at), n) };
         a.owner = Pubkey::new_from_array(rd(o + 32, 32).try_into().unwrap());
@@ -152,7 +168,7 @@ fn run(accts: &mut [Acct], data: &[u8]) -> ProgramResult {
         let len = u64::from_le_bytes(rd(o + 72, 8).try_into().unwrap()) as usize;
         a.data = rd(o + 80, len).to_vec();
     }
-    result
+    Ok(())
 }
 
 fn custom(e: VaultError) -> Result<(), ProgramError> {
@@ -201,6 +217,7 @@ impl Env {
             &self.cluster,
             &self.vault.key,
             self.nonce(),
+            VALID_UNTIL,
             tag,
             payload,
         ))
@@ -265,6 +282,7 @@ impl Env {
             &dest.key,
             lamports,
             &Extra {
+                valid_until_slot: VALID_UNTIL,
                 signature: Some(sig),
                 hybrid_signers: hybrid.to_vec(),
             },
@@ -308,11 +326,13 @@ fn create_stores_cluster_id_and_prepare_grows_to_full_size() {
     let ix = vix::create(&crate::ID, &env.payer.key, 44, &k.pk);
     env.exec(&ix, &mut []).unwrap();
     let full = account_size(44).unwrap();
-    assert_eq!(full, 21976);
+    assert_eq!(full, 23296);
+    assert_eq!(off_cache(1312), 2752);
     assert_eq!(env.vault.owner, crate::ID);
     assert_eq!(env.vault.data.len(), 10240);
     assert_eq!(env.vault.lamports, Rent::default().minimum_balance(full));
     let d = &env.vault.data;
+    assert!(!VaultView::new(d).unwrap().rotation_pending());
     assert_eq!(d[OFF_VERSION], VERSION);
     assert_eq!(d[OFF_BUMP], bump);
     assert_eq!(&d[OFF_PUBKEY..OFF_PUBKEY + 1312], &k.pk[..]);
@@ -349,6 +369,7 @@ fn transfer_moves_lamports_and_rejects_replay() {
         &dest.key,
         1234,
         &Extra {
+            valid_until_slot: VALID_UNTIL,
             signature: Some(sig),
             ..Default::default()
         },
@@ -433,6 +454,7 @@ fn transfer_token_signs_the_source_account() {
             dest,
             77,
             &Extra {
+                valid_until_slot: VALID_UNTIL,
                 signature: Some(sig.clone()),
                 ..Default::default()
             },
@@ -494,6 +516,7 @@ fn set_hybrid(env: &mut Env, k: &Key, h: &Pubkey) -> ProgramResult {
         POLICY_HYBRID,
         h,
         &Extra {
+            valid_until_slot: VALID_UNTIL,
             signature: Some(sig),
             hybrid_signers: vec![*h],
         },
@@ -586,6 +609,7 @@ fn rollback_from_syscall_build_recovers_with_prepare() {
         44,
         &k2.pk,
         &Extra {
+            valid_until_slot: VALID_UNTIL,
             signature: Some(sig),
             ..Default::default()
         },
@@ -698,6 +722,7 @@ fn transfer_token_requires_writable_accounts_before_verifying() {
             &dst,
             5,
             &Extra {
+                valid_until_slot: VALID_UNTIL,
                 signature: Some(sig.clone()),
                 ..Default::default()
             },
@@ -749,6 +774,7 @@ fn set_policy_hybrid_changes_need_top_level_signers() {
             policy,
             h,
             &Extra {
+                valid_until_slot: VALID_UNTIL,
                 signature: Some(sig),
                 hybrid_signers: signers,
             },
@@ -782,4 +808,270 @@ fn set_policy_hybrid_changes_need_top_level_signers() {
     env.exec(&ix, &mut []).unwrap();
     assert_eq!(&env.vault.data[OFF_HYBRID..OFF_HYBRID + 32], h2.as_ref());
     assert_eq!(env.nonce(), 2);
+}
+
+// ---- round 4 ----
+
+impl Env {
+    fn pending(&self) -> bool {
+        self.vault.data[off_rotation_pending(1312)] != 0
+    }
+    fn pubkey(&self) -> &[u8] {
+        &self.vault.data[OFF_PUBKEY..OFF_PUBKEY + 1312]
+    }
+    fn cancel_ix(&self, k: &Key, valid_until_slot: u64) -> Instruction {
+        let sig = k.sign(&vix::signed_message(
+            &self.cluster,
+            &self.vault.key,
+            self.nonce(),
+            valid_until_slot,
+            vix::TAG_CANCEL,
+            &[],
+        ));
+        vix::cancel(
+            &crate::ID,
+            &self.payer.key,
+            &self.vault.key,
+            &Extra {
+                valid_until_slot,
+                signature: Some(sig),
+                ..Default::default()
+            },
+        )
+    }
+    fn rotate(&mut self, k: &Key, new_pk: &[u8]) -> ProgramResult {
+        let sig = self.sign(k, vix::TAG_ROTATE_KEY, &vix::rotate_payload(44, new_pk));
+        let ix = vix::rotate_key(
+            &crate::ID,
+            &self.payer.key,
+            &self.vault.key,
+            44,
+            new_pk,
+            &Extra {
+                valid_until_slot: VALID_UNTIL,
+                signature: Some(sig),
+                ..Default::default()
+            },
+        );
+        self.exec(&ix, &mut [])
+    }
+    fn revert(&mut self) -> ProgramResult {
+        let ix = vix::revert_rotate(&crate::ID, &self.vault.key);
+        self.exec(&ix, &mut [])
+    }
+}
+
+/// A signed transfer instruction for `dest` at the current nonce.
+fn transfer_ix(env: &Env, k: &Key, dest: &Pubkey, lamports: u64, valid_until: u64) -> Instruction {
+    let sig = k.sign(&vix::signed_message(
+        &env.cluster,
+        &env.vault.key,
+        env.nonce(),
+        valid_until,
+        vix::TAG_TRANSFER,
+        &vix::transfer_payload(dest, lamports),
+    ));
+    vix::transfer(
+        &crate::ID,
+        &env.payer.key,
+        &env.vault.key,
+        dest,
+        lamports,
+        &Extra {
+            valid_until_slot: valid_until,
+            signature: Some(sig),
+            ..Default::default()
+        },
+    )
+}
+
+#[test]
+fn expired_action_is_rejected() {
+    let k = key(20);
+    let mut env = create(&k);
+    let mut dest = Acct::new(Pubkey::new_unique(), false, true, SYSTEM, 0);
+    // Valid through valid_until_slot inclusive.
+    set_slot(VALID_UNTIL);
+    let ix = transfer_ix(&env, &k, &dest.key, 5, VALID_UNTIL);
+    let mut others = vec![dest.clone()];
+    env.exec(&ix, &mut others).unwrap();
+    dest = others.pop().unwrap();
+    assert_eq!(dest.lamports, 5);
+    // One slot later it is expired, before (and regardless of) verification.
+    let ix = transfer_ix(&env, &k, &dest.key, 5, VALID_UNTIL);
+    set_slot(VALID_UNTIL + 1);
+    let mut others = vec![dest.clone()];
+    assert_eq!(env.exec(&ix, &mut others), custom(VaultError::Expired));
+    let mut bad = ix.clone();
+    let n = bad.data.len();
+    bad.data[n - 1] ^= 1;
+    assert_eq!(env.exec(&bad, &mut others), custom(VaultError::Expired));
+    // The signed slot is bound: raising it in the data breaks the signature.
+    let mut raised = ix.clone();
+    raised.data[2..10].copy_from_slice(&(VALID_UNTIL + 1000).to_le_bytes());
+    assert_eq!(
+        env.exec(&raised, &mut others),
+        custom(VaultError::SignatureInvalid)
+    );
+    assert_eq!(env.nonce(), 1);
+}
+
+#[test]
+fn replay_of_failed_action_after_expiry_is_rejected() {
+    let k = key(21);
+    let mut env = create(&k);
+    let dest = Acct::new(Pubkey::new_unique(), false, true, SYSTEM, 0);
+    // Fails now (vault too poor), so the nonce is not consumed ...
+    let ix = transfer_ix(&env, &k, &dest.key, 50_000_000_000, VALID_UNTIL);
+    let mut others = vec![dest.clone()];
+    assert_eq!(
+        env.exec(&ix, &mut others),
+        custom(VaultError::InsufficientFunds)
+    );
+    assert_eq!(env.nonce(), 0);
+    // ... but once it expires, funding the vault does not revive it.
+    env.vault.lamports += 100_000_000_000;
+    set_slot(VALID_UNTIL + 1);
+    assert_eq!(env.exec(&ix, &mut others), custom(VaultError::Expired));
+    assert_eq!(others[0].lamports, 0);
+    assert_eq!(env.nonce(), 0);
+}
+
+#[test]
+fn cancel_retires_the_nonce() {
+    let k = key(22);
+    let mut env = create(&k);
+    let dest = Acct::new(Pubkey::new_unique(), false, true, SYSTEM, 0);
+    // An outstanding (failed / never-landed) signature at nonce 0.
+    let outstanding = transfer_ix(&env, &k, &dest.key, 7, VALID_UNTIL);
+    // Cancel by a different key is refused.
+    let other = key(23);
+    let bad = env.cancel_ix(&other, VALID_UNTIL);
+    assert_eq!(
+        env.exec(&bad, &mut []),
+        custom(VaultError::SignatureInvalid)
+    );
+    // Cancel needs a fresh valid_until too.
+    let late = env.cancel_ix(&k, START_SLOT - 1);
+    assert_eq!(env.exec(&late, &mut []), custom(VaultError::Expired));
+    let lamports = env.vault.lamports;
+    let ix = env.cancel_ix(&k, VALID_UNTIL);
+    env.exec(&ix, &mut []).unwrap();
+    assert_eq!(env.nonce(), 1);
+    assert_eq!(env.vault.lamports, lamports);
+    // The outstanding signature is now void, and the Cancel is not replayable.
+    let mut others = vec![dest];
+    assert_eq!(
+        env.exec(&outstanding, &mut others),
+        custom(VaultError::SignatureInvalid)
+    );
+    assert_eq!(env.exec(&ix, &mut []), custom(VaultError::SignatureInvalid));
+    assert_eq!(others[0].lamports, 0);
+}
+
+#[test]
+fn rotation_is_confirmed_by_the_new_key() {
+    let (k, k2) = (key(24), key(25));
+    let mut env = create(&k);
+    env.rotate(&k, &k2.pk).unwrap();
+    assert!(env.pending());
+    let prev = off_previous_pubkey(1312);
+    assert_eq!(&env.vault.data[prev..prev + 1312], &k.pk[..]);
+    assert_eq!(
+        read_u64(&env.vault.data, off_rotated_slot(1312)),
+        START_SLOT
+    );
+    env.prepare();
+    // The old key can no longer act.
+    let mut dest = Acct::new(Pubkey::new_unique(), false, true, SYSTEM, 0);
+    assert_eq!(
+        env.transfer(&k, &mut dest, 1, &[]),
+        custom(VaultError::SignatureInvalid)
+    );
+    // The new key confirms with a Cancel.
+    let ix = env.cancel_ix(&k2, VALID_UNTIL);
+    env.exec(&ix, &mut []).unwrap();
+    assert!(!env.pending());
+    assert!(
+        env.vault.data[prev..prev + 1312 + 8]
+            .iter()
+            .all(|&b| b == 0)
+    );
+    set_slot(START_SLOT + vix::ROTATION_CONFIRM_SLOTS + 1);
+    assert_eq!(env.revert(), custom(VaultError::NoPendingRotation));
+    assert_eq!(env.pubkey(), &k2.pk[..]);
+}
+
+#[test]
+fn rotation_to_corrupted_key_is_never_confirmed_and_reverts() {
+    let (k, k2) = (key(26), key(27));
+    let mut env = create(&k);
+    let mut corrupted = k2.pk.clone();
+    corrupted[100] ^= 0x40;
+    env.rotate(&k, &corrupted).unwrap();
+    env.prepare();
+    // Nobody holds the secret for `corrupted`: k2's signatures do not verify,
+    // so the rotation can never be confirmed.
+    let ix = env.cancel_ix(&k2, VALID_UNTIL);
+    assert_eq!(env.exec(&ix, &mut []), custom(VaultError::SignatureInvalid));
+    assert!(env.pending());
+    // RevertRotate: permissionless, data must be empty, only after the window.
+    let mut ix = vix::revert_rotate(&crate::ID, &env.vault.key);
+    ix.data.push(0);
+    assert_eq!(
+        env.exec(&ix, &mut []),
+        custom(VaultError::InvalidInstruction)
+    );
+    set_slot(START_SLOT + vix::ROTATION_CONFIRM_SLOTS);
+    assert_eq!(env.revert(), custom(VaultError::RevertTooEarly));
+    let slot = START_SLOT + vix::ROTATION_CONFIRM_SLOTS + 1;
+    set_slot(slot);
+    env.revert().unwrap();
+    assert!(!env.pending());
+    assert_eq!(env.pubkey(), &k.pk[..]);
+    assert_eq!(env.revert(), custom(VaultError::NoPendingRotation));
+    // The original key works again after the cache is rebuilt.
+    env.prepare();
+    let mut dest = Acct::new(Pubkey::new_unique(), false, true, SYSTEM, 0);
+    let ix = transfer_ix(&env, &k, &dest.key, 3, slot + 10);
+    let mut others = vec![dest.clone()];
+    env.exec(&ix, &mut others).unwrap();
+    dest = others.pop().unwrap();
+    assert_eq!(dest.lamports, 3);
+}
+
+#[test]
+fn new_key_can_rotate_again_while_pending() {
+    // Signing the next rotation with the new key confirms the first one, so
+    // `previous_pubkey` then holds the new (confirmed) key, not the original.
+    let (k, k2, k3) = (key(28), key(29), key(30));
+    let mut env = create(&k);
+    env.rotate(&k, &k2.pk).unwrap();
+    env.prepare();
+    env.rotate(&k2, &k3.pk).unwrap();
+    assert!(env.pending());
+    let prev = off_previous_pubkey(1312);
+    assert_eq!(&env.vault.data[prev..prev + 1312], &k2.pk[..]);
+}
+
+#[cfg(not(feature = "syscall"))]
+#[test]
+fn prepare_reports_unreachable_rows() {
+    let k = key(31);
+    init();
+    let payer = Acct::new(Pubkey::new_unique(), true, true, SYSTEM, 10_000_000_000);
+    let (vault_key, _) = vix::vault_address(&crate::ID, 44, &k.pk);
+    let mut env = Env {
+        payer,
+        vault: Acct::new(vault_key, false, true, SYSTEM, 0),
+        cluster: vix::cluster_id(CLUSTER_NAME),
+    };
+    env.exec(&vix::create(&crate::ID, &env.payer.key, 44, &k.pk), &mut [])
+        .unwrap();
+    // Out of order: row 3 does not fit after the first growth step.
+    let ix = vix::prepare(&crate::ID, &env.vault.key, 0x0c);
+    assert_eq!(env.exec(&ix, &mut []), custom(VaultError::RowNotReachable));
+    assert_eq!(env.flags() & !1, 0);
+    env.prepare();
+    assert_eq!(env.flags(), CACHE_READY);
 }

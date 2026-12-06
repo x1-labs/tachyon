@@ -29,6 +29,16 @@ pub enum VaultError {
     /// required (hybrid policy, or enabling it). Signer flags are forwarded
     /// into CPIs, so hybrid actions must be top-level instructions.
     NotTopLevel = 14,
+    /// The current slot is past the signed `valid_until_slot`.
+    Expired = 15,
+    /// `RevertRotate` before the confirmation window of the pending rotation
+    /// has passed.
+    RevertTooEarly = 16,
+    /// `RevertRotate` with no rotation pending.
+    NoPendingRotation = 17,
+    /// `Prepare` asked for a row the account is not yet large enough to hold
+    /// (send the row masks in order: 0x03, then 0x0c).
+    RowNotReachable = 18,
 }
 
 impl From<VaultError> for ProgramError {

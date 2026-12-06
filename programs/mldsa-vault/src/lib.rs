@@ -111,6 +111,8 @@ pub fn process_instruction(
         TAG_ROTATE_KEY => process_rotate(program_id, accounts, rest),
         TAG_SET_POLICY => process_set_policy(program_id, accounts, rest),
         TAG_PREPARE => process_prepare(program_id, accounts, rest),
+        TAG_CANCEL => process_cancel(program_id, accounts, rest),
+        TAG_REVERT_ROTATE => process_revert_rotate(program_id, accounts, rest),
         _ => Err(VaultError::InvalidInstruction.into()),
     }
 }
@@ -120,6 +122,17 @@ fn account<'a, 'b>(
     i: usize,
 ) -> Result<&'a AccountInfo<'b>, ProgramError> {
     accounts.get(i).ok_or(ProgramError::NotEnoughAccountKeys)
+}
+
+fn current_slot() -> Result<u64, ProgramError> {
+    #[cfg(not(test))]
+    {
+        use solana_program::sysvar::Sysvar;
+        Ok(solana_program::clock::Clock::get()?.slot)
+    }
+    // Host unit tests: the slot is set by the test.
+    #[cfg(test)]
+    Ok(processor_tests::current_slot())
 }
 
 fn rent() -> Result<Rent, ProgramError> {
@@ -247,7 +260,9 @@ fn process_create(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) ->
     d[seed_off..seed_off + 32].copy_from_slice(&seed);
     let cluster_off = off_cluster_id(pubkey.len());
     d[cluster_off..cluster_off + 32].copy_from_slice(&cluster_id(CLUSTER_NAME));
-    refresh_key_cache(&mut d, pubkey.len());
+    // No rotation pending.
+    d[off_previous_pubkey(pubkey.len())..off_cache(pubkey.len())].fill(0);
+    refresh_key_cache(&mut d, pubkey.len())?;
     msg!("mldsa-vault: created {}", vault.key);
     Ok(())
 }
@@ -255,15 +270,17 @@ fn process_create(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) ->
 /// Recompute the key-derived part of the cache (tr, NTT(t1)) for the key
 /// currently stored and invalidate the Â rows. The syscall build does not use
 /// the cache.
-fn refresh_key_cache(d: &mut [u8], pk_len: usize) {
+fn refresh_key_cache(d: &mut [u8], pk_len: usize) -> ProgramResult {
     let flags = off_cache_flags(pk_len);
-    d[flags..off_cache(pk_len)].fill(0);
+    d[flags] = 0;
     #[cfg(not(feature = "syscall"))]
     {
         let (head, cache) = d.split_at_mut(off_cache(pk_len));
-        mldsa44::precompute_tr_t1(&head[OFF_PUBKEY..OFF_PUBKEY + pk_len], cache);
+        mldsa44::precompute_tr_t1(&head[OFF_PUBKEY..OFF_PUBKEY + pk_len], cache)
+            .map_err(|_| VaultError::InvalidAccount)?;
         head[flags] = 1;
     }
+    Ok(())
 }
 
 // ---- Prepare (permissionless) ----
@@ -302,16 +319,20 @@ fn process_prepare(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -
         if head[flags] & 1 == 0 {
             // Any row bits are stale without bit 0 (refresh_key_cache always
             // clears them together); start over for the stored key.
-            mldsa44::precompute_tr_t1(&head[OFF_PUBKEY..OFF_PUBKEY + pk_len], cache);
+            mldsa44::precompute_tr_t1(&head[OFF_PUBKEY..OFF_PUBKEY + pk_len], cache)
+                .map_err(|_| VaultError::InvalidAccount)?;
             head[flags] = 1;
         }
         for r in 0..mldsa44::ROWS {
             let bit = 1u8 << (r + 1);
-            let row_end = mldsa44::CACHE_A + (r + 1) * mldsa44::ROW_BYTES;
-            if row_mask & (1 << r) != 0 && head[flags] & bit == 0 && cache.len() >= row_end {
-                mldsa44::precompute_a_row(&head[OFF_PUBKEY..OFF_PUBKEY + pk_len], r, cache);
-                head[flags] |= bit;
+            if row_mask & (1 << r) == 0 || head[flags] & bit != 0 {
+                continue;
             }
+            // A requested row that does not fit yet is an error, not a silent
+            // skip (send 0x03 before 0x0c).
+            mldsa44::precompute_a_row(&head[OFF_PUBKEY..OFF_PUBKEY + pk_len], r, cache)
+                .map_err(|_| VaultError::RowNotReachable)?;
+            head[flags] |= bit;
         }
         msg!("mldsa-vault: cache flags {:#04x}", head[flags]);
     }
@@ -350,31 +371,61 @@ fn check_vault<'a>(program_id: &Pubkey, vault: &AccountInfo<'a>) -> ProgramResul
 }
 
 /// Verify the ML-DSA authorization (and the hybrid signer if required) for
-/// `tag || payload` at the vault's current nonce. Returns the nonce used.
+/// `tag || payload` at the vault's current nonce, signed to be valid until
+/// `valid_until_slot`. Returns the nonce used. A successful verification
+/// also confirms a pending rotation (the new key has proved possession).
 fn authorize(
     vault: &AccountInfo,
     accounts: &[AccountInfo],
-    mode: u8,
+    header: &Header,
     tag: u8,
     payload: &[u8],
     signature: &[u8],
 ) -> Result<u64, ProgramError> {
-    let data = vault.try_borrow_data()?;
-    let view = VaultView::new(&data)?;
-    // Cheap check first (before ~0.7M CU of verification).
-    if view.policy() == POLICY_HYBRID {
-        require_top_level_signer(accounts, view.hybrid_ed25519())?;
+    let Header {
+        mode,
+        valid_until_slot,
+    } = *header;
+    // Cheap checks first (before ~0.7M CU of verification).
+    if current_slot()? > valid_until_slot {
+        return Err(VaultError::Expired.into());
     }
-    let nonce = view.nonce();
-    let mut cluster = [0u8; 32];
-    cluster.copy_from_slice(view.cluster_id());
-    let message = signed_message(&cluster, vault.key, nonce, tag, payload);
+    let (nonce, pending) = {
+        let data = vault.try_borrow_data()?;
+        let view = VaultView::new(&data)?;
+        if view.policy() == POLICY_HYBRID {
+            require_top_level_signer(accounts, view.hybrid_ed25519())?;
+        }
+        let nonce = view.nonce();
+        let mut cluster = [0u8; 32];
+        cluster.copy_from_slice(view.cluster_id());
+        let message = signed_message(&cluster, vault.key, nonce, valid_until_slot, tag, payload);
+        verify_with(&view, accounts, mode, &message, signature)?;
+        (nonce, view.rotation_pending())
+    };
+    if pending {
+        let mut d = vault.try_borrow_mut_data()?;
+        let pk_len = public_key_size(d[OFF_PARAMETER_SET])?;
+        d[off_previous_pubkey(pk_len)..off_rotated_slot(pk_len) + 8].fill(0);
+        d[off_rotation_pending(pk_len)] = 0;
+        msg!("mldsa-vault: rotation confirmed by the new key");
+    }
+    Ok(nonce)
+}
+
+fn verify_with(
+    view: &VaultView,
+    accounts: &[AccountInfo],
+    mode: u8,
+    message: &[u8],
+    signature: &[u8],
+) -> ProgramResult {
     match mode {
         MODE_INLINE => {
             if signature.len() != signature_size(view.parameter_set())? {
                 return Err(VaultError::InvalidInstruction.into());
             }
-            verify::verify_inline(&view, &message, signature)?;
+            verify::verify_inline(view, message, signature)?;
         }
         MODE_PRECOMPILE => {
             if !signature.is_empty() {
@@ -384,11 +435,11 @@ fn authorize(
                 .iter()
                 .find(|a| *a.key == solana_program::sysvar::instructions::ID)
                 .ok_or(VaultError::PrecompileEntryMissing)?;
-            verify::verify_precompile(sysvar, view.parameter_set(), view.mldsa_pubkey(), &message)?;
+            verify::verify_precompile(sysvar, view.parameter_set(), view.mldsa_pubkey(), message)?;
         }
         _ => return Err(VaultError::InvalidInstruction.into()),
     }
-    Ok(nonce)
+    Ok(())
 }
 
 fn bump_nonce(vault: &AccountInfo, used: u64) -> ProgramResult {
@@ -398,9 +449,23 @@ fn bump_nonce(vault: &AccountInfo, used: u64) -> ProgramResult {
     Ok(())
 }
 
-fn split_mode(data: &[u8]) -> Result<(u8, &[u8]), ProgramError> {
+/// `mode | valid_until_slot` at the start of every signed instruction.
+#[derive(Clone, Copy)]
+struct Header {
+    mode: u8,
+    valid_until_slot: u64,
+}
+
+fn split_header(data: &[u8]) -> Result<(Header, &[u8]), ProgramError> {
     let (&mode, rest) = data.split_first().ok_or(VaultError::InvalidInstruction)?;
-    Ok((mode, rest))
+    let (slot, rest) = take(rest, 8)?;
+    Ok((
+        Header {
+            mode,
+            valid_until_slot: read_amount(slot),
+        },
+        rest,
+    ))
 }
 
 fn take(data: &[u8], n: usize) -> Result<(&[u8], &[u8]), ProgramError> {
@@ -425,11 +490,11 @@ fn process_transfer(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) 
     if !destination.is_writable || destination.key == vault.key {
         return Err(VaultError::InvalidAccount.into());
     }
-    let (mode, rest) = split_mode(data)?;
+    let (header, rest) = split_header(data)?;
     let (amount, signature) = take(rest, 8)?;
     let lamports = read_amount(amount);
     let payload = transfer_payload(destination.key, lamports);
-    let nonce = authorize(vault, accounts, mode, TAG_TRANSFER, &payload, signature)?;
+    let nonce = authorize(vault, accounts, &header, TAG_TRANSFER, &payload, signature)?;
 
     let full = {
         let d = vault.try_borrow_data()?;
@@ -481,14 +546,14 @@ fn process_transfer_token(
     if source.key == dest.key || !source.is_writable || !dest.is_writable {
         return Err(VaultError::InvalidAccount.into());
     }
-    let (mode, rest) = split_mode(data)?;
+    let (header, rest) = split_header(data)?;
     let (amount, signature) = take(rest, 8)?;
     let amount = read_amount(amount);
     let payload = transfer_token_payload(token_program.key, mint.key, source.key, dest.key, amount);
     let nonce = authorize(
         vault,
         accounts,
-        mode,
+        &header,
         TAG_TRANSFER_TOKEN,
         &payload,
         signature,
@@ -540,7 +605,7 @@ fn process_transfer_token(
 fn process_rotate(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
     let vault = account(accounts, 1)?;
     check_vault(program_id, vault)?;
-    let (mode, rest) = split_mode(data)?;
+    let (header, rest) = split_header(data)?;
     let (&new_set, after) = rest.split_first().ok_or(VaultError::InvalidInstruction)?;
     let current_set = {
         let d = vault.try_borrow_data()?;
@@ -553,18 +618,86 @@ fn process_rotate(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) ->
     }
     let (new_pk, signature) = take(after, public_key_size(new_set)?)?;
     let payload = rotate_payload(new_set, new_pk);
-    let nonce = authorize(vault, accounts, mode, TAG_ROTATE_KEY, &payload, signature)?;
+    let nonce = authorize(
+        vault,
+        accounts,
+        &header,
+        TAG_ROTATE_KEY,
+        &payload,
+        signature,
+    )?;
     {
         let mut d = vault.try_borrow_mut_data()?;
         let rotation = read_u64(&d, OFF_ROTATION)
             .checked_add(1)
             .ok_or(VaultError::NonceOverflow)?;
         write_u64(&mut d, OFF_ROTATION, rotation);
-        d[OFF_PUBKEY..OFF_PUBKEY + new_pk.len()].copy_from_slice(new_pk);
-        refresh_key_cache(&mut d, new_pk.len());
+        // Two-step rotation: keep the current key until the new one proves
+        // possession by signing an action (see `authorize`).
+        let pk_len = new_pk.len();
+        let prev = off_previous_pubkey(pk_len);
+        d.copy_within(OFF_PUBKEY..OFF_PUBKEY + pk_len, prev);
+        write_u64(&mut d, off_rotated_slot(pk_len), current_slot()?);
+        d[off_rotation_pending(pk_len)] = 1;
+        d[OFF_PUBKEY..OFF_PUBKEY + pk_len].copy_from_slice(new_pk);
+        refresh_key_cache(&mut d, pk_len)?;
     }
     bump_nonce(vault, nonce)?;
-    msg!("mldsa-vault: key rotated, nonce {}", nonce);
+    msg!(
+        "mldsa-vault: key rotated (pending confirmation by the new key), nonce {}",
+        nonce
+    );
+    Ok(())
+}
+
+// ---- Cancel ----
+
+/// Signed no-op that consumes the nonce: voids any other signature made for
+/// this nonce (e.g. a failed or never-landed action). Signed by the new key
+/// of a pending rotation, it confirms the rotation.
+fn process_cancel(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
+    let vault = account(accounts, 1)?;
+    check_vault(program_id, vault)?;
+    let (header, signature) = split_header(data)?;
+    let nonce = authorize(vault, accounts, &header, TAG_CANCEL, &[], signature)?;
+    bump_nonce(vault, nonce)?;
+    msg!("mldsa-vault: nonce {} cancelled", nonce);
+    Ok(())
+}
+
+// ---- RevertRotate (permissionless) ----
+
+/// Restore the previous key when a rotation was not confirmed by the new key
+/// within [`ROTATION_CONFIRM_SLOTS`] (a corrupted or lost new key would
+/// otherwise lock the vault). The nonce is not changed.
+fn process_revert_rotate(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    data: &[u8],
+) -> ProgramResult {
+    let vault = account(accounts, 0)?;
+    check_vault(program_id, vault)?;
+    if !data.is_empty() {
+        return Err(VaultError::InvalidInstruction.into());
+    }
+    let (pk_len, pending, rotated_slot) = {
+        let d = vault.try_borrow_data()?;
+        let v = VaultView::new(&d)?;
+        (v.pk_len, v.rotation_pending(), v.rotated_slot())
+    };
+    if !pending {
+        return Err(VaultError::NoPendingRotation.into());
+    }
+    if current_slot()? <= rotated_slot.saturating_add(ROTATION_CONFIRM_SLOTS) {
+        return Err(VaultError::RevertTooEarly.into());
+    }
+    let mut d = vault.try_borrow_mut_data()?;
+    let prev = off_previous_pubkey(pk_len);
+    d.copy_within(prev..prev + pk_len, OFF_PUBKEY);
+    d[prev..off_rotated_slot(pk_len) + 8].fill(0);
+    d[off_rotation_pending(pk_len)] = 0;
+    refresh_key_cache(&mut d, pk_len)?;
+    msg!("mldsa-vault: unconfirmed rotation reverted to the previous key");
     Ok(())
 }
 
@@ -573,7 +706,7 @@ fn process_rotate(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) ->
 fn process_set_policy(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
     let vault = account(accounts, 1)?;
     check_vault(program_id, vault)?;
-    let (mode, rest) = split_mode(data)?;
+    let (header, rest) = split_header(data)?;
     let (body, signature) = take(rest, 33)?;
     let policy = body[0];
     let hybrid = &body[1..33];
@@ -585,7 +718,7 @@ fn process_set_policy(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]
         }
         _ => return Err(VaultError::InvalidPolicy.into()),
     }
-    let nonce = authorize(vault, accounts, mode, TAG_SET_POLICY, body, signature)?;
+    let nonce = authorize(vault, accounts, &header, TAG_SET_POLICY, body, signature)?;
     {
         let mut d = vault.try_borrow_mut_data()?;
         d[OFF_POLICY] = policy;
