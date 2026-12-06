@@ -12422,8 +12422,41 @@ fn test_mldsa_verify_syscall_hybrid_v1() {
     let register = Instruction::new_with_bytes(
         program_id,
         &register_data,
-        vec![AccountMeta::new(key_account.pubkey(), false)],
+        vec![AccountMeta::new(key_account.pubkey(), true)],
     );
+
+    // Register needs the key account's signature: an existing, unregistered
+    // program-owned account cannot be claimed by someone else.
+    let unclaimed = Pubkey::new_unique();
+    bank.store_account(
+        &unclaimed,
+        &AccountSharedData::from(Account {
+            lamports: bank.get_minimum_balance_for_rent_exemption(1320),
+            data: vec![0; 1320],
+            owner: program_id,
+            executable: false,
+            rent_epoch: 0,
+        }),
+    );
+    let front_run = Instruction::new_with_bytes(
+        program_id,
+        &register_data,
+        vec![AccountMeta::new(unclaimed, false)],
+    );
+    assert_eq!(
+        bank.try_process_entry_transactions(vec![mldsa_syscall_v1_tx(
+            &payer,
+            &[front_run],
+            &[],
+            bank.last_blockhash(),
+        )])
+        .unwrap(),
+        vec![Err(TransactionError::InstructionError(
+            0,
+            InstructionError::MissingRequiredSignature
+        ))]
+    );
+
     let tx = mldsa_syscall_v1_tx(
         &payer,
         &[create, register],
@@ -12517,7 +12550,8 @@ fn test_mldsa_verify_syscall_hybrid_v1() {
             data: x1_mldsa_program::syscall::registered_public_key_data(
                 x1_mldsa_program::MlDsaParameterSet::MlDsa44,
                 &other_key.as_ref().to_bytes(),
-            ),
+            )
+            .unwrap(),
             owner: program_id,
             executable: false,
             rent_epoch: 0,
@@ -12588,7 +12622,8 @@ fn test_mldsa_verify_syscall_feature_gate() {
             data: x1_mldsa_program::syscall::registered_public_key_data(
                 x1_mldsa_program::MlDsaParameterSet::MlDsa44,
                 &signing_key.as_ref().to_bytes(),
-            ),
+            )
+            .unwrap(),
             owner: program_id,
             executable: false,
             rent_epoch: 0,
@@ -12690,7 +12725,8 @@ fn test_mldsa_verify_syscall_sbpf_v3() {
             data: x1_mldsa_program::syscall::registered_public_key_data(
                 x1_mldsa_program::MlDsaParameterSet::MlDsa44,
                 &signing_key.as_ref().to_bytes(),
-            ),
+            )
+            .unwrap(),
             owner: program_id,
             executable: false,
             rent_epoch: 0,
