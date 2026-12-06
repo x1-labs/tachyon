@@ -1,7 +1,9 @@
 //! Native ML-DSA accounts (`enable_mldsa_accounts`), wire format from
 //! `native-accounts/notes/native-wire.md`:
 //!
-//! * address = `sha256(b"x1-mldsa-account-v1" || 44 || pubkey)`;
+//! * address = v2 off-curve grind: first `bump` in 255..=0 for which
+//!   `sha256(b"x1-mldsa-account-v2" || 44 || pubkey || bump)` is not an
+//!   Ed25519 point (see `derive::native_address`);
 //! * the v1 framing is unchanged; the ML-DSA signer's 64-byte signature slot
 //!   holds `sha256(sig) (32) || sha256(0x01 || sig)[..24] (24) || scheme (1)
 //!   || SLOT_MAGIC b"x1mldsa" (7)`. The magic sits at the end so every
@@ -96,7 +98,7 @@ pub fn address(key: &MlDsaKeypair) -> Result<Pubkey> {
         key.parameter_set() == MlDsaParameterSet::MlDsa44,
         "native ML-DSA accounts support ML-DSA-44 only"
     );
-    Ok(crate::derive::native_address(44, &key.public_key()))
+    crate::derive::native_address(44, &key.public_key())
 }
 
 /// Build and sign a v1 transaction whose fee payer (account 0, slot 0) is
@@ -229,7 +231,7 @@ pub fn verify_transaction(tx: &VersionedTransaction) -> Result<()> {
         "slot mismatch"
     );
     ensure!(
-        m.account_keys.get(idx) == Some(&crate::derive::native_address(44, pk)),
+        crate::derive::native_address(44, pk).is_ok_and(|a| m.account_keys.get(idx) == Some(&a)),
         "address mismatch"
     );
     let mut zeroed = m.clone();
@@ -291,6 +293,21 @@ mod tests {
         // No constant prefix: two different signatures share no leading 20 bytes.
         let other = signature_slot(&[8u8; 2420]);
         assert_ne!(&b[..20], &other.as_ref()[..20]);
+    }
+
+    #[test]
+    fn address_refuses_non_44_keys() {
+        // `account airdrop` / `native-address` use this: a 65/87 key must not
+        // get an address that funds could be sent to but never spent from.
+        for p in [MlDsaParameterSet::MlDsa65, MlDsaParameterSet::MlDsa87] {
+            assert!(address(&MlDsaKeypair::from_seed(p, [1; 32])).is_err());
+        }
+        let a = address(&MlDsaKeypair::from_seed(
+            MlDsaParameterSet::MlDsa44,
+            [1; 32],
+        ))
+        .unwrap();
+        assert!(!a.is_on_curve());
     }
 
     #[test]

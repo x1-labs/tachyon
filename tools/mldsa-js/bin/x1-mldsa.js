@@ -40,13 +40,13 @@ try {
     case 'keygen': {
       const kp = MlDsaKeypair.generate(Number(args.param ?? 44));
       await writeKeyFile(need('out'), kp, { force: !!args.force });
-      console.log(JSON.stringify({ out: args.out, vault: kp.vaultAddress().address, native: kp.nativeAddress() }));
+      console.log(JSON.stringify({ out: args.out, vault: kp.vaultAddress().address, native: kp.parameterSet === 44 ? kp.nativeAddress() : null }));
       break;
     }
     case 'addresses': {
       const kp = await readKeyFile(need('key'));
       const v = kp.vaultAddress();
-      console.log(JSON.stringify({ parameterSet: kp.parameterSet, vault: v.address, bump: v.bump, native: kp.nativeAddress() }));
+      console.log(JSON.stringify({ parameterSet: kp.parameterSet, vault: v.address, bump: v.bump, native: kp.parameterSet === 44 ? kp.nativeAddress() : null }));
       break;
     }
     case 'verify-send': {

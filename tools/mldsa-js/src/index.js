@@ -18,7 +18,7 @@ export const ENABLE_MLDSA_ACCOUNTS_FEATURE = 'A27ygqEhsViuDE3TA6QzCsudfxawNsjTfo
 export const ENABLE_MLDSA_FEE_MODEL_FEATURE = '6tdHgfQSqJRzetPr9VscMEWq5Ca7JV7Phfjr8QJJeNg1';
 
 export const VAULT_SEED_PREFIX = utf8('mldsa-vault');
-export const NATIVE_ADDRESS_DOMAIN = utf8('x1-mldsa-account-v1');
+export const NATIVE_ADDRESS_DOMAIN = utf8('x1-mldsa-account-v2');
 export const VAULT_MESSAGE_DOMAIN = utf8('x1-mldsa-vault-v1');
 export const KEY_FILE_KIND = 'x1-mldsa-key';
 
@@ -72,15 +72,26 @@ function u16le(v) {
   return new Uint8Array([v & 0xff, v >> 8]);
 }
 
-function u32le(v) {
+/** u32 little-endian; throws unless `v` is an integer in 0..2^32-1. */
+export function u32le(v) {
+  if (!Number.isInteger(v) || v < 0 || v > 0xffff_ffff) throw new RangeError(`u32 out of range: ${v}`);
   const b = new Uint8Array(4);
   new DataView(b.buffer).setUint32(0, v, true);
   return b;
 }
 
+/**
+ * u64 little-endian. Accepts a bigint, or a safe-integer number (larger
+ * numbers have already lost precision); throws unless 0 <= v <= 2^64-1.
+ */
 export function u64le(v) {
+  let bi;
+  if (typeof v === 'bigint') bi = v;
+  else if (typeof v === 'number' && Number.isSafeInteger(v)) bi = BigInt(v);
+  else throw new RangeError(`u64 must be a bigint or a safe integer: ${v}`);
+  if (bi < 0n || bi > 0xffff_ffff_ffff_ffffn) throw new RangeError(`u64 out of range: ${bi}`);
   const b = new Uint8Array(8);
-  new DataView(b.buffer).setBigUint64(0, BigInt(v), true);
+  new DataView(b.buffer).setBigUint64(0, bi, true);
   return b;
 }
 
@@ -194,7 +205,9 @@ export class MlDsaKeypair {
     return vaultPda(this.parameterSet, this.publicKey, programId);
   }
 
+  /** Native account address. Native accounts support ML-DSA-44 only. */
   nativeAddress() {
+    if (this.parameterSet !== 44) throw new Error('native ML-DSA accounts support ML-DSA-44 only');
     return nativeAddress(this.parameterSet, this.publicKey);
   }
 }
@@ -228,15 +241,6 @@ export function vaultSeedHash(parameterSet, mldsaPubkey) {
   return sha256(concatBytes(new Uint8Array([parameterSet]), mldsaPubkey));
 }
 
-export function isOnCurve(bytes) {
-  try {
-    ed25519.Point.fromBytes(bytes);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 export function createProgramAddress(seeds, programId) {
   const h = sha256(concatBytes(...seeds, addressBytes(programId), utf8('ProgramDerivedAddress')));
   if (isOnCurve(h)) throw new Error('invalid seeds: address is on the ed25519 curve');
@@ -260,9 +264,40 @@ export function vaultPda(parameterSet, mldsaPubkey, programId = VAULT_PROGRAM_ID
   return findProgramAddress([VAULT_SEED_PREFIX, vaultSeedHash(parameterSet, mldsaPubkey)], programId);
 }
 
-/** Native ML-DSA account address: sha256("x1-mldsa-account-v1" || param || pubkey). */
+/**
+ * True if 32 bytes decompress to an Ed25519 point. zip215 decoding accepts
+ * exactly what curve25519-dalek's `decompress` (Rust `Pubkey::is_on_curve`)
+ * accepts: y is reduced mod p and x = 0 with the sign bit set is allowed.
+ */
+export function isOnCurve(bytes32) {
+  try {
+    ed25519.Point.fromBytes(Uint8Array.from(bytes32), true);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Native ML-DSA account address v2 (off-curve grind): the first bump in
+ * 255..0 for which sha256("x1-mldsa-account-v2" || p || pk || bump) is not an
+ * Ed25519 point. Returns { address, bump }. `onCurve` is injectable for tests.
+ */
+export function nativeAddressWithBump(parameterSet, mldsaPubkey, onCurve = isOnCurve) {
+  const info = paramInfo(parameterSet);
+  if (!(mldsaPubkey instanceof Uint8Array) || mldsaPubkey.length !== info.publicKeySize) {
+    throw new Error(`ML-DSA-${parameterSet} public key must be ${info.publicKeySize} bytes`);
+  }
+  const prefix = concatBytes(NATIVE_ADDRESS_DOMAIN, new Uint8Array([parameterSet]), mldsaPubkey);
+  for (let bump = 255; bump >= 0; bump--) {
+    const h = sha256(concatBytes(prefix, new Uint8Array([bump])));
+    if (!onCurve(h)) return { address: bs58encode(h), bump };
+  }
+  throw new Error('every native address candidate is on the Ed25519 curve; key unusable');
+}
+
 export function nativeAddress(parameterSet, mldsaPubkey) {
-  return bs58encode(sha256(concatBytes(NATIVE_ADDRESS_DOMAIN, new Uint8Array([parameterSet]), mldsaPubkey)));
+  return nativeAddressWithBump(parameterSet, mldsaPubkey).address;
 }
 
 // ------------------------------------------------------------ vault message
@@ -582,9 +617,17 @@ export function associatedTokenAddress(owner, mint, tokenProgram = TOKEN_PROGRAM
 }
 
 /** Vault `Create` (pq-vault/notes/vault-ix.md): payer(s,w) vault(w) system. */
-export function vaultCreateInstruction(payer, keypairOrPubkey, parameterSet = 44) {
+export function vaultCreateInstruction(payer, keypairOrPubkey, parameterSet) {
   const pk = keypairOrPubkey.publicKey ?? keypairOrPubkey;
-  const vault = vaultPda(parameterSet, pk).address;
+  const p = parameterSet ?? keypairOrPubkey.parameterSet ?? 44;
+  if (keypairOrPubkey.parameterSet !== undefined && keypairOrPubkey.parameterSet !== p) {
+    throw new Error(`parameterSet ${p} does not match the keypair's ML-DSA-${keypairOrPubkey.parameterSet}`);
+  }
+  // The vault program supports ML-DSA-44 only (vault-ix.md).
+  if (p !== 44 || pk.length !== 1312) {
+    throw new Error(`the vault program supports ML-DSA-44 keys only (got parameter set ${p}, ${pk.length}-byte key)`);
+  }
+  const vault = vaultPda(p, pk).address;
   return {
     programId: VAULT_PROGRAM_ID,
     accounts: [
@@ -592,7 +635,7 @@ export function vaultCreateInstruction(payer, keypairOrPubkey, parameterSet = 44
       { pubkey: vault, isSigner: false, isWritable: true },
       { pubkey: SYSTEM_PROGRAM_ID, isSigner: false, isWritable: false },
     ],
-    data: concatBytes(new Uint8Array([0, parameterSet]), pk),
+    data: concatBytes(new Uint8Array([0, p]), pk),
   };
 }
 

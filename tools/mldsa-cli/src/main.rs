@@ -2,7 +2,7 @@
 //! transactions for the ML-DSA precompile / vault / native-account paths.
 
 use {
-    anyhow::{Context, Result, anyhow, bail},
+    anyhow::{Context, Result, anyhow, bail, ensure},
     clap::{Args, Parser, Subcommand},
     serde_json::json,
     solana_commitment_config::CommitmentConfig,
@@ -68,7 +68,8 @@ enum Cmd {
         #[arg(long, default_value_t = VAULT_PROGRAM_ID)]
         program_id: Pubkey,
     },
-    /// Native ML-DSA account address: sha256("x1-mldsa-account-v1" || param || pubkey).
+    /// Native ML-DSA account address (v2, off-curve): first bump in 255..0 with
+    /// sha256("x1-mldsa-account-v2" || 44 || pubkey || bump) not an Ed25519 point. ML-DSA-44 only.
     NativeAddress {
         #[arg(long)]
         key: PathBuf,
@@ -543,7 +544,10 @@ fn run(cli: Cli) -> Result<()> {
             let p = u8::from(kp.parameter_set());
             println!("wrote {} (ML-DSA-{p}, mode 0600)", out.display());
             println!("vault address:  {}", derive::vault_pda(p, &pk).0);
-            println!("native address: {}", derive::native_address(p, &pk));
+            match native::address(&kp) {
+                Ok(a) => println!("native address: {a}"),
+                Err(_) => println!("native address: n/a (native accounts support ML-DSA-44 only)"),
+            }
         }
         Cmd::Ed25519Keygen { out, force, show } => {
             if let Some(path) = show {
@@ -585,10 +589,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Cmd::NativeAddress { key } => {
             let kp = MlDsaKeypair::read(&key)?;
-            println!(
-                "{}",
-                derive::native_address(kp.parameter_set().into(), &kp.public_key())
-            );
+            println!("{}", native::address(&kp)?);
         }
         Cmd::Sign {
             key,
@@ -674,7 +675,9 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Account { cmd } => match cmd {
             AccountCmd::Airdrop { url, key, lamports } => {
                 let kp = MlDsaKeypair::read(&key)?;
-                let addr = derive::native_address(kp.parameter_set().into(), &kp.public_key());
+                // Same check as `account transfer`: never fund an address that
+                // no transaction can spend (non-44 keys).
+                let addr = native::address(&kp)?;
                 let client = rpc(&url);
                 let sig = client
                     .request_airdrop(&addr, lamports)
@@ -864,6 +867,11 @@ fn vault_cmd(cmd: VaultCmd) -> Result<()> {
         } => {
             let kp = MlDsaKeypair::read(&key)?;
             let p = u8::from(kp.parameter_set());
+            // The vault program supports ML-DSA-44 only (vault-ix.md).
+            ensure!(
+                p == 44,
+                "the vault program supports ML-DSA-44 keys only (got ML-DSA-{p})"
+            );
             let (vault, _) = derive::vault_pda(p, &kp.public_key());
             eprintln!("vault {vault}");
             let opts = txo.options(VAULT_CU, VAULT_LOADED);

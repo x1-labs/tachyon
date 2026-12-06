@@ -55,6 +55,8 @@ export declare function isOnCurve(bytes: Uint8Array): boolean;
 export declare function createProgramAddress(seeds: Uint8Array[], programId: Address): Uint8Array;
 export declare function findProgramAddress(seeds: Uint8Array[], programId: Address): ProgramAddress;
 export declare function vaultPda(p: number, mldsaPubkey: Uint8Array, programId?: Address): ProgramAddress;
+export declare function isOnCurve(bytes32: Uint8Array): boolean;
+export declare function nativeAddressWithBump(p: number, mldsaPubkey: Uint8Array, onCurve?: (h: Uint8Array) => boolean): { address: string; bump: number };
 export declare function nativeAddress(p: number, mldsaPubkey: Uint8Array): string;
 
 export type VaultAction =
@@ -145,6 +147,7 @@ export declare function concatBytes(...parts: Uint8Array[]): Uint8Array;
 export declare function toHex(b: Uint8Array): string;
 export declare function fromHex(h: string): Uint8Array;
 export declare function u64le(v: bigint | number): Uint8Array;
+export declare function u32le(v: number): Uint8Array;
 
 export declare const INSTRUCTIONS_SYSVAR_ID: string;
 export declare const TOKEN_PROGRAM_ID: string;

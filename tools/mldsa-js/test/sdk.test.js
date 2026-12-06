@@ -50,7 +50,7 @@ test('address derivations match Rust', () => {
   const pda = vaultPda(44, kp.publicKey);
   assert.equal(pda.address, 'BA62SPD7MHoDXByAyuQspM2GYZSHwVKbwrjNXEACc5Af');
   assert.equal(pda.bump, 255);
-  assert.equal(nativeAddress(44, kp.publicKey), '34V9zBKdKLT65kXa6iRgzWTkzqegoWi4VpUbrp9Rrj2p');
+  assert.equal(nativeAddress(44, kp.publicKey), '5EHN7kYgTKYTRqxUgqNNvwcBSW6bKQYGeWxLzM9NtL7L');
   assert.equal(kp.vaultAddress().address, pda.address);
   assert.notEqual(kp.nativeAddress(), pda.address);
 });
@@ -192,7 +192,7 @@ test('native ML-DSA account transfer is byte-identical to Rust (and agent D buil
     recentBlockhash: bs58encode(new Uint8Array(32).fill(42)),
   });
   assert.equal(tx.size, 4000);
-  assert.equal(sha(tx.wire), '57bc2c5fafa501e85f6c5dcb785867c94c8c1448e85c6baeaf4943b6461f4e6e');
+  assert.equal(sha(tx.wire), 'f6adafddb6ad2ebe50cf0ef8dc4649ca097a67fc408b7f63c919906eb258340b');
   const slot = tx.wire.subarray(tx.wire.length - 64);
   assert.equal(nativeSlotScheme(slot), 1);
   assert.equal(new TextDecoder().decode(slot.subarray(57)), 'x1mldsa');
@@ -205,4 +205,88 @@ test('vault prepare helpers', async () => {
   assert.equal(nextPrepareMask(0x01), 0x03);
   assert.equal(nextPrepareMask(0x07), 0x0c);
   assert.equal(nextPrepareMask(0x1f), null);
+});
+
+// ---------------------------------------------------------- round-2 fixes
+
+test('native address v2 is off-curve for 1000 random keys and matches the spec', async () => {
+  const { nativeAddressWithBump, isOnCurve } = await import('../src/index.js');
+  const enc = new TextEncoder();
+  let below255 = 0;
+  for (let i = 0; i < 1000; i++) {
+    const kp = MlDsaKeypair.generate(44);
+    const { address, bump } = nativeAddressWithBump(44, kp.publicKey);
+    const raw = bs58decode(address);
+    assert.equal(isOnCurve(raw), false);
+    const h = createHash('sha256').update(enc.encode('x1-mldsa-account-v2')).update(Uint8Array.of(44)).update(kp.publicKey).update(Uint8Array.of(bump)).digest();
+    assert.deepEqual(new Uint8Array(h), raw);
+    for (let b = bump + 1; b <= 255; b++) {
+      const hb = createHash('sha256').update(enc.encode('x1-mldsa-account-v2')).update(Uint8Array.of(44)).update(kp.publicKey).update(Uint8Array.of(b)).digest();
+      assert.equal(isOnCurve(hb), true);
+    }
+    if (bump < 255) below255++;
+  }
+  assert.ok(below255 > 300 && below255 < 700, `bump<255 count ${below255}`);
+});
+
+test('native address on-curve rejection path and input checks', async () => {
+  const { nativeAddressWithBump, isOnCurve } = await import('../src/index.js');
+  const pk = new Uint8Array(1312).fill(5);
+  assert.throws(() => nativeAddressWithBump(44, pk, () => true), /on the Ed25519 curve/);
+  let calls = 0;
+  const r = nativeAddressWithBump(44, pk, () => calls++ === 0); // bump 255 "on curve"
+  assert.equal(r.bump, 254);
+  // isOnCurve agrees with known points: the base point is on the curve; y = 2 is not.
+  const { ed25519 } = await import('@noble/curves/ed25519.js');
+  assert.equal(isOnCurve(ed25519.Point.BASE.toBytes()), true);
+  const y2 = new Uint8Array(32); y2[0] = 2;
+  assert.equal(isOnCurve(y2), false);
+  assert.throws(() => nativeAddress(44, new Uint8Array(1311)), /1312 bytes/);
+  assert.throws(() => nativeAddress(45, pk), /unknown ML-DSA parameter set/);
+  assert.throws(() => new MlDsaKeypair(65, new Uint8Array(32)).nativeAddress(), /ML-DSA-44 only/);
+});
+
+test('u32le / u64le reject negative, fractional and out-of-range values', async () => {
+  const { u32le, u64le } = await import('../src/index.js');
+  assert.deepEqual(u32le(0xffff_ffff), new Uint8Array([255, 255, 255, 255]));
+  for (const v of [-1, 1.9, 2 ** 32, NaN, Infinity, '1', 1n]) assert.throws(() => u32le(v), RangeError, String(v));
+  assert.deepEqual(u64le(0xffff_ffff_ffff_ffffn), new Uint8Array(8).fill(255));
+  assert.deepEqual(u64le(Number.MAX_SAFE_INTEGER), u64le(2n ** 53n - 1n));
+  for (const v of [-1, -1n, 1n << 64n, 1.5, 2 ** 53, NaN, '5']) assert.throws(() => u64le(v), RangeError, String(v));
+  // Builders surface the error instead of signing a wrapped amount.
+  const { buildNativeTransferTx } = await import('../src/index.js');
+  const kp = new MlDsaKeypair(44, Uint8Array.from({ length: 32 }, (_, i) => i));
+  const to = bs58encode(new Uint8Array(32).fill(3));
+  const recentBlockhash = bs58encode(new Uint8Array(32).fill(42));
+  assert.throws(() => buildNativeTransferTx({ keypair: kp, to, lamports: -1n, recentBlockhash }), RangeError);
+  assert.throws(() => buildNativeTransferTx({ keypair: kp, to, lamports: 1n << 64n, recentBlockhash }), RangeError);
+});
+
+test('vaultCreateInstruction takes the parameter set from the keypair and refuses non-44', async () => {
+  const { vaultCreateInstruction } = await import('../src/index.js');
+  const payer = bs58encode(new Uint8Array(32).fill(1));
+  const k44 = new MlDsaKeypair(44, new Uint8Array(32).fill(7));
+  const ix = vaultCreateInstruction(payer, k44);
+  assert.equal(ix.data[1], 44);
+  assert.equal(ix.accounts[1].pubkey, vaultPda(44, k44.publicKey).address);
+  const k65 = new MlDsaKeypair(65, new Uint8Array(32).fill(7));
+  assert.throws(() => vaultCreateInstruction(payer, k65), /ML-DSA-44 keys only/);
+  assert.throws(() => vaultCreateInstruction(payer, k65, 44), /does not match/);
+  assert.throws(() => vaultCreateInstruction(payer, k65.publicKey), /ML-DSA-44 keys only/);
+  assert.throws(() => vaultCreateInstruction(payer, k44.publicKey, 65), /ML-DSA-44 keys only/);
+});
+
+test('native address v2 matches the shared vectors (agent D)', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const { nativeAddressWithBump } = await import('../src/index.js');
+  const url = new URL('../../mldsa-cli/testdata/native-address-v2-vectors.json', import.meta.url);
+  const doc = JSON.parse(await readFile(url, 'utf8'));
+  assert.equal(doc.domain, 'x1-mldsa-account-v2');
+  assert.ok(doc.vectors.length >= 8);
+  assert.ok(doc.vectors.some((v) => v.bump < 255));
+  for (const v of doc.vectors) {
+    const kp = new MlDsaKeypair(44, fromHex(v.seed_hex));
+    assert.equal(createHash('sha256').update(kp.publicKey).digest('hex'), v.pk_sha256);
+    assert.deepEqual(nativeAddressWithBump(44, kp.publicKey), { address: v.address, bump: v.bump });
+  }
 });

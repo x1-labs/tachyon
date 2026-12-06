@@ -25,7 +25,7 @@ import {
 
 const kp = MlDsaKeypair.generate(44);           // or new MlDsaKeypair(44, seed32)
 kp.vaultAddress();   // { address, bump }: seeds [b"mldsa-vault", sha256(44 || pk)]
-kp.nativeAddress();  // sha256("x1-mldsa-account-v1" || 44 || pk)
+kp.nativeAddress();  // v2: first bump 255..0 with sha256("x1-mldsa-account-v2" || 44 || pk || bump) off the Ed25519 curve
 kp.sign(msg, ctx);   // pure ML-DSA, deterministic (pass { hedged: true } for the randomized variant)
 
 // What a vault action signature covers:
