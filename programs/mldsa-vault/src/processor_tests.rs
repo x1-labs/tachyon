@@ -612,3 +612,174 @@ fn syscall_build_ignores_cache_flags() {
     let mut dest = Acct::new(Pubkey::new_unique(), false, true, SYSTEM, 0);
     env.transfer(&k, &mut dest, 1, &[]).unwrap();
 }
+
+// ---- round 3 ----
+
+#[test]
+fn cluster_name_validation() {
+    assert!(crate::is_valid_cluster_name("x1-mainnet"));
+    assert!(crate::is_valid_cluster_name(CLUSTER_NAME));
+    for bad in ["", " ", "x1-mainnet ", " x1-mainnet", "\tx1", "x1\n"] {
+        assert!(!crate::is_valid_cluster_name(bad), "{bad:?}");
+    }
+}
+
+#[test]
+fn client_refuses_to_sign_for_another_cluster() {
+    let k = key(9);
+    let env = create(&k);
+    // Derived locally from the selected cluster and equal to the stored id.
+    assert_eq!(
+        vix::signing_cluster_id(&env.vault.data, CLUSTER_NAME),
+        Ok(vix::cluster_id(CLUSTER_NAME))
+    );
+    // A wallet set to mainnet talking to this (localnet) vault refuses.
+    assert_eq!(
+        vix::signing_cluster_id(&env.vault.data, "x1-mainnet"),
+        Err(vix::ClusterCheckError::Mismatch {
+            expected: vix::cluster_id("x1-mainnet"),
+            stored: vix::cluster_id(CLUSTER_NAME),
+        })
+    );
+    // An RPC returning a vault that claims mainnet does not make a
+    // localnet-configured client sign a mainnet message.
+    let mut forged = env.vault.data.clone();
+    let o = off_cluster_id(1312);
+    forged[o..o + 32].copy_from_slice(&vix::cluster_id("x1-mainnet"));
+    assert!(matches!(
+        vix::signing_cluster_id(&forged, CLUSTER_NAME),
+        Err(vix::ClusterCheckError::Mismatch { .. })
+    ));
+    assert_eq!(
+        vix::signing_cluster_id(&[0u8; 100], CLUSTER_NAME),
+        Err(vix::ClusterCheckError::NotAVault)
+    );
+}
+
+#[test]
+fn prepare_rejects_trailing_bytes_and_unknown_rows() {
+    let k = key(10);
+    let mut env = create(&k);
+    for data in [
+        vec![vix::TAG_PREPARE],
+        vec![vix::TAG_PREPARE, 0x03, 0x00],
+        vec![vix::TAG_PREPARE, 0x10],
+        vec![vix::TAG_PREPARE, 0xff],
+    ] {
+        let mut ix = vix::prepare(&crate::ID, &env.vault.key, 0);
+        ix.data = data.clone();
+        assert_eq!(
+            env.exec(&ix, &mut []),
+            custom(VaultError::InvalidInstruction),
+            "{data:?}"
+        );
+    }
+    let ix = vix::prepare(&crate::ID, &env.vault.key, vix::PREPARE_ALL_ROWS);
+    env.exec(&ix, &mut []).unwrap();
+}
+
+#[test]
+fn transfer_token_requires_writable_accounts_before_verifying() {
+    let k = key(11);
+    let (mut env, mut others, [tp, mint, s1, _s2, dst]) = token_env(&k);
+    let sig = env.sign(
+        &k,
+        vix::TAG_TRANSFER_TOKEN,
+        &vix::transfer_token_payload(&tp, &mint, &s1, &dst, 5),
+    );
+    for idx in [4usize, 5] {
+        let mut ix = vix::transfer_token(
+            &crate::ID,
+            &env.payer.key,
+            &env.vault.key,
+            &tp,
+            &mint,
+            &s1,
+            &dst,
+            5,
+            &Extra {
+                signature: Some(sig.clone()),
+                ..Default::default()
+            },
+        );
+        ix.accounts[idx].is_writable = false;
+        INVOKED.with(|v| v.borrow_mut().clear());
+        assert_eq!(
+            env.exec(&ix, &mut others),
+            custom(VaultError::InvalidAccount)
+        );
+        assert_eq!(env.nonce(), 0);
+        assert!(INVOKED.with(|v| v.borrow().is_empty()));
+    }
+}
+
+#[test]
+fn transfer_keeps_rent_and_rejects_self() {
+    let k = key(12);
+    let mut env = create(&k);
+    let min = Rent::default().minimum_balance(account_size(44).unwrap());
+    let available = env.vault.lamports - min;
+    let mut dest = Acct::new(Pubkey::new_unique(), false, true, SYSTEM, 0);
+    assert_eq!(
+        env.transfer(&k, &mut dest, available + 1, &[]),
+        custom(VaultError::InsufficientFunds)
+    );
+    env.transfer(&k, &mut dest, available, &[]).unwrap();
+    assert_eq!(env.vault.lamports, min);
+    // Destination == vault.
+    let mut me = env.vault.clone();
+    assert_eq!(
+        env.transfer(&k, &mut me, 1, &[]),
+        custom(VaultError::InvalidAccount)
+    );
+}
+
+#[test]
+fn set_policy_hybrid_changes_need_top_level_signers() {
+    let k = key(13);
+    let mut env = create(&k);
+    let (h1, h2) = (Pubkey::new_unique(), Pubkey::new_unique());
+    set_hybrid(&mut env, &k, &h1).unwrap();
+    let policy_ix = |env: &Env, policy: u8, h: &Pubkey, signers: Vec<Pubkey>| {
+        let sig = env.sign(&k, vix::TAG_SET_POLICY, &vix::set_policy_payload(policy, h));
+        vix::set_policy(
+            &crate::ID,
+            &env.payer.key,
+            &env.vault.key,
+            policy,
+            h,
+            &Extra {
+                signature: Some(sig),
+                hybrid_signers: signers,
+            },
+        )
+    };
+    // H1 -> H2 needs both keys.
+    let ix = policy_ix(&env, POLICY_HYBRID, &h2, vec![h2]);
+    assert_eq!(
+        env.exec(&ix, &mut []),
+        custom(VaultError::HybridSignerMissing)
+    );
+    let ix = policy_ix(&env, POLICY_HYBRID, &h2, vec![h1]);
+    assert_eq!(
+        env.exec(&ix, &mut []),
+        custom(VaultError::HybridSignerMissing)
+    );
+    // Disabling hybrid through a CPI (with H forwarded) is refused.
+    let ix = policy_ix(&env, POLICY_MLDSA_ONLY, &Pubkey::default(), vec![h1]);
+    STACK_HEIGHT.with(|s| *s.borrow_mut() = 2);
+    assert_eq!(env.exec(&ix, &mut []), custom(VaultError::NotTopLevel));
+    STACK_HEIGHT.with(|s| *s.borrow_mut() = 1);
+    // Invalid combinations.
+    let ix = policy_ix(&env, POLICY_HYBRID, &Pubkey::default(), vec![h1]);
+    assert_eq!(env.exec(&ix, &mut []), custom(VaultError::InvalidPolicy));
+    let ix = policy_ix(&env, POLICY_MLDSA_ONLY, &h2, vec![h1]);
+    assert_eq!(env.exec(&ix, &mut []), custom(VaultError::InvalidPolicy));
+    let ix = policy_ix(&env, 7, &h2, vec![h1]);
+    assert_eq!(env.exec(&ix, &mut []), custom(VaultError::InvalidPolicy));
+    assert_eq!(env.nonce(), 1);
+    let ix = policy_ix(&env, POLICY_HYBRID, &h2, vec![h1, h2]);
+    env.exec(&ix, &mut []).unwrap();
+    assert_eq!(&env.vault.data[OFF_HYBRID..OFF_HYBRID + 32], h2.as_ref());
+    assert_eq!(env.nonce(), 2);
+}

@@ -45,11 +45,20 @@
 //! SetPolicy     payload = policy (u8) || hybrid_ed25519 (32)
 //! ```
 //!
-//! `cluster_id` is the value stored in the vault account (offset
-//! [`crate::state::off_cluster_id`]); `Create` copies it from the program's
-//! build-time [`crate::CLUSTER_ID`] = [`cluster_id`]`(cluster name)`. A
-//! signature made for one cluster therefore never verifies on another cluster
-//! even when the program id and the vault address are the same.
+//! On chain, the program verifies against the `cluster_id` stored in the vault
+//! account (offset [`crate::state::off_cluster_id`]), which `Create` copied
+//! from the program's build-time cluster:
+//! [`cluster_id`]`(`[`crate::CLUSTER_NAME`]`)`. A signature made for one
+//! cluster therefore never verifies on another cluster even when the program
+//! id and the vault address are the same.
+//!
+//! **Signing clients must derive `cluster_id` locally** from the cluster the
+//! user selected (`cluster_id("x1-mainnet")`, ...) and must **refuse to sign**
+//! if the vault account's stored `cluster_id` differs — never sign with the
+//! value read from the account. Account data comes from an RPC node that may
+//! be hostile or pointed at the wrong cluster; signing whatever it returns
+//! would let it obtain, e.g., a mainnet-valid signature from a wallet that
+//! believes it is on testnet. [`signing_cluster_id`] implements this check.
 
 use solana_program::{
     instruction::{AccountMeta, Instruction},
@@ -89,8 +98,38 @@ pub fn prepare(program_id: &Pubkey, vault: &Pubkey, row_mask: u8) -> Instruction
     }
 }
 
-/// Build the signed message for an action. `cluster_id` is the vault's
-/// stored cluster id (see [`cluster_id`]).
+/// Error from [`signing_cluster_id`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClusterCheckError {
+    /// The account data is not an initialized vault (version 2).
+    NotAVault,
+    /// The vault belongs to another cluster than the one the user selected.
+    Mismatch {
+        expected: [u8; 32],
+        stored: [u8; 32],
+    },
+}
+
+/// The `cluster_id` to sign with: derived locally from `cluster_name` (the
+/// cluster the user selected) and returned only if it equals the id stored
+/// in `vault_data`. Clients must not sign when this returns an error.
+pub fn signing_cluster_id(
+    vault_data: &[u8],
+    cluster_name: &str,
+) -> Result<[u8; 32], ClusterCheckError> {
+    let expected = cluster_id(cluster_name);
+    let view =
+        crate::state::VaultView::new(vault_data).map_err(|_| ClusterCheckError::NotAVault)?;
+    let mut stored = [0u8; 32];
+    stored.copy_from_slice(view.cluster_id());
+    if stored != expected {
+        return Err(ClusterCheckError::Mismatch { expected, stored });
+    }
+    Ok(expected)
+}
+
+/// Build the signed message for an action. `cluster_id` must be derived
+/// locally from the selected cluster (see [`signing_cluster_id`]).
 pub fn signed_message(
     cluster_id: &[u8; 32],
     vault: &Pubkey,

@@ -13,7 +13,7 @@
 //! 52+N     32    seed_hash       sha256(parameter_set || initial pubkey): the
 //!                                PDA seed, kept so the address survives rotation
 //! 84+N     32    cluster_id      written by Create from the program's build-time
-//!                                cluster ([`crate::CLUSTER_ID`]); part of every
+//!                                cluster ([`crate::CLUSTER_NAME`]); part of every
 //!                                signed message (cross-cluster replay protection)
 //! 116+N    1     cache_flags     bit 0: tr + NTT(t1) ready; bit 1+r: row r of Â ready
 //! 117+N    3     reserved

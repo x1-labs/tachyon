@@ -11,7 +11,7 @@
 //! public matrix `Â = ExpandA(rho)` needs ~80 of them (~1M CU) and
 //! `tr = H(pk)` ~10 more, which together with the NTTs exceeds the 1.4M CU
 //! transaction limit. Everything that depends only on the public key is
-//! therefore precomputed once and stored next to the key ([`KeyCache`]):
+//! therefore precomputed once and stored next to the key (the vault's key cache, see [`crate::state`]):
 //!
 //! ```text
 //! offset  size    field

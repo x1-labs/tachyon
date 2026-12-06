@@ -67,6 +67,19 @@ pub const CLUSTER_NAME: &str = match option_env!("X1_MLDSA_VAULT_CLUSTER") {
     None => "x1-localnet",
 };
 
+/// A usable cluster name: non-empty, no leading/trailing whitespace (an
+/// unset shell variable expanded into `X1_MLDSA_VAULT_CLUSTER=""` must not
+/// silently give every such build the same cluster id).
+pub const fn is_valid_cluster_name(name: &str) -> bool {
+    let b = name.as_bytes();
+    !b.is_empty() && !b[0].is_ascii_whitespace() && !b[b.len() - 1].is_ascii_whitespace()
+}
+
+const _: () = assert!(
+    is_valid_cluster_name(CLUSTER_NAME),
+    "X1_MLDSA_VAULT_CLUSTER must be non-empty without leading/trailing whitespace"
+);
+
 /// Largest account a program may allocate through a CPI (and the largest
 /// growth of an account within one instruction).
 pub const MAX_PERMITTED_DATA_INCREASE: usize = 10 * 1024;
@@ -264,7 +277,12 @@ fn refresh_key_cache(d: &mut [u8], pk_len: usize) {
 fn process_prepare(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
     let vault = account(accounts, 0)?;
     check_vault(program_id, vault)?;
-    let &row_mask = data.first().ok_or(VaultError::InvalidInstruction)?;
+    let &[row_mask] = data else {
+        return Err(VaultError::InvalidInstruction.into());
+    };
+    if row_mask & !PREPARE_ALL_ROWS != 0 {
+        return Err(VaultError::InvalidInstruction.into());
+    }
     let (pk_len, full) = {
         let d = vault.try_borrow_data()?;
         let v = VaultView::new(&d)?;
@@ -458,7 +476,9 @@ fn process_transfer_token(
         return Err(VaultError::InvalidAccount.into());
     }
     // A self-transfer is a no-op for SPL Token that would only burn the nonce.
-    if source.key == dest.key {
+    // Writability is checked here, before the ~0.7M CU verification, instead
+    // of failing later inside the token program.
+    if source.key == dest.key || !source.is_writable || !dest.is_writable {
         return Err(VaultError::InvalidAccount.into());
     }
     let (mode, rest) = split_mode(data)?;

@@ -24,9 +24,14 @@ effort; maintainers must deploy under a key they control).
   the vault by `Create`, and part of every signed message. The same program id and the same ML-DSA key
   give the same vault address on every cluster, so without it a signature published on testnet could be
   replayed on mainnet. The genesis hash is not available to programs, hence the build-time name; the SBF
-  build fails if the variable is not set, and **every cluster must be built with a distinct name**. The
-  vault keeps the id it was created with (a later upgrade with a different name does not change existing
-  vaults). A chain fork that keeps the same program and name is not distinguished.
+  build fails if the variable is not set, is empty or has leading/trailing whitespace, and **every cluster
+  must be built with a distinct name**. The vault keeps the id it was created with (a later upgrade with a
+  different name does not change existing vaults). A chain fork that keeps the same program and name is not
+  distinguished.
+  **Signing clients must derive `cluster_id` locally** from the cluster the user selected and **refuse to
+  sign** if the vault's stored `cluster_id` differs (`instruction::signing_cluster_id`); never sign with
+  the value read from the account (a hostile or misconfigured RPC could otherwise obtain, for example, a
+  mainnet-valid signature from a wallet that believes it is on testnet).
 * **Key rotation:** `RotateKey` (signed by the current key) stores a new key and increments `rotation`.
   The vault address does not change.
 * **Optional hybrid policy:** `SetPolicy` can require that an Ed25519 key also signs every transaction that
@@ -52,7 +57,11 @@ effort; maintainers must deploy under a key they control).
 | 4 | `SetPolicy` | policy ‖ hybrid Ed25519 key | fee payer (s), vault (w) |
 | 5 | `Prepare` | – (permissionless; fills the key cache) | vault (w) |
 
-`TransferToken` rejects `source == destination` (a no-op that would only consume the nonce).
+`TransferToken` rejects `source == destination` (a no-op that would only consume the nonce) and requires
+`source` and `destination` to be writable before verifying. Token-2022 is supported only for mints **without a
+transfer hook**: the vault passes just the four `TransferChecked` accounts, so a mint with the Transfer Hook
+extension (which needs extra accounts) fails in the token program. `Prepare` takes exactly one byte (row mask
+`0x00..=0x0f`).
 
 Instruction data is `tag | mode | fields | signature`; see `src/instruction.rs` for the exact layout, the
 account layout in `src/state.rs`, and client builders (`instruction::transfer`, `instruction::signed_message`,
