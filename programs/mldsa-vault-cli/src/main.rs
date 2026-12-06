@@ -1,7 +1,7 @@
 //! End-to-end localnet driver for the ML-DSA vault program.
 //!
 //! ```text
-//! mldsa-vault-e2e --url http://127.0.0.1:38899 --out-dir DIR [--program-id ID] [--cu-limit N]
+//! mldsa-vault-e2e --url http://127.0.0.1:38899 --out-dir DIR [--program-id ID] [--cu-limit N] [--rollback create|finish]
 //! ```
 //!
 //! Generates throwaway keys, airdrops a throwaway Ed25519 fee payer, and runs
@@ -11,12 +11,18 @@
 //!
 //! 1. create a vault for ML-DSA key A, fund it
 //! 2. transfer XNT out with a valid ML-DSA signature
-//! 3. bad signature -> rejected
+//! 3. bad signature / other key / swapped destination / signature for another
+//!    cluster id -> rejected
 //! 4. replay of the step-2 instruction (new tx, same ML-DSA sig) -> rejected
 //! 5. rotate A -> B; old key rejected, new key accepted
 //! 6. hybrid policy (Ed25519 H + ML-DSA): without H rejected, with H accepted
-//! 7. SPL token transfer out of a vault-owned token account
+//! 7. SPL token transfer out of a vault-owned token account; swapped source
+//!    token account and source == destination rejected; replay rejected
 //! 8. precompile-introspection mode: measured; does not fit in 4096 bytes
+//!
+//! Every failing step must fail with the expected program error
+//! (`Custom(n)`) or RPC rejection, balances are checked after every transfer,
+//! and the process exits non-zero unless every step passed.
 
 use {
     base64::{Engine, engine::general_purpose::STANDARD as B64},
@@ -131,6 +137,9 @@ impl MlDsaKey {
     fn random() -> Self {
         let mut seed = [0u8; 32];
         rand::thread_rng().fill_bytes(&mut seed);
+        Self::from_seed(seed)
+    }
+    fn from_seed(seed: [u8; 32]) -> Self {
         let sk = SigningKey::<MlDsa44>::from_seed(&seed.into());
         let pk = sk.as_ref().to_bytes().to_vec();
         Self { sk, pk }
@@ -145,6 +154,33 @@ impl MlDsaKey {
     }
 }
 
+/// Expected outcome of a transaction.
+#[derive(Clone, Copy, Debug)]
+enum Expect {
+    Ok,
+    /// Lands on chain and fails with `InstructionError(_, Custom(n))`.
+    Custom(u32),
+    /// Refused by RPC before execution (e.g. larger than 4096 bytes).
+    RpcRejected,
+}
+
+impl Expect {
+    fn label(self) -> String {
+        match self {
+            Expect::Ok => "ok".into(),
+            Expect::Custom(n) => format!("Custom({n})"),
+            Expect::RpcRejected => "rpc rejected".into(),
+        }
+    }
+}
+
+// Vault error codes (x1_mldsa_vault::error::VaultError).
+const E_ALREADY_INITIALIZED: u32 = 3;
+const E_SIGNATURE_INVALID: u32 = 5;
+const E_HYBRID_SIGNER_MISSING: u32 = 7;
+const E_INVALID_ACCOUNT: u32 = 10;
+const E_CACHE_NOT_READY: u32 = 13;
+
 struct Ctx {
     rpc: Rpc,
     program: Pubkey,
@@ -158,7 +194,7 @@ impl Ctx {
     fn send(
         &mut self,
         step: &str,
-        expect_ok: bool,
+        expect: Expect,
         ixs: &[Instruction],
         extra_signers: &[&Keypair],
     ) -> bool {
@@ -183,12 +219,13 @@ impl Ctx {
             "sendTransaction",
             json!([B64.encode(&wire), {"encoding": "base64", "skipPreflight": true, "maxRetries": 5}]),
         );
-        let mut rec =
-            json!({"step": step, "expect": if expect_ok {"ok"} else {"err"}, "size": size});
+        let mut rec = json!({"step": step, "expect": expect.label(), "size": size});
+        let mut rpc_rejected = false;
         let ok = match sent {
             Err(e) => {
                 rec["ok"] = json!(false);
                 rec["err"] = json!(format!("rpc rejected: {e}"));
+                rpc_rejected = true;
                 false
             }
             Ok(sig) => {
@@ -217,7 +254,12 @@ impl Ctx {
                 ok
             }
         };
-        let pass = ok == expect_ok;
+        let custom = rec["err"]["InstructionError"][1]["Custom"].as_u64();
+        let pass = match expect {
+            Expect::Ok => ok,
+            Expect::Custom(n) => !ok && custom == Some(n as u64),
+            Expect::RpcRejected => rpc_rejected,
+        };
         rec["pass"] = json!(pass);
         println!(
             "{} {:<44} size={:<5} ok={:<5} cu={} fee={} sig={} err={}",
@@ -240,11 +282,32 @@ impl Ctx {
             let ix = vix::prepare(&self.program, vault, mask);
             self.send(
                 &format!("prepare key cache {label} ({when})"),
-                true,
+                Expect::Ok,
                 &[ix],
                 &[],
             );
         }
+    }
+
+    /// Record a state check (no transaction) as a result row.
+    fn check(&mut self, step: &str, pass: bool, detail: String) {
+        println!(
+            "{} {:<44} {detail}",
+            if pass { "PASS" } else { "FAIL" },
+            step
+        );
+        self.results
+            .push(json!({"step": step, "expect": "check", "check": detail, "pass": pass}));
+    }
+
+    /// Cluster id stored in the vault (part of every signed message).
+    fn vault_cluster(&self, vault: &Pubkey) -> [u8; 32] {
+        let d = self.rpc.account_data(vault).expect("vault missing");
+        state::VaultView::new(&d)
+            .expect("vault layout")
+            .cluster_id()
+            .try_into()
+            .unwrap()
     }
 
     fn vault_nonce(&self, vault: &Pubkey) -> u64 {
@@ -322,6 +385,9 @@ fn main() {
     // Compute-unit limit for vault transactions (built-in verifier needs up to
     // ~1.07M for RotateKey; the syscall build ~20k).
     let mut cu_limit: u32 = 1_400_000;
+    // `--rollback create|finish`: two-phase check of switching the program
+    // from the `syscall` build back to the built-in verifier (see `rollback`).
+    let mut rollback: Option<String> = None;
     let args: Vec<String> = std::env::args().collect();
     let mut i = 1;
     while i < args.len() {
@@ -330,6 +396,7 @@ fn main() {
             "--out-dir" => out_dir = args[i + 1].clone(),
             "--program-id" => program = args[i + 1].clone(),
             "--cu-limit" => cu_limit = args[i + 1].parse().expect("--cu-limit"),
+            "--rollback" => rollback = Some(args[i + 1].clone()),
             a => panic!("unknown arg {a}"),
         }
         i += 2;
@@ -353,6 +420,9 @@ fn main() {
         results: vec![],
     };
     let fp = cx.payer.pubkey();
+    if let Some(phase) = rollback {
+        return rollback_check(&mut cx, &phase, &out_dir);
+    }
 
     // ---- 1. create + fund ----
     let key_a = MlDsaKey::random();
@@ -360,20 +430,26 @@ fn main() {
     println!("vault PDA: {vault}");
     cx.send(
         "create vault (key A)",
-        true,
+        Expect::Ok,
         &[vix::create(&program, &fp, 44, &key_a.pk)],
         &[],
     );
     cx.prepare(&vault, "after create");
+    let cluster = cx.vault_cluster(&vault);
+    println!(
+        "  vault cluster id: {} (x1-localnet = {})",
+        Hash::new_from_array(cluster),
+        Hash::new_from_array(vix::cluster_id("x1-localnet"))
+    );
     cx.send(
         "fund vault 10 XNT (system transfer)",
-        true,
+        Expect::Ok,
         &[system_transfer(&fp, &vault, 10 * LAMPORTS_PER_XNT)],
         &[],
     );
     cx.send(
         "create again (already initialized)",
-        false,
+        Expect::Custom(E_ALREADY_INITIALIZED),
         &[vix::create(&program, &fp, 44, &key_a.pk)],
         &[],
     );
@@ -383,6 +459,7 @@ fn main() {
     let amount = LAMPORTS_PER_XNT;
     let n = cx.vault_nonce(&vault);
     let msg = vix::signed_message(
+        &cluster,
         &vault,
         n,
         vix::TAG_TRANSFER,
@@ -402,16 +479,21 @@ fn main() {
     );
     cx.send(
         "transfer 1 XNT, valid ML-DSA sig (nonce 0)",
-        true,
+        Expect::Ok,
         &[good_ix.clone()],
         &[],
     );
     let dest_bal = cx.rpc.balance(&dest);
-    println!("  destination balance: {dest_bal}");
+    cx.check(
+        "destination received exactly 1 XNT",
+        dest_bal == amount,
+        format!("destination balance {dest_bal}"),
+    );
 
     // ---- 3. bad signature ----
     let n = cx.vault_nonce(&vault);
     let msg = vix::signed_message(
+        &cluster,
         &vault,
         n,
         vix::TAG_TRANSFER,
@@ -421,7 +503,7 @@ fn main() {
     bad[100] ^= 0x01;
     cx.send(
         "transfer, tampered ML-DSA sig",
-        false,
+        Expect::Custom(E_SIGNATURE_INVALID),
         &[vix::transfer(
             &program,
             &fp,
@@ -439,7 +521,7 @@ fn main() {
     let key_x = MlDsaKey::random();
     cx.send(
         "transfer, sig by a different ML-DSA key",
-        false,
+        Expect::Custom(E_SIGNATURE_INVALID),
         &[vix::transfer(
             &program,
             &fp,
@@ -457,7 +539,7 @@ fn main() {
     let other_dest = Keypair::new().pubkey();
     cx.send(
         "transfer, valid sig but destination swapped",
-        false,
+        Expect::Custom(E_SIGNATURE_INVALID),
         &[vix::transfer(
             &program,
             &fp,
@@ -472,13 +554,48 @@ fn main() {
         &[],
     );
 
+    // Signed for another cluster (same vault address, nonce and action):
+    // what a signature observed on testnet would look like here.
+    let testnet_msg = vix::signed_message(
+        &vix::cluster_id("x1-testnet"),
+        &vault,
+        n,
+        vix::TAG_TRANSFER,
+        &vix::transfer_payload(&dest, amount),
+    );
+    cx.send(
+        "transfer signed for cluster x1-testnet",
+        Expect::Custom(E_SIGNATURE_INVALID),
+        &[vix::transfer(
+            &program,
+            &fp,
+            &vault,
+            &dest,
+            amount,
+            &vix::Extra {
+                signature: Some(key_a.sign(&testnet_msg)),
+                ..Default::default()
+            },
+        )],
+        &[],
+    );
+    let bal = cx.rpc.balance(&dest);
+    cx.check(
+        "rejected transfers moved nothing",
+        bal == amount && cx.vault_nonce(&vault) == 1,
+        format!(
+            "destination balance {bal}, nonce {}",
+            cx.vault_nonce(&vault)
+        ),
+    );
+
     // ---- 4. replay ----
     // Same vault instruction (nonce-0 signature) in a new transaction: a
     // fresh fee payer makes the tx signature differ, so it is not deduped.
     let relayer = Keypair::new();
     cx.send(
         "fund relayer (second throwaway fee payer)",
-        true,
+        Expect::Ok,
         &[system_transfer(&fp, &relayer.pubkey(), LAMPORTS_PER_XNT)],
         &[],
     );
@@ -487,7 +604,7 @@ fn main() {
     let main_payer = std::mem::replace(&mut cx.payer, relayer);
     cx.send(
         "replay nonce-0 transfer (relayer fee payer)",
-        false,
+        Expect::Custom(E_SIGNATURE_INVALID),
         &[replay_ix],
         &[],
     );
@@ -496,6 +613,7 @@ fn main() {
     // A legitimate transfer paid by the relayer (fee payer holds no vault funds).
     let n = cx.vault_nonce(&vault);
     let msg = vix::signed_message(
+        &cluster,
         &vault,
         n,
         vix::TAG_TRANSFER,
@@ -513,13 +631,19 @@ fn main() {
         },
     );
     let main_payer = std::mem::replace(&mut cx.payer, relayer);
-    cx.send("transfer 1 XNT paid by relayer (nonce 1)", true, &[ix], &[]);
+    cx.send(
+        "transfer 1 XNT paid by relayer (nonce 1)",
+        Expect::Ok,
+        &[ix],
+        &[],
+    );
     cx.payer = main_payer;
 
     // ---- 5. rotate ----
     let key_b = MlDsaKey::random();
     let n = cx.vault_nonce(&vault);
     let msg = vix::signed_message(
+        &cluster,
         &vault,
         n,
         vix::TAG_ROTATE_KEY,
@@ -527,7 +651,7 @@ fn main() {
     );
     cx.send(
         "rotate key A -> B (signed by A)",
-        true,
+        Expect::Ok,
         &[vix::rotate_key(
             &program,
             &fp,
@@ -554,6 +678,7 @@ fn main() {
     );
     let n = cx.vault_nonce(&vault);
     let msg = vix::signed_message(
+        &cluster,
         &vault,
         n,
         vix::TAG_TRANSFER,
@@ -561,7 +686,7 @@ fn main() {
     );
     cx.send(
         "transfer signed by OLD key A after rotation",
-        false,
+        Expect::Custom(E_SIGNATURE_INVALID),
         &[vix::transfer(
             &program,
             &fp,
@@ -577,7 +702,7 @@ fn main() {
     );
     cx.send(
         "transfer signed by NEW key B",
-        true,
+        Expect::Ok,
         &[vix::transfer(
             &program,
             &fp,
@@ -596,6 +721,7 @@ fn main() {
     let hybrid = Keypair::new();
     let n = cx.vault_nonce(&vault);
     let msg = vix::signed_message(
+        &cluster,
         &vault,
         n,
         vix::TAG_SET_POLICY,
@@ -603,7 +729,7 @@ fn main() {
     );
     cx.send(
         "set policy hybrid (B signs, Ed25519 H co-signs)",
-        true,
+        Expect::Ok,
         &[vix::set_policy(
             &program,
             &fp,
@@ -619,6 +745,7 @@ fn main() {
     );
     let n = cx.vault_nonce(&vault);
     let msg = vix::signed_message(
+        &cluster,
         &vault,
         n,
         vix::TAG_TRANSFER,
@@ -627,7 +754,7 @@ fn main() {
     let sig_b = key_b.sign(&msg);
     cx.send(
         "hybrid: transfer with ML-DSA only (no Ed25519)",
-        false,
+        Expect::Custom(E_HYBRID_SIGNER_MISSING),
         &[vix::transfer(
             &program,
             &fp,
@@ -643,7 +770,7 @@ fn main() {
     );
     cx.send(
         "hybrid: transfer with ML-DSA + Ed25519 H",
-        true,
+        Expect::Ok,
         &[vix::transfer(
             &program,
             &fp,
@@ -659,6 +786,7 @@ fn main() {
     );
     let n = cx.vault_nonce(&vault);
     let msg = vix::signed_message(
+        &cluster,
         &vault,
         n,
         vix::TAG_SET_POLICY,
@@ -666,7 +794,7 @@ fn main() {
     );
     cx.send(
         "set policy back to ML-DSA only (B + H)",
-        true,
+        Expect::Ok,
         &[vix::set_policy(
             &program,
             &fp,
@@ -685,6 +813,7 @@ fn main() {
     let token_program = Pubkey::from_str(TOKEN_PROGRAM).unwrap();
     let mint = Keypair::new();
     let vault_token = Keypair::new();
+    let vault_token2 = Keypair::new();
     let dest_token = Keypair::new();
     let recipient = Keypair::new().pubkey();
     let mint_rent = cx.rpc.rent(82);
@@ -707,8 +836,8 @@ fn main() {
     let mut mint_to = vec![7u8];
     mint_to.extend_from_slice(&1_000_000_000u64.to_le_bytes());
     let token_ok = cx.send(
-        "token setup: mint + vault token acct + dest acct + mint_to",
-        true,
+        "token setup: mint + 2 vault token accts + dest acct + mint_to",
+        Expect::Ok,
         &[
             system_create(&fp, &mint.pubkey(), mint_rent, 82, &token_program),
             Instruction {
@@ -718,6 +847,8 @@ fn main() {
             },
             system_create(&fp, &vault_token.pubkey(), acct_rent, 165, &token_program),
             init_account(&vault_token.pubkey(), &vault),
+            system_create(&fp, &vault_token2.pubkey(), acct_rent, 165, &token_program),
+            init_account(&vault_token2.pubkey(), &vault),
             system_create(&fp, &dest_token.pubkey(), acct_rent, 165, &token_program),
             init_account(&dest_token.pubkey(), &recipient),
             Instruction {
@@ -727,68 +858,107 @@ fn main() {
                     AccountMeta::new(vault_token.pubkey(), false),
                     AccountMeta::new_readonly(fp, true),
                 ],
+                data: mint_to.clone(),
+            },
+            Instruction {
+                program_id: token_program,
+                accounts: vec![
+                    AccountMeta::new(mint.pubkey(), false),
+                    AccountMeta::new(vault_token2.pubkey(), false),
+                    AccountMeta::new_readonly(fp, true),
+                ],
                 data: mint_to,
             },
         ],
-        &[&mint, &vault_token, &dest_token],
+        &[&mint, &vault_token, &vault_token2, &dest_token],
     );
+    let token_balance = |cx: &Ctx, acct: &Pubkey| -> u64 {
+        let d = cx.rpc.account_data(acct).unwrap();
+        u64::from_le_bytes(d[64..72].try_into().unwrap())
+    };
     if token_ok {
         let amount = 250_000_000u64;
         let n = cx.vault_nonce(&vault);
         let payload = vix::transfer_token_payload(
             &token_program,
             &mint.pubkey(),
+            &vault_token.pubkey(),
             &dest_token.pubkey(),
             amount,
         );
-        let msg = vix::signed_message(&vault, n, vix::TAG_TRANSFER_TOKEN, &payload);
-        cx.send(
-            "token transfer 250 (6 dp) from vault, key B",
-            true,
-            &[vix::transfer_token(
+        let msg = vix::signed_message(&cluster, &vault, n, vix::TAG_TRANSFER_TOKEN, &payload);
+        let sig = key_b.sign(&msg);
+        let token_ix = |source: &Pubkey, dest: &Pubkey| {
+            vix::transfer_token(
                 &program,
                 &fp,
                 &vault,
                 &token_program,
                 &mint.pubkey(),
-                &vault_token.pubkey(),
-                &dest_token.pubkey(),
+                source,
+                dest,
                 amount,
                 &vix::Extra {
-                    signature: Some(key_b.sign(&msg)),
+                    signature: Some(sig.clone()),
                     ..Default::default()
                 },
-            )],
+            )
+        };
+        // A relayer points the signed transfer at the vault's other token
+        // account: the source is part of the signed message.
+        cx.send(
+            "token transfer, source swapped to 2nd vault acct",
+            Expect::Custom(E_SIGNATURE_INVALID),
+            &[token_ix(&vault_token2.pubkey(), &dest_token.pubkey())],
             &[],
         );
-        let d = cx.rpc.account_data(&dest_token.pubkey()).unwrap();
-        let bal = u64::from_le_bytes(d[64..72].try_into().unwrap());
-        println!("  dest token balance: {bal}");
+        cx.send(
+            "token transfer, source == destination",
+            Expect::Custom(E_INVALID_ACCOUNT),
+            &[token_ix(&vault_token2.pubkey(), &vault_token2.pubkey())],
+            &[],
+        );
+        cx.send(
+            "token transfer 250 (6 dp) from vault, key B",
+            Expect::Ok,
+            &[token_ix(&vault_token.pubkey(), &dest_token.pubkey())],
+            &[],
+        );
+        let (b_dest, b1, b2) = (
+            token_balance(&cx, &dest_token.pubkey()),
+            token_balance(&cx, &vault_token.pubkey()),
+            token_balance(&cx, &vault_token2.pubkey()),
+        );
+        cx.check(
+            "token balances: 250 moved from signed source only",
+            (b_dest, b1, b2) == (amount, 1_000_000_000 - amount, 1_000_000_000),
+            format!("dest {b_dest}, vault acct 1 {b1}, vault acct 2 {b2}"),
+        );
         // Replay of the token transfer.
         cx.send(
             "token transfer replay (same sig)",
-            false,
-            &[vix::transfer_token(
-                &program,
-                &fp,
-                &vault,
-                &token_program,
-                &mint.pubkey(),
-                &vault_token.pubkey(),
-                &dest_token.pubkey(),
-                amount,
-                &vix::Extra {
-                    signature: Some(key_b.sign(&msg)),
-                    ..Default::default()
-                },
-            )],
+            Expect::Custom(E_SIGNATURE_INVALID),
+            &[token_ix(&vault_token.pubkey(), &dest_token.pubkey())],
             &[],
+        );
+    } else {
+        cx.check(
+            "token steps",
+            false,
+            "token setup failed; token steps skipped".into(),
         );
     }
 
     // ---- 8. precompile-introspection mode (size check) ----
+    let bal = cx.rpc.balance(&dest);
+    cx.check(
+        "destination received 4 XNT in total",
+        bal == 4 * amount,
+        format!("destination balance {bal}"),
+    );
     let n = cx.vault_nonce(&vault);
     let msg = vix::signed_message(
+        &cluster,
         &vault,
         n,
         vix::TAG_TRANSFER,
@@ -797,7 +967,7 @@ fn main() {
     let sig_b = key_b.sign(&msg);
     cx.send(
         "precompile mode transfer (pk+sig+msg inline)",
-        false,
+        Expect::RpcRejected,
         &[
             mldsa_precompile_ix(&key_b.pk, &sig_b, &msg),
             vix::transfer(&program, &fp, &vault, &dest, amount, &vix::Extra::default()),
@@ -863,4 +1033,135 @@ fn main() {
     std::fs::write(format!("{out_dir}/results-table.md"), &md).unwrap();
     println!("\nvault {vault}: balance {final_vault}, destination {dest}: {final_dest}");
     println!("all_pass = {}", summary["all_pass"]);
+    if summary["all_pass"] != json!(true) {
+        std::process::exit(1);
+    }
+}
+
+/// Rollback check, run in two phases around a program upgrade:
+///
+/// 1. `--rollback create` with the `--features syscall` build deployed: create
+///    a vault (its cache flags stay 0 under that build), Prepare, fund; the
+///    key seed and vault go to `<out-dir>/rollback-state.json`.
+/// 2. Redeploy the default (built-in verifier) build, then `--rollback
+///    finish`: an action fails with CacheNotReady, the usual two `Prepare`
+///    transactions rebuild the whole cache (including tr / NTT(t1)), and a
+///    transfer succeeds.
+fn rollback_check(cx: &mut Ctx, phase: &str, out_dir: &str) {
+    let program = cx.program;
+    let fp = cx.payer.pubkey();
+    let state_path = format!("{out_dir}/rollback-state.json");
+    let flags_of = |cx: &Ctx, vault: &Pubkey| -> u8 {
+        let d = cx.rpc.account_data(vault).unwrap();
+        d[state::off_cache_flags(1312)]
+    };
+    match phase {
+        "create" => {
+            let mut seed = [0u8; 32];
+            rand::thread_rng().fill_bytes(&mut seed);
+            let key = MlDsaKey::from_seed(seed);
+            let (vault, _) = vix::vault_address(&program, 44, &key.pk);
+            cx.send(
+                "rollback: create vault (syscall build)",
+                Expect::Ok,
+                &[vix::create(&program, &fp, 44, &key.pk)],
+                &[],
+            );
+            cx.prepare(&vault, "syscall build");
+            cx.send(
+                "rollback: fund vault 2 XNT",
+                Expect::Ok,
+                &[system_transfer(&fp, &vault, 2 * LAMPORTS_PER_XNT)],
+                &[],
+            );
+            let flags = flags_of(cx, &vault);
+            let len = cx.rpc.account_data(&vault).unwrap().len();
+            cx.check(
+                "rollback: syscall build left cache flags 0, full size",
+                flags == 0 && len == state::account_size(44).unwrap(),
+                format!("cache_flags {flags:#04x}, data_len {len}"),
+            );
+            std::fs::write(
+                &state_path,
+                json!({"seed": bs58::encode(seed).into_string(), "vault": vault.to_string()})
+                    .to_string(),
+            )
+            .unwrap();
+        }
+        "finish" => {
+            let st: Value =
+                serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
+            let seed: [u8; 32] = bs58::decode(st["seed"].as_str().unwrap())
+                .into_vec()
+                .unwrap()
+                .try_into()
+                .unwrap();
+            let key = MlDsaKey::from_seed(seed);
+            let vault = Pubkey::from_str(st["vault"].as_str().unwrap()).unwrap();
+            let cluster = cx.vault_cluster(&vault);
+            let dest = Keypair::new().pubkey();
+            let transfer = |cx: &Ctx| {
+                let n = cx.vault_nonce(&vault);
+                let msg = vix::signed_message(
+                    &cluster,
+                    &vault,
+                    n,
+                    vix::TAG_TRANSFER,
+                    &vix::transfer_payload(&dest, LAMPORTS_PER_XNT),
+                );
+                vix::transfer(
+                    &program,
+                    &fp,
+                    &vault,
+                    &dest,
+                    LAMPORTS_PER_XNT,
+                    &vix::Extra {
+                        signature: Some(key.sign(&msg)),
+                        ..Default::default()
+                    },
+                )
+            };
+            let ix = transfer(cx);
+            cx.send(
+                "rollback: transfer before Prepare (built-in)",
+                Expect::Custom(E_CACHE_NOT_READY),
+                &[ix],
+                &[],
+            );
+            cx.prepare(&vault, "after rollback");
+            let flags = flags_of(cx, &vault);
+            cx.check(
+                "rollback: cache rebuilt (flags 0x1f)",
+                flags == state::CACHE_READY,
+                format!("cache_flags {flags:#04x}"),
+            );
+            let ix = transfer(cx);
+            cx.send(
+                "rollback: transfer 1 XNT (built-in verifier)",
+                Expect::Ok,
+                &[ix],
+                &[],
+            );
+            let bal = cx.rpc.balance(&dest);
+            cx.check(
+                "rollback: destination received 1 XNT",
+                bal == LAMPORTS_PER_XNT,
+                format!("destination balance {bal}"),
+            );
+        }
+        p => panic!("--rollback create|finish, got {p}"),
+    }
+    let all_pass = cx.results.iter().all(|r| r["pass"] == json!(true));
+    std::fs::write(
+        format!("{out_dir}/rollback-{phase}.json"),
+        serde_json::to_string_pretty(
+            &json!({"phase": phase, "all_pass": all_pass, "transactions": cx.results}),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    println!("all_pass = {all_pass}");
+    if !all_pass {
+        std::process::exit(1);
+    }
 }
