@@ -51,10 +51,15 @@ mldsa-cli verify-send --url http://127.0.0.1:18899 --key mldsa-key.json --payer 
 mldsa-cli hybrid-send --url http://127.0.0.1:18899 --key mldsa-key.json --ed25519 ed.json \
     --payer payer.json --msg-hex 78312d6d6c647361
 
-# Vault (program BRh9YB57t4HBQtUnyd8F1B24TLXVziexFdeoMnQ88cJm)
-mldsa-cli vault show    --url http://127.0.0.1:38899 --key mldsa-key.json
-mldsa-cli vault message --key mldsa-key.json --nonce 0 transfer --to <PUBKEY> --lamports 1000
-mldsa-cli vault create|transfer|transfer-token|rotate|set-policy --url .. --payer payer.json --key mldsa-key.json ...
+# Vault (program BRh9YB57t4HBQtUnyd8F1B24TLXVziexFdeoMnQ88cJm; format: pq-vault notes/vault-ix.md)
+mldsa-cli vault create   --url http://127.0.0.1:38899 --payer payer.json --key mldsa-key.json [--fund LAMPORTS]
+mldsa-cli vault show     --url http://127.0.0.1:38899 --key mldsa-key.json [--vault ADDR]
+mldsa-cli vault transfer --url .. --payer payer.json --key mldsa-key.json --to <PUBKEY> --lamports N
+mldsa-cli vault transfer-token --url .. --payer payer.json --key mldsa-key.json --mint <MINT> \
+    --dest-ata <TOKEN ACCOUNT> --amount N [--token-program ..] [--source <vault token account, default: vault ATA>]
+mldsa-cli vault rotate   --url .. --payer payer.json --key old.json --new-key new.json
+mldsa-cli vault set-policy --url .. --payer payer.json --key mldsa-key.json --policy 1 --new-hybrid ed.json
+mldsa-cli vault message  --key mldsa-key.json --nonce 0 transfer --to <PUBKEY> --lamports 1000   # bytes to sign (hex)
 
 # Native ML-DSA accounts (enable_mldsa_accounts)
 mldsa-cli account airdrop  --url http://127.0.0.1:48899 --key mldsa-key.json --lamports 1000000000
@@ -85,13 +90,33 @@ Options shared by `verify-send` and `hybrid-send`:
 instruction 0, at `message_instruction_index = 0`. If the transaction is larger than 4096 bytes, the CLI refuses to
 build it and prints how many bytes it is over.
 
-## Status of the vault and account commands
+## Vault commands
 
-- `vault-address`, `native-address`, `vault message` and `vault show` work now. They use the derivations and layouts
-  in `notes/INTERFACES.md`.
-- `vault create|transfer|transfer-token|rotate|set-policy` and `account transfer` print the derived address, then
-  exit with `not yet implemented`. They will be wired up once the vault program publishes its instruction encoding and
-  the native-account work publishes its wire format.
+All vault actions read the vault account over RPC to get the nonce and the current key. They refuse to run if
+`--key` is not the key stored in the vault. They sign the message
+`b"x1-mldsa-vault-v1" || vault || nonce || tag || payload` with an empty context and send it in **inline** mode,
+where the 2420-byte signature sits inside the vault instruction.
+
+- `--mode precompile` builds a separate `MLDSASigVerify` instruction instead. No action fits in 4096 bytes this way
+  today, so the CLI refuses to send it and prints how many bytes it is over.
+- **After a key rotation, the vault address stays the same, but it can no longer be derived from the new key.** Pass
+  `--vault ADDR` to every command that needs the address. `vault-address --key <initial key>` prints it.
+- Hybrid vaults (policy 1) need `--hybrid ed.json` as a co-signer. `set-policy --policy 1` also needs
+  `--new-hybrid ed.json`, and that key must co-sign too.
+- `--nonce N` signs with a different nonce than the one on chain. Use it for replay tests.
+- Vault transactions default to a compute-unit limit of 1,400,000 and a loaded-data limit of 8 MiB.
+
+| tx (inline mode) | size |
+|---|---|
+| create | about 1.5 KB |
+| transfer | 2679 bytes (2776 with a hybrid co-signer) |
+| rotate | 3951 bytes |
+
+## Status of the account commands
+
+`account airdrop` and `native-address` work now. `account transfer` prints the native address and exits with
+`not yet implemented`. It will be wired up once the native-account work publishes its wire format
+(`notes/native-wire.md`).
 
 ## Smoke test
 
@@ -101,3 +126,10 @@ tools/mldsa-cli/scripts/smoke.sh http://127.0.0.1:18899 /tmp/mldsa-smoke
 
 The script creates throwaway keys and airdrops to the payer. It then sends `verify-send` and `hybrid-send`, plus a
 `--tamper` version of each that must fail. Each result is appended to `results.jsonl`.
+
+```sh
+tools/mldsa-cli/scripts/vault-smoke.sh http://127.0.0.1:38899 /tmp/mldsa-vault-smoke
+```
+
+This runs create and fund, then a transfer, a replay with a stale nonce (must fail), a tampered signature (must fail),
+a key rotation, and a transfer signed with the new key.

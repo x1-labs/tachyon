@@ -46,8 +46,10 @@ instruction, so they appear only once in the transaction. With the default v1 co
 Low-level builders: `mldsaInstruction`, `ed25519InstructionReferencing`, `compileV1Message` and `signV1Transaction`.
 `compileV1Message` orders accounts the same way as `solana_message::v1::Message::try_compile`.
 
-Vault instructions (`vaultInstruction`) and native ML-DSA account transactions (`nativeAccountTransfer`) throw
-`not yet implemented` until the vault program and the native-account wire format are published.
+Vault: `vaultCreateInstruction`, `vaultInstruction` (inline or precompile mode), and `buildVaultActionTx`. The last
+one signs an inline-mode action. You pass the nonce yourself, from `decodeVaultAccount(await
+rpc.getAccountData(vault)).nonce`. `associatedTokenAddress` finds the vault's token account. Native ML-DSA account
+transactions (`nativeAccountTransfer`) throw `not yet implemented` until the native-account wire format is published.
 
 ## CLI
 

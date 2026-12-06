@@ -570,9 +570,91 @@ export async function readSolanaKeypair(path) {
 
 // --------------------------------------------------------------- stubs
 
-/** Vault program instructions: pending notes/vault-ix.md from the vault program. */
-export function vaultInstruction() {
-  throw new Error('not yet implemented: vault instruction encoding waits for pq-vault (notes/vault-ix.md)');
+export const INSTRUCTIONS_SYSVAR_ID = 'Sysvar1nstructions1111111111111111111111111';
+export const TOKEN_PROGRAM_ID = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+export const ATA_PROGRAM_ID = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
+export const VerifyMode = Object.freeze({ Inline: 0, Precompile: 1 });
+/** Vault txs run the ML-DSA verify in the program: give them a large budget. */
+export const VAULT_V1_CONFIG = Object.freeze({ computeUnitLimit: 1_400_000, loadedAccountsDataSizeLimit: 8 * 1024 * 1024 });
+
+export function associatedTokenAddress(owner, mint, tokenProgram = TOKEN_PROGRAM_ID) {
+  return findProgramAddress([addressBytes(owner), addressBytes(tokenProgram), addressBytes(mint)], ATA_PROGRAM_ID).address;
+}
+
+/** Vault `Create` (pq-vault/notes/vault-ix.md): payer(s,w) vault(w) system. */
+export function vaultCreateInstruction(payer, keypairOrPubkey, parameterSet = 44) {
+  const pk = keypairOrPubkey.publicKey ?? keypairOrPubkey;
+  const vault = vaultPda(parameterSet, pk).address;
+  return {
+    programId: VAULT_PROGRAM_ID,
+    accounts: [
+      { pubkey: payer, isSigner: true, isWritable: true },
+      { pubkey: vault, isSigner: false, isWritable: true },
+      { pubkey: SYSTEM_PROGRAM_ID, isSigner: false, isWritable: false },
+    ],
+    data: concatBytes(new Uint8Array([0, parameterSet]), pk),
+  };
+}
+
+/**
+ * Authorized vault instruction: data = tag | mode | body | [sig if inline].
+ * `signature` null/undefined selects precompile mode (instructions sysvar
+ * appended; caller adds the MLDSASigVerify instruction).
+ */
+export function vaultInstruction({ feePayer, vault, action, signature, tokenSource, hybridSigners = [] }) {
+  const accounts = [
+    { pubkey: feePayer, isSigner: true, isWritable: true },
+    { pubkey: vault, isSigner: false, isWritable: true },
+  ];
+  let body;
+  switch (action.type) {
+    case 'Transfer':
+      accounts.push({ pubkey: action.destination, isSigner: false, isWritable: true });
+      body = u64le(action.lamports);
+      break;
+    case 'TransferToken':
+      if (!tokenSource) throw new Error('TransferToken needs tokenSource (the vault-owned token account)');
+      accounts.push(
+        { pubkey: action.tokenProgram, isSigner: false, isWritable: false },
+        { pubkey: action.mint, isSigner: false, isWritable: false },
+        { pubkey: tokenSource, isSigner: false, isWritable: true },
+        { pubkey: action.destAta, isSigner: false, isWritable: true },
+      );
+      body = u64le(action.amount);
+      break;
+    default:
+      body = vaultActionPayload(action);
+  }
+  const inline = signature != null;
+  if (!inline) accounts.push({ pubkey: INSTRUCTIONS_SYSVAR_ID, isSigner: false, isWritable: false });
+  const fp = bs58encode(addressBytes(feePayer));
+  for (const h of hybridSigners) {
+    if (bs58encode(addressBytes(h)) !== fp) accounts.push({ pubkey: h, isSigner: true, isWritable: false });
+  }
+  return {
+    programId: VAULT_PROGRAM_ID,
+    accounts,
+    data: concatBytes(
+      new Uint8Array([VaultActionTag[action.type], inline ? VerifyMode.Inline : VerifyMode.Precompile]),
+      body,
+      inline ? signature : new Uint8Array(0),
+    ),
+  };
+}
+
+/**
+ * Sign and build an inline-mode vault action tx. `nonce` comes from the
+ * vault account (decodeVaultAccount(...).nonce). `hybrid` are Ed25519
+ * seeds/keypairs that co-sign (hybrid policy / SetPolicy).
+ */
+export function buildVaultActionTx({ payer, keypair, vault, nonce, action, tokenSource, hybrid = [], recentBlockhash, config = VAULT_V1_CONFIG }) {
+  const payerPub = ed25519.getPublicKey(payer.slice(0, 32));
+  const signature = keypair.sign(vaultSignedMessage(vault, nonce, action));
+  const hybridPubs = hybrid.map((h) => ed25519.getPublicKey(h.slice(0, 32)));
+  const ix = vaultInstruction({ feePayer: payerPub, vault, action, signature, tokenSource, hybridSigners: hybridPubs });
+  const msg = compileV1Message(payerPub, [ix], recentBlockhash, config);
+  const byKey = new Map([[bs58encode(payerPub), payer], ...hybrid.map((h, i) => [bs58encode(hybridPubs[i]), h])]);
+  return checkSize(signV1Transaction(msg, msg.accountKeys.slice(0, msg.numSigners).map((k) => byKey.get(k))));
 }
 
 /** Native ML-DSA account transactions: pending notes/native-wire.md. */

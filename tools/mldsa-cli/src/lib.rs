@@ -29,5 +29,9 @@ pub fn parse_parameter_set(value: u8) -> anyhow::Result<MlDsaParameterSet> {
 #[cfg(test)]
 pub(crate) mod test_vectors {
     pub const SEED_0_31_VAULT_PDA: &str = "BA62SPD7MHoDXByAyuQspM2GYZSHwVKbwrjNXEACc5Af";
+    /// Inline vault Transfer (payer seed [1;32], nonce 7, dest [3;32],
+    /// 1000 lamports, blockhash 4uQeVj5t…, CU 1.4M, loaded 8 MiB).
+    pub const VAULT_TRANSFER_WIRE_SHA256: &str =
+        "a09154019ee192b3d0dd68883fa1995c6495860bcf317eaa7e18480320200d91";
     pub const SEED_0_31_NATIVE_ADDRESS: &str = "34V9zBKdKLT65kXa6iRgzWTkzqegoWi4VpUbrp9Rrj2p";
 }

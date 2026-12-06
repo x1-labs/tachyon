@@ -167,27 +167,82 @@ pub fn build_hybrid_tx(
     build_v1(payer, &[mldsa_ix, ed_ix], recent_blockhash, opts)
 }
 
-/// Negative-test helper: flip one bit inside the ML-DSA signature of the
-/// first ML-DSA precompile instruction and re-sign with `payer`.
+/// Negative-test helper: flip one bit inside an ML-DSA signature and re-sign
+/// with `signers` (payer first). Targets the first ML-DSA precompile
+/// instruction, or else an inline-mode vault instruction (signature = last
+/// 2420 bytes of its data).
 pub fn tamper_mldsa_signature(
     mut tx: VersionedTransaction,
-    payer: &Keypair,
+    signers: &[&Keypair],
 ) -> Result<VersionedTransaction> {
     let VersionedMessage::V1(message) = &mut tx.message else {
         bail!("not a v1 transaction");
     };
     let keys = message.account_keys.clone();
-    let ix = message
+    let program = |ix: &solana_message::compiled_instruction::CompiledInstruction| {
+        keys.get(usize::from(ix.program_id_index)).copied()
+    };
+    if let Some(ix) = message
         .instructions
         .iter_mut()
-        .find(|ix| keys.get(usize::from(ix.program_id_index)) == Some(&x1_mldsa_program::id()))
-        .ok_or_else(|| anyhow!("no ML-DSA instruction to tamper with"))?;
-    let o = x1_mldsa_program::MlDsaSignatureOffsets::from_bytes(
-        ix.data[2..x1_mldsa_program::DATA_START].try_into()?,
-    );
-    ix.data[usize::from(o.signature_offset) + 10] ^= 1;
+        .find(|ix| program(ix) == Some(x1_mldsa_program::id()))
+    {
+        let o = x1_mldsa_program::MlDsaSignatureOffsets::from_bytes(
+            ix.data[2..x1_mldsa_program::DATA_START].try_into()?,
+        );
+        ix.data[usize::from(o.signature_offset) + 10] ^= 1;
+    } else if let Some(ix) = message.instructions.iter_mut().find(|ix| {
+        program(ix) == Some(crate::derive::VAULT_PROGRAM_ID)
+            && ix.data.len() > x1_mldsa_program::ML_DSA_44_SIGNATURE_SIZE
+            && ix.data.get(1) == Some(&(crate::vault::VerifyMode::Inline as u8))
+    }) {
+        let at = ix.data.len() - x1_mldsa_program::ML_DSA_44_SIGNATURE_SIZE + 10;
+        ix.data[at] ^= 1;
+    } else {
+        bail!("no ML-DSA signature to tamper with");
+    }
     let message = tx.message;
-    VersionedTransaction::try_new(message, &[payer]).map_err(|e| anyhow!("re-signing: {e}"))
+    VersionedTransaction::try_new(message, signers).map_err(|e| anyhow!("re-signing: {e}"))
+}
+
+/// System program `Transfer` instruction (`u32 2 || u64 lamports`).
+pub fn system_transfer(from: &Pubkey, to: &Pubkey, lamports: u64) -> Instruction {
+    let mut data = 2u32.to_le_bytes().to_vec();
+    data.extend_from_slice(&lamports.to_le_bytes());
+    Instruction {
+        program_id: crate::vault::SYSTEM_PROGRAM_ID,
+        accounts: vec![
+            solana_instruction::AccountMeta::new(*from, true),
+            solana_instruction::AccountMeta::new(*to, false),
+        ],
+        data,
+    }
+}
+
+/// Like [`build_v1`], with extra (non-payer) Ed25519 signers.
+pub fn build_v1_signed(
+    payer: &Keypair,
+    extra_signers: &[&Keypair],
+    instructions: &[Instruction],
+    recent_blockhash: Hash,
+    opts: &TxOptions,
+) -> Result<VersionedTransaction> {
+    let message = v1::Message::try_compile_with_config(
+        &payer.pubkey(),
+        instructions,
+        recent_blockhash,
+        opts.config(),
+    )
+    .map_err(|e| anyhow!("compiling v1 message: {e:?}"))?;
+    let mut signers = vec![payer];
+    signers.extend(
+        extra_signers
+            .iter()
+            .copied()
+            .filter(|k| k.pubkey() != payer.pubkey()),
+    );
+    VersionedTransaction::try_new(VersionedMessage::V1(message), &signers)
+        .map_err(|e| anyhow!("signing v1 transaction: {e}"))
 }
 
 /// Wire bytes of a transaction (v1: message then signatures).
@@ -380,7 +435,7 @@ mod tests {
             &TxOptions::default(),
         )
         .unwrap();
-        let bad = tamper_mldsa_signature(tx, &payer).unwrap();
+        let bad = tamper_mldsa_signature(tx, &[&payer]).unwrap();
         // still a validly payer-signed tx...
         assert!(bad.signatures[0].verify(payer.pubkey().as_ref(), &bad.message.serialize()));
         // ...whose ML-DSA signature no longer verifies
@@ -397,6 +452,125 @@ mod tests {
             b"",
             at(o.signature_offset, 2420),
         ));
+    }
+
+    #[test]
+    fn vault_inline_tx_sizes_and_tamper() {
+        use crate::vault::{VaultAction, authorized_instruction, vault_signed_message};
+        let payer = Keypair::new();
+        let k = key();
+        let vault = crate::derive::vault_pda(44, &k.public_key()).0;
+        let opts = TxOptions {
+            compute_unit_limit: Some(1_400_000),
+            loaded_accounts_data_size_limit: Some(8 << 20),
+            priority_fee: None,
+        };
+        let bh = Hash::new_from_array([42u8; 32]);
+        let size_of = |action: VaultAction, hybrid: &[&Keypair]| {
+            let sig = k
+                .sign(&vault_signed_message(&vault, 0, &action), b"")
+                .unwrap();
+            let hk: Vec<Pubkey> = hybrid.iter().map(|h| h.pubkey()).collect();
+            let ix = authorized_instruction(
+                &crate::derive::VAULT_PROGRAM_ID,
+                &payer.pubkey(),
+                &vault,
+                &action,
+                None,
+                Some(&sig),
+                &hk,
+            )
+            .unwrap();
+            let tx = build_v1_signed(&payer, hybrid, &[ix], bh, &opts).unwrap();
+            (check_size(&tx).unwrap(), tx)
+        };
+        let (transfer, tx) = size_of(
+            VaultAction::Transfer {
+                destination: Pubkey::new_from_array([3; 32]),
+                lamports: 1,
+            },
+            &[],
+        );
+        assert!(transfer < 2800, "{transfer}");
+        let (rotate, _) = size_of(
+            VaultAction::RotateKey {
+                new_parameter_set: 44,
+                new_mldsa_pubkey: vec![1; 1312],
+            },
+            &[],
+        );
+        assert!(rotate <= MAX_V1_TX_SIZE, "{rotate}");
+        let h = Keypair::new();
+        let (hybrid_transfer, _) = size_of(
+            VaultAction::Transfer {
+                destination: Pubkey::new_from_array([3; 32]),
+                lamports: 1,
+            },
+            &[&h],
+        );
+        // + pubkey + signature + one account index in the vault instruction
+        assert_eq!(hybrid_transfer, transfer + 32 + 64 + 1);
+
+        // tamper flips a bit inside the inline signature (the last 2420 bytes)
+        let before = match &tx.message {
+            VersionedMessage::V1(m) => m.instructions[0].data.clone(),
+            _ => unreachable!(),
+        };
+        let bad = tamper_mldsa_signature(tx, &[&payer]).unwrap();
+        let VersionedMessage::V1(m) = &bad.message else {
+            unreachable!()
+        };
+        let diff: Vec<usize> = (0..before.len())
+            .filter(|&i| before[i] != m.instructions[0].data[i])
+            .collect();
+        assert_eq!(diff, vec![before.len() - 2420 + 10]);
+        assert!(bad.signatures[0].verify(payer.pubkey().as_ref(), &bad.message.serialize()));
+        println!(
+            "vault inline sizes: transfer {transfer}, rotate {rotate}, hybrid transfer {hybrid_transfer}"
+        );
+    }
+
+    /// Cross-check vector for the JS SDK (`buildVaultActionTx`).
+    #[test]
+    fn vault_transfer_vector() {
+        use crate::vault::{VaultAction, authorized_instruction, vault_signed_message};
+        let payer = Keypair::new_from_array([1u8; 32]);
+        let seed: [u8; 32] = core::array::from_fn(|i| i as u8);
+        let k = MlDsaKeypair::from_seed(MlDsaParameterSet::MlDsa44, seed);
+        let vault = crate::derive::vault_pda(44, &k.public_key()).0;
+        let action = VaultAction::Transfer {
+            destination: Pubkey::new_from_array([3; 32]),
+            lamports: 1_000,
+        };
+        let sig = k
+            .sign(&vault_signed_message(&vault, 7, &action), b"")
+            .unwrap();
+        let ix = authorized_instruction(
+            &crate::derive::VAULT_PROGRAM_ID,
+            &payer.pubkey(),
+            &vault,
+            &action,
+            None,
+            Some(&sig),
+            &[],
+        )
+        .unwrap();
+        let bh: Hash = "4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM"
+            .parse()
+            .unwrap();
+        let opts = TxOptions {
+            compute_unit_limit: Some(1_400_000),
+            loaded_accounts_data_size_limit: Some(8 << 20),
+            priority_fee: None,
+        };
+        let tx = build_v1_signed(&payer, &[], &[ix], bh, &opts).unwrap();
+        let wire = wire_bytes(&tx).unwrap();
+        use sha2::{Digest, Sha256};
+        assert_eq!(wire.len(), 2679);
+        assert_eq!(
+            hex::encode(Sha256::digest(&wire)),
+            crate::test_vectors::VAULT_TRANSFER_WIRE_SHA256
+        );
     }
 
     #[test]

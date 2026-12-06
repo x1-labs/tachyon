@@ -160,3 +160,24 @@ test('oversize hybrid is rejected', () => {
     /over the 4096-byte v1 limit/,
   );
 });
+
+test('inline vault transfer tx is byte-identical to Rust mldsa-cli', async () => {
+  const { buildVaultActionTx, vaultInstruction, INSTRUCTIONS_SYSVAR_ID } = await import('../src/index.js');
+  const kp = new MlDsaKeypair(44, SEED);
+  const action = { type: 'Transfer', destination: bs58encode(new Uint8Array(32).fill(3)), lamports: 1000n };
+  const tx = buildVaultActionTx({
+    payer,
+    keypair: kp,
+    vault: kp.vaultAddress().address,
+    nonce: 7n,
+    action,
+    recentBlockhash: BLOCKHASH,
+  });
+  assert.equal(tx.size, 2679);
+  assert.equal(sha(tx.wire), 'a09154019ee192b3d0dd68883fa1995c6495860bcf317eaa7e18480320200d91');
+  // precompile mode: no signature bytes, instructions sysvar appended
+  const ix = vaultInstruction({ feePayer: BLOCKHASH, vault: BLOCKHASH, action });
+  assert.equal(ix.data.length, 10);
+  assert.equal(ix.data[1], 1);
+  assert.equal(ix.accounts[3].pubkey, INSTRUCTIONS_SYSVAR_ID);
+});

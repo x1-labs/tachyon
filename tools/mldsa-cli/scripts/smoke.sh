@@ -24,17 +24,7 @@ K=$OUT/keys
 [ -f "$K/payer.json" ] || "$CLI" ed25519-keygen --out "$K/payer.json" >/dev/null
 [ -f "$K/ed.json" ] || "$CLI" ed25519-keygen --out "$K/ed.json" >/dev/null
 
-payer_pubkey() {
-  python3 - "$1" <<'PY'
-import json, sys
-k = json.load(open(sys.argv[1]))
-A = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
-n = int.from_bytes(bytes(k[32:]), 'big'); s = ''
-while n: n, r = divmod(n, 58); s = A[r] + s
-print('1' * (len(k[32:]) - len(bytes(k[32:]).lstrip(b'\0'))) + s)
-PY
-}
-PAYER=$(payer_pubkey "$K/payer.json")
+PAYER=$("$CLI" ed25519-keygen --show "$K/payer.json")
 
 rpc() { curl -s -m 10 "$URL" -H 'content-type: application/json' -d "$1"; }
 echo "rpc:    $URL ($(rpc '{"jsonrpc":"2.0","id":1,"method":"getVersion"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["solana-core"])'))"

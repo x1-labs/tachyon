@@ -44,10 +44,13 @@ enum Cmd {
     /// Generate a throwaway Ed25519 keypair file (Solana JSON format, mode 0600)
     /// for use as --payer / --ed25519.
     Ed25519Keygen {
-        #[arg(long)]
-        out: PathBuf,
+        #[arg(long, required_unless_present = "show")]
+        out: Option<PathBuf>,
         #[arg(long)]
         force: bool,
+        /// Print the public key of an existing Ed25519 keypair file instead.
+        #[arg(long, conflicts_with = "out")]
+        show: Option<PathBuf>,
     },
     /// Print the public key (hex) of a key file.
     Pubkey {
@@ -152,11 +155,13 @@ struct NetArgs {
 #[derive(Args)]
 struct TxArgs {
     /// v1 compute-unit limit (0 = omit from the tx config).
-    #[arg(long, default_value_t = 10_000)]
-    cu_limit: u32,
+    /// Default: 10000 for precompile-only txs, 1400000 for vault txs.
+    #[arg(long)]
+    cu_limit: Option<u32>,
     /// v1 loaded-accounts-data-size limit (0 = omit).
-    #[arg(long, default_value_t = 65_536)]
-    loaded_data_limit: u32,
+    /// Default: 65536 for precompile-only txs, 8 MiB for vault txs.
+    #[arg(long)]
+    loaded_data_limit: Option<u32>,
     /// v1 priority fee in lamports (0 = omit).
     #[arg(long, default_value_t = 0)]
     priority_fee: u64,
@@ -169,17 +174,23 @@ struct TxArgs {
     /// Print the result as one JSON object.
     #[arg(long)]
     json: bool,
-    /// Negative test: flip one bit of the ML-DSA signature (the precompile must reject the tx).
+    /// Negative test: flip one bit of the ML-DSA signature (precompile or
+    /// inline vault signature), so the tx must fail.
     #[arg(long)]
     tamper: bool,
 }
 
+const PRECOMPILE_CU: u32 = 10_000;
+const PRECOMPILE_LOADED: u32 = 64 * 1024;
+const VAULT_CU: u32 = 1_400_000;
+const VAULT_LOADED: u32 = 8 * 1024 * 1024;
+
 impl TxArgs {
-    fn options(&self) -> TxOptions {
+    fn options(&self, default_cu: u32, default_loaded: u32) -> TxOptions {
         let nz32 = |v: u32| (v != 0).then_some(v);
         TxOptions {
-            compute_unit_limit: nz32(self.cu_limit),
-            loaded_accounts_data_size_limit: nz32(self.loaded_data_limit),
+            compute_unit_limit: nz32(self.cu_limit.unwrap_or(default_cu)),
+            loaded_accounts_data_size_limit: nz32(self.loaded_data_limit.unwrap_or(default_loaded)),
             priority_fee: (self.priority_fee != 0).then_some(self.priority_fee),
         }
     }
@@ -187,75 +198,112 @@ impl TxArgs {
 
 #[derive(Subcommand)]
 enum VaultCmd {
-    /// Show the decoded vault account (works now; reads the PDA via RPC).
+    /// Show the decoded vault account.
     Show {
         #[arg(long, default_value = "http://127.0.0.1:38899")]
         url: String,
         #[arg(long)]
         key: PathBuf,
+        /// Vault address (default: PDA of --key; pass it after a key rotation).
+        #[arg(long)]
+        vault: Option<Pubkey>,
     },
     /// Print the bytes an ML-DSA signature must cover for an action (hex).
     Message {
         #[arg(long)]
         key: PathBuf,
         #[arg(long)]
+        vault: Option<Pubkey>,
+        #[arg(long)]
         nonce: u64,
         #[command(subcommand)]
         action: ActionArgs,
     },
-    /// Create the vault PDA for --key (payer funds rent).
+    /// Create the vault PDA for --key (the payer funds rent; policy 0).
     Create {
         #[command(flatten)]
         net: NetArgs,
         #[arg(long)]
         key: PathBuf,
+        /// Also transfer this many lamports from the payer into the vault.
+        #[arg(long, default_value_t = 0)]
+        fund: u64,
+        #[command(flatten)]
+        txo: TxArgs,
     },
     /// Transfer lamports out of the vault.
     Transfer {
         #[command(flatten)]
-        net: NetArgs,
-        #[arg(long)]
-        key: PathBuf,
+        va: VaultTxArgs,
         #[arg(long)]
         to: Pubkey,
         #[arg(long)]
         lamports: u64,
     },
-    /// Transfer SPL tokens out of the vault.
+    /// Transfer SPL tokens out of the vault (TransferChecked CPI).
     TransferToken {
         #[command(flatten)]
-        net: NetArgs,
-        #[arg(long)]
-        key: PathBuf,
-        #[arg(long)]
+        va: VaultTxArgs,
+        #[arg(long, default_value = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA")]
         token_program: Pubkey,
         #[arg(long)]
         mint: Pubkey,
+        /// Destination token account.
         #[arg(long)]
         dest_ata: Pubkey,
+        /// Vault-owned source token account (default: the vault's ATA).
+        #[arg(long)]
+        source: Option<Pubkey>,
         #[arg(long)]
         amount: u64,
     },
-    /// Rotate the vault's ML-DSA key (the PDA does not change).
+    /// Rotate the vault's ML-DSA key; signed by the current --key (the PDA does not change).
     Rotate {
         #[command(flatten)]
-        net: NetArgs,
-        #[arg(long)]
-        key: PathBuf,
+        va: VaultTxArgs,
         #[arg(long)]
         new_key: PathBuf,
     },
-    /// Set the vault policy (0 = ML-DSA only, 1 = hybrid).
+    /// Set the vault policy (0 = ML-DSA only, 1 = hybrid Ed25519 + ML-DSA).
     SetPolicy {
         #[command(flatten)]
-        net: NetArgs,
-        #[arg(long)]
-        key: PathBuf,
+        va: VaultTxArgs,
         #[arg(long)]
         policy: u8,
-        #[arg(long, default_value_t = Pubkey::default())]
-        hybrid_ed25519: Pubkey,
+        /// New hybrid Ed25519 keypair (required for policy 1; it must co-sign).
+        #[arg(long)]
+        new_hybrid: Option<PathBuf>,
     },
+}
+
+#[derive(Args)]
+struct VaultTxArgs {
+    #[command(flatten)]
+    net: NetArgs,
+    /// Current ML-DSA key of the vault.
+    #[arg(long)]
+    key: PathBuf,
+    /// Vault address (default: PDA of --key; required after a key rotation).
+    #[arg(long)]
+    vault: Option<Pubkey>,
+    /// Current hybrid Ed25519 co-signer (required when the vault policy is 1).
+    #[arg(long)]
+    hybrid: Option<PathBuf>,
+    /// Signature placement: inline (in the vault ix) or precompile (separate
+    /// MLDSASigVerify ix; does not fit 4096 bytes today).
+    #[arg(long, value_enum, default_value_t = ModeArg::Inline)]
+    mode: ModeArg,
+    /// Sign with this nonce instead of the on-chain one (replay test).
+    #[arg(long)]
+    nonce: Option<u64>,
+    #[command(flatten)]
+    txo: TxArgs,
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, PartialEq, Eq)]
+enum ModeArg {
+    Inline,
+    Precompile,
 }
 
 #[derive(Subcommand, Clone)]
@@ -267,7 +315,7 @@ enum ActionArgs {
         lamports: u64,
     },
     TransferToken {
-        #[arg(long)]
+        #[arg(long, default_value = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA")]
         token_program: Pubkey,
         #[arg(long)]
         mint: Pubkey,
@@ -372,6 +420,7 @@ fn run_send(
     net: &NetArgs,
     txo: &TxArgs,
     label: &str,
+    extra_signers: &[&Keypair],
     build: impl FnOnce(
         &Keypair,
         solana_hash::Hash,
@@ -387,7 +436,9 @@ fn run_send(
     };
     let mut tx = build(&payer, blockhash)?;
     if txo.tamper {
-        tx = tx::tamper_mldsa_signature(tx, &payer)?;
+        let mut signers = vec![&payer];
+        signers.extend_from_slice(extra_signers);
+        tx = tx::tamper_mldsa_signature(tx, &signers)?;
     }
     if txo.dry_run {
         let wire = tx::wire_bytes(&tx)?;
@@ -464,7 +515,12 @@ fn run(cli: Cli) -> Result<()> {
             println!("vault address:  {}", derive::vault_pda(p, &pk).0);
             println!("native address: {}", derive::native_address(p, &pk));
         }
-        Cmd::Ed25519Keygen { out, force } => {
+        Cmd::Ed25519Keygen { out, force, show } => {
+            if let Some(path) = show {
+                println!("{}", read_payer(&path)?.pubkey());
+                return Ok(());
+            }
+            let out = out.expect("clap enforces --out");
             if out.exists() && !force {
                 bail!("{} exists (use --force to overwrite)", out.display());
             }
@@ -554,8 +610,8 @@ fn run(cli: Cli) -> Result<()> {
             let kp = MlDsaKeypair::read(&key)?;
             let ctx = decode_hex("ctx-hex", &ctx_hex)?;
             let explicit = msg_hex.map(|m| decode_hex("msg-hex", &m)).transpose()?;
-            let opts = txo.options();
-            run_send(&net, &txo, "verify-send", |payer, bh| {
+            let opts = txo.options(PRECOMPILE_CU, PRECOMPILE_LOADED);
+            run_send(&net, &txo, "verify-send", &[], |payer, bh| {
                 let msg = explicit.unwrap_or_else(|| {
                     use sha2::{Digest, Sha256};
                     Sha256::new()
@@ -579,8 +635,8 @@ fn run(cli: Cli) -> Result<()> {
             let ed = read_payer(&ed25519)?;
             let msg = decode_hex("msg-hex", &msg_hex)?;
             let ctx = decode_hex("ctx-hex", &ctx_hex)?;
-            let opts = txo.options();
-            run_send(&net, &txo, "hybrid-send", |payer, bh| {
+            let opts = txo.options(PRECOMPILE_CU, PRECOMPILE_LOADED);
+            run_send(&net, &txo, "hybrid-send", &[], |payer, bh| {
                 tx::build_hybrid_tx(payer, &kp, &ed, &msg, &ctx, bh, &opts)
             })?;
         }
@@ -614,16 +670,100 @@ fn run(cli: Cli) -> Result<()> {
     Ok(())
 }
 
+fn vault_address_for(key: &MlDsaKeypair, vault: Option<Pubkey>) -> Pubkey {
+    vault.unwrap_or_else(|| derive::vault_pda(key.parameter_set().into(), &key.public_key()).0)
+}
+
+fn fetch_vault(client: &RpcClient, vault: &Pubkey) -> Result<VaultAccount> {
+    let acc = client
+        .get_account(vault)
+        .with_context(|| format!("fetching vault {vault} (does it exist? `vault create` first)"))?;
+    if acc.owner != VAULT_PROGRAM_ID {
+        bail!("{vault} is owned by {}, not the vault program", acc.owner);
+    }
+    VaultAccount::unpack(&acc.data)
+}
+
+/// Shared path of Transfer / TransferToken / RotateKey / SetPolicy.
+fn vault_action(
+    va: VaultTxArgs,
+    label: &str,
+    action: VaultAction,
+    token_source: Option<Pubkey>,
+    extra_hybrid: Option<Keypair>,
+) -> Result<()> {
+    let key = MlDsaKeypair::read(&va.key)?;
+    let vault = vault_address_for(&key, va.vault);
+    let client = rpc(&va.net.url);
+    let state = fetch_vault(&client, &vault)?;
+    if state.mldsa_pubkey != key.public_key() {
+        bail!(
+            "--key is not the vault's current ML-DSA key (rotation {}); pass the rotated key",
+            state.rotation
+        );
+    }
+    let nonce = va.nonce.unwrap_or(state.nonce);
+    let message = vault::vault_signed_message(&vault, nonce, &action);
+    let signature = key.sign(&message, b"")?;
+
+    let mut hybrid = Vec::new();
+    if let Some(p) = &va.hybrid {
+        hybrid.push(read_payer(p)?);
+    } else if state.policy == vault::Policy::Hybrid as u8 {
+        eprintln!(
+            "warning: vault policy is hybrid; pass --hybrid <keypair for {}>",
+            state.hybrid_ed25519
+        );
+    }
+    hybrid.extend(extra_hybrid);
+    let hybrid_refs: Vec<&Keypair> = hybrid.iter().collect();
+    let hybrid_keys: Vec<Pubkey> = hybrid.iter().map(|k| k.pubkey()).collect();
+    let opts = va.txo.options(VAULT_CU, VAULT_LOADED);
+    eprintln!(
+        "vault {vault} nonce {nonce} ({label}, {} mode)",
+        match va.mode {
+            ModeArg::Inline => "inline",
+            ModeArg::Precompile => "precompile",
+        }
+    );
+    run_send(&va.net, &va.txo, label, &hybrid_refs, |payer, bh| {
+        let mut ixs = Vec::new();
+        let inline_sig = match va.mode {
+            ModeArg::Inline => Some(signature.as_slice()),
+            ModeArg::Precompile => {
+                ixs.push(
+                    x1_mldsa_program::new_mldsa_instruction_with_signature(
+                        key.parameter_set(),
+                        &message,
+                        &signature,
+                        &key.public_key(),
+                        b"",
+                    )
+                    .map_err(|e| anyhow!("{e}"))?,
+                );
+                None
+            }
+        };
+        ixs.push(vault::authorized_instruction(
+            &VAULT_PROGRAM_ID,
+            &payer.pubkey(),
+            &vault,
+            &action,
+            token_source.as_ref(),
+            inline_sig,
+            &hybrid_keys,
+        )?);
+        tx::build_v1_signed(payer, &hybrid_refs, &ixs, bh, &opts)
+    })
+}
+
 fn vault_cmd(cmd: VaultCmd) -> Result<()> {
-    let pda_of = |key: &PathBuf| -> Result<(MlDsaKeypair, Pubkey)> {
-        let kp = MlDsaKeypair::read(key)?;
-        let pda = derive::vault_pda(kp.parameter_set().into(), &kp.public_key()).0;
-        Ok((kp, pda))
-    };
     match cmd {
-        VaultCmd::Show { url, key } => {
-            let (_, pda) = pda_of(&key)?;
-            let acc = rpc(&url)
+        VaultCmd::Show { url, key, vault } => {
+            let kp = MlDsaKeypair::read(&key)?;
+            let pda = vault_address_for(&kp, vault);
+            let client = rpc(&url);
+            let acc = client
                 .get_account(&pda)
                 .with_context(|| format!("fetching vault {pda}"))?;
             let v = VaultAccount::unpack(&acc.data)?;
@@ -637,29 +777,128 @@ fn vault_cmd(cmd: VaultCmd) -> Result<()> {
                     "address": pda.to_string(),
                     "owner": acc.owner.to_string(),
                     "lamports": acc.lamports,
+                    "data_len": acc.data.len(),
                     "version": v.version,
                     "parameter_set": v.parameter_set,
                     "policy": v.policy,
+                    "bump": v.bump,
                     "nonce": v.nonce,
                     "rotation": v.rotation,
                     "hybrid_ed25519": v.hybrid_ed25519.to_string(),
                     "mldsa_pubkey_sha256": pk_hash,
+                    "key_matches": v.mldsa_pubkey == kp.public_key(),
+                    "seed_hash": v.seed_hash.map(hex::encode),
                 }))?
             );
         }
-        VaultCmd::Message { key, nonce, action } => {
-            let (_, pda) = pda_of(&key)?;
+        VaultCmd::Message {
+            key,
+            vault,
+            nonce,
+            action,
+        } => {
+            let kp = MlDsaKeypair::read(&key)?;
+            let pda = vault_address_for(&kp, vault);
             let m = vault::vault_signed_message(&pda, nonce, &action.to_action()?);
             println!("{}", hex::encode(m));
         }
-        VaultCmd::Create { key, .. }
-        | VaultCmd::Transfer { key, .. }
-        | VaultCmd::TransferToken { key, .. }
-        | VaultCmd::Rotate { key, .. }
-        | VaultCmd::SetPolicy { key, .. } => {
-            let (_, pda) = pda_of(&key)?;
-            eprintln!("vault address: {pda}");
-            not_yet("vault", "pq-vault/notes/STATUS, notes/vault-ix.md")?
+        VaultCmd::Create {
+            net,
+            key,
+            fund,
+            txo,
+        } => {
+            let kp = MlDsaKeypair::read(&key)?;
+            let p = u8::from(kp.parameter_set());
+            let (vault, _) = derive::vault_pda(p, &kp.public_key());
+            eprintln!("vault {vault}");
+            let opts = txo.options(VAULT_CU, VAULT_LOADED);
+            run_send(&net, &txo, "vault-create", &[], |payer, bh| {
+                let mut ixs = vec![vault::create_instruction(
+                    &VAULT_PROGRAM_ID,
+                    &payer.pubkey(),
+                    &vault,
+                    p,
+                    &kp.public_key(),
+                )];
+                if fund > 0 {
+                    ixs.push(tx::system_transfer(&payer.pubkey(), &vault, fund));
+                }
+                tx::build_v1(payer, &ixs, bh, &opts)
+            })?;
+        }
+        VaultCmd::Transfer { va, to, lamports } => vault_action(
+            va,
+            "vault-transfer",
+            VaultAction::Transfer {
+                destination: to,
+                lamports,
+            },
+            None,
+            None,
+        )?,
+        VaultCmd::TransferToken {
+            va,
+            token_program,
+            mint,
+            dest_ata,
+            source,
+            amount,
+        } => {
+            let key = MlDsaKeypair::read(&va.key)?;
+            let vault = vault_address_for(&key, va.vault);
+            let source = source
+                .unwrap_or_else(|| vault::associated_token_address(&vault, &mint, &token_program));
+            vault_action(
+                va,
+                "vault-transfer-token",
+                VaultAction::TransferToken {
+                    token_program,
+                    mint,
+                    dest_ata,
+                    amount,
+                },
+                Some(source),
+                None,
+            )?
+        }
+        VaultCmd::Rotate { va, new_key } => {
+            let nk = MlDsaKeypair::read(&new_key)?;
+            vault_action(
+                va,
+                "vault-rotate",
+                VaultAction::RotateKey {
+                    new_parameter_set: nk.parameter_set().into(),
+                    new_mldsa_pubkey: nk.public_key(),
+                },
+                None,
+                None,
+            )?
+        }
+        VaultCmd::SetPolicy {
+            va,
+            policy,
+            new_hybrid,
+        } => {
+            if vault::Policy::from_u8(policy).is_none() {
+                bail!("--policy must be 0 (ML-DSA only) or 1 (hybrid)");
+            }
+            let new_hybrid = new_hybrid.as_ref().map(read_payer).transpose()?;
+            let hybrid_ed25519 = match (&new_hybrid, policy) {
+                (Some(k), 1) => k.pubkey(),
+                (None, 1) => bail!("policy 1 needs --new-hybrid <ed25519 keypair> (it co-signs)"),
+                _ => Pubkey::default(),
+            };
+            vault_action(
+                va,
+                "vault-set-policy",
+                VaultAction::SetPolicy {
+                    policy,
+                    hybrid_ed25519,
+                },
+                None,
+                new_hybrid.filter(|_| policy == 1),
+            )?
         }
     }
     Ok(())
