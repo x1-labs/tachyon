@@ -8,7 +8,7 @@ The package is named `x1-mldsa-sdk`. It is not published to npm (`"private": tru
 because we could not confirm who owns it.
 
 Runtime dependencies are `@noble/post-quantum` (ML-DSA), `@noble/hashes` and `@noble/curves`. The package is ESM and
-needs Node 20 or later (it also runs in browsers, apart from the file helpers).
+needs Node 20.19 or later. Apart from the file helpers (`readKeyFile`, `writeKeyFile`, `readSolanaKeypair`) it uses no Node-only APIs (no `Buffer`), so it also runs in browsers.
 
 ```sh
 npm install

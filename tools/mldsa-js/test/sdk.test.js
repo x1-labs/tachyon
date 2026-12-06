@@ -77,7 +77,7 @@ test('key file roundtrip (mode 0600, no overwrite)', async () => {
   await assert.rejects(writeKeyFile(path, kp));
   const back = await readKeyFile(path);
   assert.deepEqual(back.publicKey, kp.publicKey);
-  const bad = { ...kp.toJSON(), public_key: '00'.repeat(1312) };
+  const bad = { ...kp.toKeyFile(), public_key: '00'.repeat(1312) };
   assert.throws(() => MlDsaKeypair.fromJSON(bad));
 });
 
@@ -182,7 +182,7 @@ test('inline vault transfer tx is byte-identical to Rust mldsa-cli', async () =>
   assert.equal(ix.accounts[3].pubkey, INSTRUCTIONS_SYSVAR_ID);
 });
 
-test('native ML-DSA account transfer is byte-identical to Rust (and agent D builder @698ce2b)', async () => {
+test('native ML-DSA account transfer (v2 address) is byte-identical to Rust and to agent D\'s round-2 builder', async () => {
   const { buildNativeTransferTx, nativeSlotScheme } = await import('../src/index.js');
   const kp = new MlDsaKeypair(44, SEED);
   const tx = buildNativeTransferTx({
@@ -289,4 +289,108 @@ test('native address v2 matches the shared vectors (agent D)', async () => {
     assert.equal(createHash('sha256').update(kp.publicKey).digest('hex'), v.pk_sha256);
     assert.deepEqual(nativeAddressWithBump(44, kp.publicKey), { address: v.address, bump: v.bump });
   }
+});
+
+// ---------------------------------------------------------- round-3 fixes
+
+test('N-2: vault and native derivations are ML-DSA-44 only', async () => {
+  const { buildVaultActionTx, vaultSeedHash, nativeAddressGrindUnchecked } = await import('../src/index.js');
+  const k65 = new MlDsaKeypair(65, new Uint8Array(32).fill(7));
+  const k44 = new MlDsaKeypair(44, new Uint8Array(32).fill(7));
+  assert.throws(() => k65.vaultAddress(), /ML-DSA-44 keys only/);
+  assert.throws(() => vaultPda(65, k65.publicKey), /ML-DSA-44 keys only/);
+  assert.throws(() => vaultPda(44, k65.publicKey), /1312 bytes/);
+  assert.throws(() => nativeAddress(65, k65.publicKey), /ML-DSA-44 keys only/);
+  assert.throws(() => nativeAddress(87, new MlDsaKeypair(87, new Uint8Array(32)).publicKey), /ML-DSA-44 keys only/);
+  // vaultSeedHash itself is generic but validated.
+  assert.equal(vaultSeedHash(65, k65.publicKey).length, 32);
+  assert.throws(() => vaultSeedHash(300, k44.publicKey), /unknown ML-DSA parameter set/);
+  assert.throws(() => vaultSeedHash(44, k65.publicKey), /1312 bytes/);
+  // Raw helper for vectors keeps working for any input.
+  assert.equal(typeof nativeAddressGrindUnchecked(65, k65.publicKey).address, 'string');
+  const payer = new Uint8Array(32).fill(1);
+  const args = { payer, vault: k44.vaultAddress().address, nonce: 0n, recentBlockhash: BLOCKHASH,
+    action: { type: 'Transfer', destination: bs58encode(new Uint8Array(32).fill(3)), lamports: 1n } };
+  assert.throws(() => buildVaultActionTx({ ...args, keypair: k65 }), /ML-DSA-44 keys only/);
+  assert.ok(buildVaultActionTx({ ...args, keypair: k44 }).size > 0);
+  assert.throws(() => vaultSignedMessage(args.vault, 0n, { type: 'RotateKey', newParameterSet: 65, newMldsaPubkey: k65.publicKey }), /ML-DSA-44 keys only/);
+  assert.throws(() => vaultSignedMessage(args.vault, 0n, { type: 'RotateKey', newParameterSet: 44, newMldsaPubkey: k65.publicKey }), /1312 bytes/);
+});
+
+test('N-3: single-byte fields are range-checked', async () => {
+  const { u8, vaultPrepareInstruction, compileV1Message } = await import('../src/index.js');
+  assert.deepEqual(u8(255), Uint8Array.of(255));
+  for (const v of [-1, 256, 1.5, NaN, undefined, '1']) assert.throws(() => u8(v), RangeError);
+  const vault = bs58encode(new Uint8Array(32).fill(9));
+  for (const policy of [2, 256, -1, undefined, 1.0001]) {
+    assert.throws(() => vaultSignedMessage(vault, 0n, { type: 'SetPolicy', policy, hybridEd25519: vault }), RangeError);
+  }
+  assert.throws(() => vaultSignedMessage(vault, 0n, { type: 'SetPolicy', policy: 1 }), /needs hybridEd25519/);
+  assert.throws(() => vaultSignedMessage(vault, 0n, { type: 'SetPolicy', policy: 1, hybridEd25519: '11111111111111111111111111111111' }), /zero key/);
+  assert.ok(vaultSignedMessage(vault, 0n, { type: 'SetPolicy', policy: 0 }).length > 0);
+  for (const m of [0, 0x10, 0x13, 256, -1, 1.5]) assert.throws(() => vaultPrepareInstruction(vault, m), RangeError);
+  assert.deepEqual(vaultPrepareInstruction(vault, 0x0c).data, Uint8Array.of(5, 0x0c));
+  // > 255 account metas in one instruction cannot be encoded.
+  const payer = bs58encode(new Uint8Array(32).fill(1));
+  const ix = { programId: vault, accounts: Array(256).fill({ pubkey: payer, isSigner: false, isWritable: false }), data: new Uint8Array(0) };
+  assert.throws(() => compileV1Message(payer, [ix], BLOCKHASH, {}), RangeError);
+});
+
+test('N-4: seed is non-enumerable and --force tightens the file mode to 0600', async () => {
+  const { chmod, writeFile, readFile } = await import('node:fs/promises');
+  const kp = MlDsaKeypair.generate(44);
+  const hex = toHex(kp.seed);
+  assert.equal(Object.keys(kp).includes('seed'), false);
+  assert.equal(Object.keys(kp).includes('secretKey'), false);
+  assert.equal(JSON.stringify(kp).includes(hex), false);
+  assert.equal(JSON.stringify({ ...kp }).includes(hex), false);
+  assert.equal(kp.toKeyFile().seed, hex);
+  const dir = await mkdtemp(join(tmpdir(), 'x1-mldsa-'));
+  const path = join(dir, 'k.json');
+  await writeFile(path, 'x'.repeat(5000));
+  await chmod(path, 0o644);
+  await assert.rejects(writeKeyFile(path, kp));
+  await writeKeyFile(path, kp, { force: true });
+  assert.equal((await stat(path)).mode & 0o777, 0o600);
+  assert.deepEqual((await readKeyFile(path)).publicKey, kp.publicKey);
+  assert.equal(JSON.parse(await readFile(path, 'utf8')).seed, hex);
+});
+
+test('N-5: src/index.js does not use Node Buffer; hex/base64 helpers', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const { toBase64, fromBase64, compareBytes } = await import('../src/index.js');
+  const src = await readFile(new URL('../src/index.js', import.meta.url), 'utf8');
+  assert.equal(/\bBuffer\.(from|compare|alloc)/.test(src), false);
+  const bytes = Uint8Array.from({ length: 70000 }, (_, i) => (i * 31) & 0xff);
+  assert.equal(toBase64(bytes), Buffer.from(bytes).toString('base64'));
+  assert.deepEqual(fromBase64(toBase64(bytes)), bytes);
+  assert.equal(toHex(bytes.subarray(0, 300)), Buffer.from(bytes.subarray(0, 300)).toString('hex'));
+  assert.deepEqual(fromHex('00ff10ab'), Uint8Array.of(0, 255, 16, 171));
+  assert.ok(compareBytes(Uint8Array.of(1, 2), Uint8Array.of(1, 3)) < 0);
+  assert.ok(compareBytes(Uint8Array.of(2), Uint8Array.of(1, 9)) > 0);
+  assert.equal(compareBytes(Uint8Array.of(4, 4), Uint8Array.of(4, 4)), 0);
+});
+
+test('N-6: JS CLI rejects a flag without a value (no silent 1-lamport transfer)', async () => {
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const run = (args) => promisify(execFile)(process.execPath, [new URL('../bin/x1-mldsa.js', import.meta.url).pathname, ...args]).then(
+    (r) => ({ code: 0, ...r }), (e) => ({ code: e.code, stdout: e.stdout, stderr: e.stderr }));
+  const dir = await mkdtemp(join(tmpdir(), 'x1-mldsa-'));
+  const key = join(dir, 'k.json');
+  await writeKeyFile(key, new MlDsaKeypair(44, SEED));
+  const to = bs58encode(new Uint8Array(32).fill(3));
+  const bad = await run(['account-transfer', '--key', key, '--to', to, '--lamports', '--dry-run', '--blockhash', BLOCKHASH]);
+  assert.notEqual(bad.code, 0);
+  assert.match(bad.stderr, /--lamports needs a value/);
+  const ok = await run(['account-transfer', '--key', key, '--to', to, '--lamports', '1000', '--dry-run', '--blockhash', BLOCKHASH]);
+  assert.equal(ok.code, 0, ok.stderr);
+  assert.equal(JSON.parse(ok.stdout).size, 4000);
+  // keygen / addresses print null vault and native addresses for non-44 keys.
+  const k65 = join(dir, 'k65.json');
+  const kg = await run(['keygen', '--out', k65, '--param', '65']);
+  assert.equal(kg.code, 0, kg.stderr);
+  assert.deepEqual([JSON.parse(kg.stdout).vault, JSON.parse(kg.stdout).native], [null, null]);
+  const ad = JSON.parse((await run(['addresses', '--key', k65])).stdout);
+  assert.deepEqual([ad.vault, ad.native], [null, null]);
 });

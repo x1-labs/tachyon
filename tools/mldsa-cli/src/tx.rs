@@ -202,7 +202,9 @@ pub fn tamper_mldsa_signature(
         bail!("no ML-DSA signature to tamper with");
     }
     let message = tx.message;
-    VersionedTransaction::try_new(message, signers).map_err(|e| anyhow!("re-signing: {e}"))
+    let (first, rest) = signers.split_first().ok_or_else(|| anyhow!("no signers"))?;
+    let signers = unique_signers(first, rest);
+    VersionedTransaction::try_new(message, &signers).map_err(|e| anyhow!("re-signing: {e}"))
 }
 
 /// System program `Transfer` instruction (`u32 2 || u64 lamports`).
@@ -217,6 +219,19 @@ pub fn system_transfer(from: &Pubkey, to: &Pubkey, lamports: u64) -> Instruction
         ],
         data,
     }
+}
+
+/// `payer` followed by `extra` with duplicates (by pubkey, including the
+/// payer) removed: the same key passed twice (e.g. `--hybrid` equal to the
+/// payer, or `--hybrid` equal to `--new-hybrid`) signs once.
+pub fn unique_signers<'a>(payer: &'a Keypair, extra: &[&'a Keypair]) -> Vec<&'a Keypair> {
+    let mut out = vec![payer];
+    for k in extra {
+        if !out.iter().any(|o| o.pubkey() == k.pubkey()) {
+            out.push(k);
+        }
+    }
+    out
 }
 
 /// Like [`build_v1`], with extra (non-payer) Ed25519 signers.
@@ -234,13 +249,7 @@ pub fn build_v1_signed(
         opts.config(),
     )
     .map_err(|e| anyhow!("compiling v1 message: {e:?}"))?;
-    let mut signers = vec![payer];
-    signers.extend(
-        extra_signers
-            .iter()
-            .copied()
-            .filter(|k| k.pubkey() != payer.pubkey()),
-    );
+    let signers = unique_signers(payer, extra_signers);
     VersionedTransaction::try_new(VersionedMessage::V1(message), &signers)
         .map_err(|e| anyhow!("signing v1 transaction: {e}"))
 }
@@ -257,8 +266,8 @@ pub fn check_size(tx: &VersionedTransaction) -> Result<usize> {
     if size > MAX_V1_TX_SIZE {
         bail!(
             "transaction is {size} bytes, over the {MAX_V1_TX_SIZE}-byte v1 limit by {} bytes \
-             (shorten the message, or drop the v1 config with --cu-limit 0 \
-             --loaded-data-limit 0)",
+             (shorten the message or the instruction data; the v1 config \
+             fields cost only 4-8 bytes each and are needed for a non-zero budget)",
             size - MAX_V1_TX_SIZE
         );
     }
@@ -452,6 +461,59 @@ mod tests {
             b"",
             at(o.signature_offset, 2420),
         ));
+    }
+
+    #[test]
+    fn duplicate_signers_sign_once() {
+        use crate::vault::{VaultAction, authorized_instruction, vault_signed_message};
+        let payer = Keypair::new();
+        let hybrid = Keypair::new();
+        let hybrid_again = Keypair::try_from(hybrid.to_bytes().as_slice()).unwrap();
+        let payer_again = Keypair::try_from(payer.to_bytes().as_slice()).unwrap();
+        let u = unique_signers(&payer, &[&hybrid, &hybrid_again, &payer_again]);
+        assert_eq!(
+            u.iter().map(|k| k.pubkey()).collect::<Vec<_>>(),
+            vec![payer.pubkey(), hybrid.pubkey()]
+        );
+        // A vault tx with the same hybrid key twice (set-policy --hybrid h
+        // --new-hybrid h) and with the payer as hybrid builds and tampers.
+        let k = key();
+        let vault = crate::derive::vault_pda(44, &k.public_key()).0;
+        let action = VaultAction::Transfer {
+            destination: Pubkey::new_from_array([3; 32]),
+            lamports: 1,
+        };
+        let sig = k
+            .sign(&vault_signed_message(&vault, 0, &action), b"")
+            .unwrap();
+        let opts = TxOptions {
+            compute_unit_limit: Some(1_400_000),
+            loaded_accounts_data_size_limit: Some(8 << 20),
+            priority_fee: None,
+        };
+        let bh = Hash::new_from_array([42u8; 32]);
+        for extra in [vec![&hybrid, &hybrid_again], vec![&payer_again]] {
+            let hk: Vec<Pubkey> = extra.iter().map(|h| h.pubkey()).collect();
+            let ix = authorized_instruction(
+                &crate::derive::VAULT_PROGRAM_ID,
+                &payer.pubkey(),
+                &vault,
+                &action,
+                None,
+                Some(&sig),
+                &hk,
+            )
+            .unwrap();
+            let tx = build_v1_signed(&payer, &extra, &[ix], bh, &opts).unwrap();
+            let mut signers = vec![&payer];
+            signers.extend(extra.iter().copied());
+            let t = tamper_mldsa_signature(tx.clone(), &signers).unwrap();
+            assert_eq!(t.signatures.len(), tx.signatures.len());
+            let bytes = t.message.serialize();
+            for (s, k) in t.signatures.iter().zip(t.message.static_account_keys()) {
+                assert!(s.verify(k.as_ref(), &bytes));
+            }
+        }
     }
 
     #[test]

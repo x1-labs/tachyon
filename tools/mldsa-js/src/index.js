@@ -57,14 +57,45 @@ export function concatBytes(...parts) {
   return out;
 }
 
+// Pure Uint8Array helpers (no Node `Buffer`, so the SDK runs in browsers).
 export function toHex(bytes) {
-  return Buffer.from(bytes).toString('hex');
+  let out = '';
+  for (const b of bytes) out += b.toString(16).padStart(2, '0');
+  return out;
 }
 
 export function fromHex(hex) {
   const h = hex.startsWith('0x') ? hex.slice(2) : hex;
   if (h.length % 2 !== 0 || /[^0-9a-fA-F]/.test(h)) throw new Error('invalid hex');
-  return new Uint8Array(Buffer.from(h, 'hex'));
+  const out = new Uint8Array(h.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(h.slice(2 * i, 2 * i + 2), 16);
+  return out;
+}
+
+export function toBase64(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+export function fromBase64(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/** Lexicographic byte comparison (like Rust's `Ord for [u8]`). */
+export function compareBytes(a, b) {
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) if (a[i] !== b[i]) return a[i] - b[i];
+  return a.length - b.length;
+}
+
+/** One byte; throws RangeError unless `v` is an integer in 0..=255. */
+export function u8(v, what = 'u8') {
+  if (!Number.isInteger(v) || v < 0 || v > 0xff) throw new RangeError(`${what} out of range (0..=255): ${v}`);
+  return Uint8Array.of(v);
 }
 
 function u16le(v) {
@@ -157,7 +188,9 @@ export class MlDsaKeypair {
     const p = paramInfo(parameterSet);
     if (!(seed instanceof Uint8Array) || seed.length !== 32) throw new Error('seed must be 32 bytes');
     this.parameterSet = parameterSet;
-    this.seed = Uint8Array.from(seed);
+    // Secrets are non-enumerable: console.log / spread / JSON.stringify of a
+    // keypair never show them.
+    Object.defineProperty(this, 'seed', { value: Uint8Array.from(seed), enumerable: false });
     const { publicKey, secretKey } = p.impl.keygen(this.seed);
     this.publicKey = publicKey;
     Object.defineProperty(this, 'secretKey', { value: secretKey, enumerable: false });
@@ -178,8 +211,11 @@ export class MlDsaKeypair {
     return kp;
   }
 
-  /** Key file JSON object (contains the secret seed: store with mode 0600). */
-  toJSON() {
+  /**
+   * Key file JSON object. Contains the secret seed: store with mode 0600.
+   * (Deliberately not `toJSON`, so `JSON.stringify(keypair)` never includes it.)
+   */
+  toKeyFile() {
     return {
       kind: KEY_FILE_KIND,
       version: 1,
@@ -201,6 +237,7 @@ export class MlDsaKeypair {
     return paramInfo(this.parameterSet).impl.sign(message, this.secretKey, opts);
   }
 
+  /** Vault PDA. The vault program supports ML-DSA-44 only. */
   vaultAddress(programId = VAULT_PROGRAM_ID) {
     return vaultPda(this.parameterSet, this.publicKey, programId);
   }
@@ -228,17 +265,36 @@ export async function readKeyFile(path) {
 }
 
 export async function writeKeyFile(path, keypair, { force = false } = {}) {
-  const { writeFile } = await import('node:fs/promises');
-  await writeFile(path, JSON.stringify(keypair.toJSON(), null, 2) + '\n', {
-    mode: 0o600,
-    flag: force ? 'w' : 'wx',
-  });
+  const { open } = await import('node:fs/promises');
+  // `mode` only applies when the file is created; with `force` an existing
+  // file keeps its mode, so tighten it before the secret is written.
+  const fh = await open(path, force ? 'w' : 'wx', 0o600);
+  try {
+    await fh.chmod(0o600);
+    await fh.writeFile(JSON.stringify(keypair.toKeyFile(), null, 2) + '\n');
+  } finally {
+    await fh.close();
+  }
 }
 
 // --------------------------------------------------------------- derivation
 
+function checkPublicKey(parameterSet, mldsaPubkey) {
+  const info = paramInfo(parameterSet);
+  if (!(mldsaPubkey instanceof Uint8Array) || mldsaPubkey.length !== info.publicKeySize) {
+    throw new Error(`ML-DSA-${parameterSet} public key must be ${info.publicKeySize} bytes`);
+  }
+}
+
+/** Native accounts and the vault program accept ML-DSA-44 keys only. */
+function check44(what, parameterSet, mldsaPubkey) {
+  checkPublicKey(parameterSet, mldsaPubkey);
+  if (parameterSet !== 44) throw new Error(`${what} support ML-DSA-44 keys only (got ML-DSA-${parameterSet})`);
+}
+
 export function vaultSeedHash(parameterSet, mldsaPubkey) {
-  return sha256(concatBytes(new Uint8Array([parameterSet]), mldsaPubkey));
+  checkPublicKey(parameterSet, mldsaPubkey);
+  return sha256(concatBytes(u8(parameterSet, 'parameterSet'), mldsaPubkey));
 }
 
 export function createProgramAddress(seeds, programId) {
@@ -259,8 +315,9 @@ export function findProgramAddress(seeds, programId) {
   throw new Error('no viable bump seed');
 }
 
-/** Vault PDA: seeds [b"mldsa-vault", sha256(param || pubkey)]. */
+/** Vault PDA: seeds [b"mldsa-vault", sha256(44 || pubkey)]. ML-DSA-44 keys only. */
 export function vaultPda(parameterSet, mldsaPubkey, programId = VAULT_PROGRAM_ID) {
+  check44('the vault program', parameterSet, mldsaPubkey);
   return findProgramAddress([VAULT_SEED_PREFIX, vaultSeedHash(parameterSet, mldsaPubkey)], programId);
 }
 
@@ -284,18 +341,25 @@ export function isOnCurve(bytes32) {
  * Ed25519 point. Returns { address, bump }. `onCurve` is injectable for tests.
  */
 export function nativeAddressWithBump(parameterSet, mldsaPubkey, onCurve = isOnCurve) {
-  const info = paramInfo(parameterSet);
-  if (!(mldsaPubkey instanceof Uint8Array) || mldsaPubkey.length !== info.publicKeySize) {
-    throw new Error(`ML-DSA-${parameterSet} public key must be ${info.publicKeySize} bytes`);
-  }
-  const prefix = concatBytes(NATIVE_ADDRESS_DOMAIN, new Uint8Array([parameterSet]), mldsaPubkey);
+  check44('native ML-DSA accounts', parameterSet, mldsaPubkey);
+  return nativeAddressGrindUnchecked(parameterSet, mldsaPubkey, onCurve);
+}
+
+/**
+ * The raw v2 grind with NO input validation (any parameter-set byte, any key
+ * length). For cross-implementation vectors and tests only: funds sent to an
+ * address derived from a non-ML-DSA-44 key can never be spent.
+ */
+export function nativeAddressGrindUnchecked(parameterSet, mldsaPubkey, onCurve = isOnCurve) {
+  const prefix = concatBytes(NATIVE_ADDRESS_DOMAIN, u8(parameterSet, 'parameterSet'), mldsaPubkey);
   for (let bump = 255; bump >= 0; bump--) {
-    const h = sha256(concatBytes(prefix, new Uint8Array([bump])));
+    const h = sha256(concatBytes(prefix, Uint8Array.of(bump)));
     if (!onCurve(h)) return { address: bs58encode(h), bump };
   }
   throw new Error('every native address candidate is on the Ed25519 curve; key unusable');
 }
 
+/** Native account address (v2, off-curve). ML-DSA-44 keys only. */
 export function nativeAddress(parameterSet, mldsaPubkey) {
   return nativeAddressWithBump(parameterSet, mldsaPubkey).address;
 }
@@ -322,12 +386,22 @@ export function vaultActionPayload(action) {
         u64le(action.amount),
       );
     case 'RotateKey':
-      return concatBytes(new Uint8Array([action.newParameterSet]), action.newMldsaPubkey);
-    case 'SetPolicy':
-      return concatBytes(
-        new Uint8Array([action.policy]),
-        addressBytes(action.hybridEd25519 ?? SYSTEM_PROGRAM_ID),
-      );
+      // The vault program keeps ML-DSA-44 across rotations.
+      check44('the vault program', action.newParameterSet, action.newMldsaPubkey);
+      return concatBytes(u8(action.newParameterSet, 'newParameterSet'), action.newMldsaPubkey);
+    case 'SetPolicy': {
+      if (action.policy !== 0 && action.policy !== 1) {
+        throw new RangeError(`policy must be 0 (ML-DSA only) or 1 (hybrid), got ${action.policy}`);
+      }
+      if (action.policy === 1 && action.hybridEd25519 == null) {
+        throw new Error('policy 1 (hybrid) needs hybridEd25519 (the co-signing Ed25519 key)');
+      }
+      const hybrid = addressBytes(action.hybridEd25519 ?? SYSTEM_PROGRAM_ID);
+      if (action.policy === 1 && hybrid.every((b) => b === 0)) {
+        throw new Error('policy 1 (hybrid) needs a real hybridEd25519 key, not the zero key');
+      }
+      return concatBytes(u8(action.policy, 'policy'), hybrid);
+    }
     default:
       throw new Error(`unknown vault action ${action.type}`);
   }
@@ -458,7 +532,7 @@ export function compileV1Message(payer, instructions, recentBlockhash, config = 
     for (const a of ix.accounts) touch(a.pubkey, !!a.isSigner, !!a.isWritable);
   }
   meta.delete(payerB58);
-  const cmp = (a, b) => Buffer.compare(Buffer.from(addressBytes(a)), Buffer.from(addressBytes(b)));
+  const cmp = (a, b) => compareBytes(addressBytes(a), addressBytes(b));
   const group = (s, w) => [...meta].filter(([, m]) => m.signer === s && m.writable === w).map(([k]) => k).sort(cmp);
   const ws = group(true, true);
   const rs = group(true, false);
@@ -481,7 +555,7 @@ export function compileV1Message(payer, instructions, recentBlockhash, config = 
   const ixBodies = [];
   for (const ix of instructions) {
     const accts = ix.accounts.map((a) => index.get(bs58encode(addressBytes(a.pubkey))));
-    ixHeaders.push(new Uint8Array([index.get(bs58encode(addressBytes(ix.programId))), accts.length]), u16le(ix.data.length));
+    ixHeaders.push(u8(index.get(bs58encode(addressBytes(ix.programId))), 'program index'), u8(accts.length, 'instruction account count'), u16le(ix.data.length));
     ixBodies.push(new Uint8Array(accts), ix.data);
   }
   const body = concatBytes(
@@ -543,7 +617,7 @@ function checkSize(tx) {
 
 // ---------------------------------------------------------------------- RPC
 
-/** Minimal JSON-RPC client (fetch-based; works in Node >= 20 and browsers). */
+/** Minimal JSON-RPC client (fetch-based; works in Node >= 20.19 and browsers). */
 export class Rpc {
   constructor(url = 'http://127.0.0.1:18899') {
     this.url = url;
@@ -567,7 +641,7 @@ export class Rpc {
 
   async sendWire(wire, { skipPreflight = false } = {}) {
     return this.call('sendTransaction', [
-      Buffer.from(wire).toString('base64'),
+      toBase64(wire),
       { encoding: 'base64', skipPreflight, preflightCommitment: 'confirmed' },
     ]);
   }
@@ -591,7 +665,7 @@ export class Rpc {
 
   async getAccountData(address) {
     const r = await this.call('getAccountInfo', [address, { encoding: 'base64', commitment: 'confirmed' }]);
-    return r.value ? new Uint8Array(Buffer.from(r.value.data[0], 'base64')) : null;
+    return r.value ? fromBase64(r.value.data[0]) : null;
   }
 }
 
@@ -603,7 +677,7 @@ export async function readSolanaKeypair(path) {
   return Uint8Array.from(arr);
 }
 
-// --------------------------------------------------------------- stubs
+// --------------------------------------------------------------- vault program (pq-vault/notes/vault-ix.md)
 
 export const INSTRUCTIONS_SYSVAR_ID = 'Sysvar1nstructions1111111111111111111111111';
 export const TOKEN_PROGRAM_ID = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
@@ -644,6 +718,7 @@ export function vaultCreateInstruction(payer, keypairOrPubkey, parameterSet) {
  * Send 0x03 then 0x0c after Create and after every RotateKey.
  */
 export function vaultPrepareInstruction(vault, rowMask) {
+  if (!Number.isInteger(rowMask) || rowMask < 1 || rowMask > 0x0f) throw new RangeError(`rowMask must be in 1..=0x0f, got ${rowMask}`);
   return { programId: VAULT_PROGRAM_ID, accounts: [{ pubkey: vault, isSigner: false, isWritable: true }], data: new Uint8Array([5, rowMask]) };
 }
 
@@ -710,6 +785,7 @@ export function vaultInstruction({ feePayer, vault, action, signature, tokenSour
  * seeds/keypairs that co-sign (hybrid policy / SetPolicy).
  */
 export function buildVaultActionTx({ payer, keypair, vault, nonce, action, tokenSource, hybrid = [], recentBlockhash, config = VAULT_V1_CONFIG }) {
+  if (keypair.parameterSet !== 44) throw new Error(`the vault program supports ML-DSA-44 keys only (got ML-DSA-${keypair.parameterSet})`);
   const payerPub = ed25519.getPublicKey(payer.slice(0, 32));
   const signature = keypair.sign(vaultSignedMessage(vault, nonce, action));
   const hybridPubs = hybrid.map((h) => ed25519.getPublicKey(h.slice(0, 32)));

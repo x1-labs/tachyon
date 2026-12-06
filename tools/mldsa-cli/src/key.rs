@@ -178,7 +178,10 @@ impl MlDsaKeypair {
         let mut opts = fs::OpenOptions::new();
         opts.write(true);
         if force {
-            opts.create(true).truncate(true);
+            // No truncate here: tighten the mode of an existing file first,
+            // then empty it, so the secret is never written to a file that
+            // others can read.
+            opts.create(true);
         } else {
             opts.create_new(true);
         }
@@ -190,6 +193,14 @@ impl MlDsaKeypair {
         let mut file = opts
             .open(path)
             .with_context(|| format!("creating {} (use --force to overwrite)", path.display()))?;
+        // `mode` above only applies to newly created files.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(0o600))
+                .with_context(|| format!("setting mode 0600 on {}", path.display()))?;
+        }
+        file.set_len(0)?;
         let mut text = serde_json::to_string_pretty(&self.to_json())?;
         text.push('\n');
         file.write_all(text.as_bytes())?;
@@ -275,6 +286,29 @@ mod tests {
             "ML-DSA-44 pk(seed=0..31)[..16] = {}",
             hex::encode(&pk[..16])
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn force_overwrite_tightens_mode_to_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("k.json");
+        fs::write(
+            &path,
+            "a much longer previous file content that must not survive the overwrite\n".repeat(50),
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        let kp = MlDsaKeypair::generate(MlDsaParameterSet::MlDsa44).unwrap();
+        assert!(kp.write(&path, false).is_err(), "refuses without force");
+        kp.write(&path, true).unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let back = MlDsaKeypair::read(&path).unwrap();
+        assert_eq!(back.public_key(), kp.public_key());
     }
 
     #[test]

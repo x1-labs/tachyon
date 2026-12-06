@@ -216,7 +216,18 @@ pub fn verify_transaction(tx: &VersionedTransaction) -> Result<()> {
         .iter()
         .filter(|ix| m.account_keys.get(usize::from(ix.program_id_index)) == Some(&AUTH_PROGRAM_ID))
         .collect();
+    ensure!(
+        tx.signatures.len() == usize::from(m.header.num_required_signatures),
+        "{} signatures for {} required signers",
+        tx.signatures.len(),
+        m.header.num_required_signatures
+    );
     ensure!(auth.len() == 1, "need exactly one auth instruction");
+    // Same as the validator (agent D): the auth instruction takes no accounts.
+    ensure!(
+        auth[0].accounts.is_empty(),
+        "auth instruction must have no accounts"
+    );
     let d = &auth[0].data;
     ensure!(
         d.len() == AUTH_HEADER_SIZE + AUTH_ENTRY_SIZE && d[0] == 1 && d[1] == AUTH_VERSION,
@@ -296,6 +307,48 @@ mod tests {
     }
 
     #[test]
+    fn verify_transaction_mirrors_validator_checks() {
+        use solana_message::compiled_instruction::CompiledInstruction;
+        let k = MlDsaKeypair::from_seed(MlDsaParameterSet::MlDsa44, [4; 32]);
+        let tx = transfer(
+            &k,
+            &Pubkey::new_from_array([3; 32]),
+            1000,
+            Hash::new_from_array([42; 32]),
+            &default_options(),
+        )
+        .unwrap();
+        verify_transaction(&tx).unwrap();
+        // Auth instruction with an account attached: validators reject it.
+        let mut bad = tx.clone();
+        let VersionedMessage::V1(m) = &mut bad.message else {
+            unreachable!()
+        };
+        let ai = m
+            .instructions
+            .iter()
+            .position(|ix| m.account_keys[usize::from(ix.program_id_index)] == AUTH_PROGRAM_ID)
+            .unwrap();
+        let CompiledInstruction { accounts, .. } = &mut m.instructions[ai];
+        accounts.push(0);
+        assert!(
+            verify_transaction(&bad)
+                .unwrap_err()
+                .to_string()
+                .contains("no accounts")
+        );
+        // Signature count must equal num_required_signatures.
+        let mut extra = tx.clone();
+        extra.signatures.push(Signature::default());
+        assert!(
+            verify_transaction(&extra)
+                .unwrap_err()
+                .to_string()
+                .contains("required signers")
+        );
+    }
+
+    #[test]
     fn address_refuses_non_44_keys() {
         // `account airdrop` / `native-address` use this: a 65/87 key must not
         // get an address that funds could be sent to but never spent from.
@@ -323,10 +376,11 @@ mod tests {
         assert_eq!(tx.message.static_account_keys()[0], address(&k).unwrap());
         verify_transaction(&tx).unwrap();
         // Pinned vector (seed 0..31, to [3;32], 1000 lamports, blockhash [42;32]).
-        // Byte-identical to agent D's `x1_mldsa_account::builder::transfer` at
-        // native-accounts 698ce2b (slot magic at the end), whose
-        // `check_transaction_signatures` accepts it and rejects `tamper(..)`
-        // with MlDsaFailure (checked against a copy of that crate).
+        // Uses the v2 (off-curve) address. Byte-identical to agent D's round-2
+        // `x1_mldsa_account::builder::transfer` (v2 address, slot magic at the
+        // end), whose `check_transaction_signatures` accepts it and rejects
+        // `tamper(..)` (checked against a copy of D's crate; the earlier
+        // 698ce2b builder used the v1 address and gave 57bc2c5f…).
         let wire = crate::tx::wire_bytes(&tx).unwrap();
         println!(
             "native transfer sha256 = {}",

@@ -13583,6 +13583,7 @@ dependencies = [
  "ml-dsa",
  "serde_json",
  "sha2 0.10.9",
+ "solana-account 4.3.0",
  "solana-commitment-config",
  "solana-hash 4.3.0",
  "solana-instruction",

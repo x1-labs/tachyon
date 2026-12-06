@@ -58,9 +58,31 @@ pub fn mldsa_public_key_len(parameter_set: u8) -> Option<usize> {
 /// ```
 ///
 /// Off-curve, so no Ed25519 secret key (classical or quantum-recovered) can
-/// ever sign for the address. `None` only if all 256 candidates are on the
-/// curve (probability ~2^-256).
-pub fn native_address_with_bump(parameter_set: u8, mldsa_pubkey: &[u8]) -> Option<(Pubkey, u8)> {
+/// ever sign for the address. Native accounts support ML-DSA-44 only, so this
+/// requires `parameter_set == 44` and a 1312-byte key. It fails only for a bad
+/// input or if all 256 candidates are on the curve (probability ~2^-256).
+pub fn native_address_with_bump(
+    parameter_set: u8,
+    mldsa_pubkey: &[u8],
+) -> anyhow::Result<(Pubkey, u8)> {
+    check_native_key(parameter_set, mldsa_pubkey)?;
+    native_address_grind_unchecked(parameter_set, mldsa_pubkey).ok_or_else(|| {
+        anyhow::anyhow!("every native address candidate is on the Ed25519 curve; key unusable")
+    })
+}
+
+/// Native ML-DSA account address v2 (see [`native_address_with_bump`]).
+pub fn native_address(parameter_set: u8, mldsa_pubkey: &[u8]) -> anyhow::Result<Pubkey> {
+    native_address_with_bump(parameter_set, mldsa_pubkey).map(|(a, _)| a)
+}
+
+/// The raw v2 grind with **no input validation** (any parameter-set byte, any
+/// key length). Only for cross-implementation vectors and tests: funds sent to
+/// an address derived from a non-ML-DSA-44 key can never be spent.
+pub fn native_address_grind_unchecked(
+    parameter_set: u8,
+    mldsa_pubkey: &[u8],
+) -> Option<(Pubkey, u8)> {
     grind_native_address(parameter_set, mldsa_pubkey, |p| p.is_on_curve())
 }
 
@@ -82,21 +104,42 @@ pub(crate) fn grind_native_address(
     })
 }
 
-/// Native ML-DSA account address (v2, off-curve). Checks that the parameter
-/// set is 44/65/87 and that the key has that set's length.
-pub fn native_address(parameter_set: u8, mldsa_pubkey: &[u8]) -> anyhow::Result<Pubkey> {
-    let len = mldsa_public_key_len(parameter_set)
-        .ok_or_else(|| anyhow::anyhow!("unknown ML-DSA parameter set {parameter_set}"))?;
+fn check_native_key(parameter_set: u8, mldsa_pubkey: &[u8]) -> anyhow::Result<()> {
+    check_44_key("native ML-DSA accounts", parameter_set, mldsa_pubkey)
+}
+
+/// Both on-chain users of ML-DSA keys here (native accounts and the vault
+/// program) accept ML-DSA-44 only.
+pub fn check_44_key(what: &str, parameter_set: u8, mldsa_pubkey: &[u8]) -> anyhow::Result<()> {
     anyhow::ensure!(
-        mldsa_pubkey.len() == len,
-        "ML-DSA-{parameter_set} public key must be {len} bytes, got {}",
+        mldsa_public_key_len(parameter_set).is_some(),
+        "unknown ML-DSA parameter set {parameter_set}"
+    );
+    anyhow::ensure!(
+        parameter_set == 44,
+        "{what} support ML-DSA-44 keys only (got ML-DSA-{parameter_set})"
+    );
+    anyhow::ensure!(
+        mldsa_pubkey.len() == 1312,
+        "ML-DSA-44 public key must be 1312 bytes, got {}",
         mldsa_pubkey.len()
     );
-    native_address_with_bump(parameter_set, mldsa_pubkey)
-        .map(|(a, _)| a)
-        .ok_or_else(|| {
-            anyhow::anyhow!("every native address candidate is on the Ed25519 curve; key unusable")
-        })
+    Ok(())
+}
+
+/// Vault PDA of an ML-DSA-44 key under `program_id`; errors for other keys
+/// (the vault program supports ML-DSA-44 only).
+pub fn vault_address(
+    program_id: &Pubkey,
+    parameter_set: u8,
+    mldsa_pubkey: &[u8],
+) -> anyhow::Result<(Pubkey, u8)> {
+    check_44_key("the vault program", parameter_set, mldsa_pubkey)?;
+    Ok(vault_pda_with_program(
+        program_id,
+        parameter_set,
+        mldsa_pubkey,
+    ))
 }
 
 #[cfg(test)]
@@ -139,15 +182,34 @@ mod tests {
             assert!(Pubkey::new_from_array(h).is_on_curve());
         }
         assert_eq!(native_address(44, &pk).unwrap(), addr);
-        assert_ne!(native_address(65, &vec![9u8; 1952]).unwrap(), addr);
+        // The raw helper still hashes the parameter-set byte.
+        assert_ne!(native_address_grind_unchecked(65, &pk).unwrap().0, addr);
     }
 
     #[test]
     fn native_address_rejects_bad_inputs() {
-        assert!(native_address(44, &[9u8; 1311]).is_err());
-        assert!(native_address(44, &[9u8; 1952]).is_err());
-        assert!(native_address(45, &[9u8; 1312]).is_err());
-        assert!(native_address(65, &[9u8; 1952]).is_ok());
+        for f in [native_address, |p, k: &[u8]| {
+            native_address_with_bump(p, k).map(|r| r.0)
+        }] {
+            assert!(f(44, &[9u8; 1311]).is_err());
+            assert!(f(44, &[9u8; 1952]).is_err());
+            assert!(f(45, &[9u8; 1312]).is_err());
+            // Native accounts are ML-DSA-44 only.
+            assert!(f(65, &[9u8; 1952]).is_err());
+            assert!(f(87, &[9u8; 2592]).is_err());
+            assert!(f(44, &[9u8; 1312]).is_ok());
+        }
+    }
+
+    #[test]
+    fn vault_address_is_44_only() {
+        let pk = vec![9u8; 1312];
+        assert_eq!(
+            vault_address(&VAULT_PROGRAM_ID, 44, &pk).unwrap(),
+            vault_pda(44, &pk)
+        );
+        assert!(vault_address(&VAULT_PROGRAM_ID, 65, &[9u8; 1952]).is_err());
+        assert!(vault_address(&VAULT_PROGRAM_ID, 44, &[9u8; 1311]).is_err());
     }
 
     #[test]

@@ -31,9 +31,11 @@ export declare class MlDsaKeypair {
   static generate(parameterSet?: ParameterSet): MlDsaKeypair;
   static fromJSON(obj: KeyFile | string): MlDsaKeypair;
   readonly parameterSet: ParameterSet;
+  /** Non-enumerable. */
   readonly seed: Uint8Array;
   readonly publicKey: Uint8Array;
-  toJSON(): KeyFile;
+  /** Key-file object (contains the secret seed). */
+  toKeyFile(): KeyFile;
   sign(message: Uint8Array, context?: Uint8Array, opts?: { hedged?: boolean }): Uint8Array;
   vaultAddress(programId?: Address): ProgramAddress;
   nativeAddress(): string;
@@ -55,9 +57,13 @@ export declare function isOnCurve(bytes: Uint8Array): boolean;
 export declare function createProgramAddress(seeds: Uint8Array[], programId: Address): Uint8Array;
 export declare function findProgramAddress(seeds: Uint8Array[], programId: Address): ProgramAddress;
 export declare function vaultPda(p: number, mldsaPubkey: Uint8Array, programId?: Address): ProgramAddress;
-export declare function isOnCurve(bytes32: Uint8Array): boolean;
 export declare function nativeAddressWithBump(p: number, mldsaPubkey: Uint8Array, onCurve?: (h: Uint8Array) => boolean): { address: string; bump: number };
+export declare function nativeAddressGrindUnchecked(p: number, mldsaPubkey: Uint8Array, onCurve?: (h: Uint8Array) => boolean): { address: string; bump: number };
 export declare function nativeAddress(p: number, mldsaPubkey: Uint8Array): string;
+export declare function toBase64(bytes: Uint8Array): string;
+export declare function fromBase64(b64: string): Uint8Array;
+export declare function compareBytes(a: Uint8Array, b: Uint8Array): number;
+export declare function u8(v: number, what?: string): Uint8Array;
 
 export type VaultAction =
   | { type: 'Transfer'; destination: Address; lamports: bigint | number }

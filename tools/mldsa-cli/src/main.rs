@@ -128,12 +128,12 @@ enum Cmd {
         #[command(flatten)]
         txo: TxArgs,
     },
-    /// ML-DSA vault (program BRh9YB57…). Stubs until pq-vault lands.
+    /// ML-DSA vault (program BRh9YB57…), format from pq-vault/notes/vault-ix.md.
     Vault {
         #[command(subcommand)]
         cmd: VaultCmd,
     },
-    /// Native ML-DSA accounts (enable_mldsa_accounts). Stubs until native-accounts lands.
+    /// Native ML-DSA accounts (enable_mldsa_accounts), format from native-accounts/notes/native-wire.md.
     Account {
         #[command(subcommand)]
         cmd: AccountCmd,
@@ -458,8 +458,7 @@ fn run_send(
     };
     let mut tx = build(&payer, blockhash)?;
     if txo.tamper {
-        let mut signers = vec![&payer];
-        signers.extend_from_slice(extra_signers);
+        let signers = tx::unique_signers(&payer, extra_signers);
         tx = tx::tamper_mldsa_signature(tx, &signers)?;
     }
     finish_send(&client, &tx, txo, label)
@@ -543,7 +542,12 @@ fn run(cli: Cli) -> Result<()> {
             let pk = kp.public_key();
             let p = u8::from(kp.parameter_set());
             println!("wrote {} (ML-DSA-{p}, mode 0600)", out.display());
-            println!("vault address:  {}", derive::vault_pda(p, &pk).0);
+            match derive::vault_address(&VAULT_PROGRAM_ID, p, &pk) {
+                Ok((a, _)) => println!("vault address:  {a}"),
+                Err(_) => {
+                    println!("vault address:  n/a (the vault program supports ML-DSA-44 only)")
+                }
+            }
             match native::address(&kp) {
                 Ok(a) => println!("native address: {a}"),
                 Err(_) => println!("native address: n/a (native accounts support ML-DSA-44 only)"),
@@ -579,11 +583,8 @@ fn run(cli: Cli) -> Result<()> {
         }
         Cmd::VaultAddress { key, program_id } => {
             let kp = MlDsaKeypair::read(&key)?;
-            let (pda, bump) = derive::vault_pda_with_program(
-                &program_id,
-                kp.parameter_set().into(),
-                &kp.public_key(),
-            );
+            let (pda, bump) =
+                derive::vault_address(&program_id, kp.parameter_set().into(), &kp.public_key())?;
             println!("{pda}");
             eprintln!("bump: {bump}");
         }
@@ -726,18 +727,38 @@ fn run(cli: Cli) -> Result<()> {
     Ok(())
 }
 
-fn vault_address_for(key: &MlDsaKeypair, vault: Option<Pubkey>) -> Pubkey {
-    vault.unwrap_or_else(|| derive::vault_pda(key.parameter_set().into(), &key.public_key()).0)
+/// `--vault` if given, else the key's vault PDA (ML-DSA-44 keys only).
+fn vault_address_for(key: &MlDsaKeypair, vault: Option<Pubkey>) -> Result<Pubkey> {
+    match vault {
+        Some(v) => Ok(v),
+        None => Ok(derive::vault_address(
+            &VAULT_PROGRAM_ID,
+            key.parameter_set().into(),
+            &key.public_key(),
+        )?
+        .0),
+    }
 }
 
-fn fetch_vault(client: &RpcClient, vault: &Pubkey) -> Result<VaultAccount> {
+/// The vault account, checked to be owned by the vault program.
+fn fetch_vault_account(client: &RpcClient, vault: &Pubkey) -> Result<solana_account::Account> {
     let acc = client
         .get_account(vault)
         .with_context(|| format!("fetching vault {vault} (does it exist? `vault create` first)"))?;
-    if acc.owner != VAULT_PROGRAM_ID {
-        bail!("{vault} is owned by {}, not the vault program", acc.owner);
-    }
-    VaultAccount::unpack(&acc.data)
+    check_vault_owner(vault, &acc.owner)?;
+    Ok(acc)
+}
+
+fn check_vault_owner(vault: &Pubkey, owner: &Pubkey) -> Result<()> {
+    ensure!(
+        *owner == VAULT_PROGRAM_ID,
+        "{vault} is owned by {owner}, not the vault program {VAULT_PROGRAM_ID}"
+    );
+    Ok(())
+}
+
+fn fetch_vault(client: &RpcClient, vault: &Pubkey) -> Result<VaultAccount> {
+    VaultAccount::unpack(&fetch_vault_account(client, vault)?.data)
 }
 
 /// Shared path of Transfer / TransferToken / RotateKey / SetPolicy.
@@ -749,7 +770,7 @@ fn vault_action(
     extra_hybrid: Option<Keypair>,
 ) -> Result<()> {
     let key = MlDsaKeypair::read(&va.key)?;
-    let vault = vault_address_for(&key, va.vault);
+    let vault = vault_address_for(&key, va.vault)?;
     let client = rpc(&va.net.url);
     let state = fetch_vault(&client, &vault)?;
     if state.mldsa_pubkey != key.public_key() {
@@ -817,11 +838,9 @@ fn vault_cmd(cmd: VaultCmd) -> Result<()> {
     match cmd {
         VaultCmd::Show { url, key, vault } => {
             let kp = MlDsaKeypair::read(&key)?;
-            let pda = vault_address_for(&kp, vault);
+            let pda = vault_address_for(&kp, vault)?;
             let client = rpc(&url);
-            let acc = client
-                .get_account(&pda)
-                .with_context(|| format!("fetching vault {pda}"))?;
+            let acc = fetch_vault_account(&client, &pda)?;
             let v = VaultAccount::unpack(&acc.data)?;
             let pk_hash = {
                 use sha2::{Digest, Sha256};
@@ -855,7 +874,7 @@ fn vault_cmd(cmd: VaultCmd) -> Result<()> {
             action,
         } => {
             let kp = MlDsaKeypair::read(&key)?;
-            let pda = vault_address_for(&kp, vault);
+            let pda = vault_address_for(&kp, vault)?;
             let m = vault::vault_signed_message(&pda, nonce, &action.to_action()?);
             println!("{}", hex::encode(m));
         }
@@ -897,13 +916,11 @@ fn vault_cmd(cmd: VaultCmd) -> Result<()> {
             txo,
         } => {
             let kp = MlDsaKeypair::read(&key)?;
-            let vault = vault_address_for(&kp, vault_arg);
+            let vault = vault_address_for(&kp, vault_arg)?;
             let client = rpc(&net.url);
             let opts = txo.options(VAULT_CU, VAULT_LOADED);
             for round in 1..=max_rounds {
-                let acc = client
-                    .get_account(&vault)
-                    .with_context(|| format!("fetching {vault}"))?;
+                let acc = fetch_vault_account(&client, &vault)?;
                 let flags = vault::cache_flags(&acc.data);
                 eprintln!(
                     "round {round}: data_len {} cache_flags {flags:?}",
@@ -918,6 +935,11 @@ fn vault_cmd(cmd: VaultCmd) -> Result<()> {
                     let ix = vault::prepare_instruction(&VAULT_PROGRAM_ID, &vault, mask);
                     tx::build_v1(payer, &[ix], bh, &opts)
                 })?;
+                if txo.dry_run {
+                    // Nothing was sent, so the on-chain cache flags cannot advance.
+                    eprintln!("dry run: printed the first Prepare only");
+                    return Ok(());
+                }
             }
             bail!("key cache still incomplete after {max_rounds} Prepare transactions");
         }
@@ -940,7 +962,7 @@ fn vault_cmd(cmd: VaultCmd) -> Result<()> {
             amount,
         } => {
             let key = MlDsaKeypair::read(&va.key)?;
-            let vault = vault_address_for(&key, va.vault);
+            let vault = vault_address_for(&key, va.vault)?;
             let source = source
                 .unwrap_or_else(|| vault::associated_token_address(&vault, &mint, &token_program));
             vault_action(
@@ -958,6 +980,12 @@ fn vault_cmd(cmd: VaultCmd) -> Result<()> {
         }
         VaultCmd::Rotate { va, new_key } => {
             let nk = MlDsaKeypair::read(&new_key)?;
+            derive::check_44_key(
+                "the vault program",
+                nk.parameter_set().into(),
+                &nk.public_key(),
+            )
+            .context("--new-key")?;
             vault_action(
                 va,
                 "vault-rotate",
@@ -996,4 +1024,30 @@ fn vault_cmd(cmd: VaultCmd) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use {super::*, x1_mldsa_program::MlDsaParameterSet};
+
+    #[test]
+    fn vault_owner_check() {
+        let v = Pubkey::new_unique();
+        assert!(check_vault_owner(&v, &VAULT_PROGRAM_ID).is_ok());
+        let e = check_vault_owner(&v, &Pubkey::default()).unwrap_err();
+        assert!(e.to_string().contains("not the vault program"));
+    }
+
+    #[test]
+    fn vault_address_for_non_44_key_needs_explicit_vault() {
+        let k65 = MlDsaKeypair::from_seed(MlDsaParameterSet::MlDsa65, [1; 32]);
+        assert!(vault_address_for(&k65, None).is_err());
+        let v = Pubkey::new_unique();
+        assert_eq!(vault_address_for(&k65, Some(v)).unwrap(), v);
+        let k44 = MlDsaKeypair::from_seed(MlDsaParameterSet::MlDsa44, [1; 32]);
+        assert_eq!(
+            vault_address_for(&k44, None).unwrap(),
+            derive::vault_pda(44, &k44.public_key()).0
+        );
+    }
 }

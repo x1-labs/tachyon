@@ -8,7 +8,7 @@
 import { createHash } from 'node:crypto';
 import {
   MlDsaKeypair, readKeyFile, writeKeyFile, readSolanaKeypair, fromHex, bs58decode,
-  buildVerifyTx, buildHybridTx, buildNativeTransferTx, Rpc,
+  buildVerifyTx, buildHybridTx, buildNativeTransferTx, Rpc, toBase64,
 } from '../src/index.js';
 
 const [cmd, ...rest] = process.argv.slice(2);
@@ -20,6 +20,8 @@ for (let i = 0; i < rest.length; i++) {
 }
 const need = (k) => {
   if (args[k] === undefined) throw new Error(`missing --${k}`);
+  // `--lamports --dry-run` parses as a boolean flag; never coerce it (BigInt(true) is 1n).
+  if (typeof args[k] !== 'string') throw new Error(`--${k} needs a value`);
   return args[k];
 };
 
@@ -28,7 +30,7 @@ async function send(build) {
   const recentBlockhash = args.blockhash ?? (await rpc.latestBlockhash());
   const tx = build(recentBlockhash);
   if (args['dry-run']) {
-    console.log(JSON.stringify({ signature: tx.signature, size: tx.size, base64: Buffer.from(tx.wire).toString('base64') }));
+    console.log(JSON.stringify({ signature: tx.signature, size: tx.size, base64: toBase64(tx.wire) }));
     return;
   }
   await rpc.sendWire(tx.wire, { skipPreflight: !!args['skip-preflight'] });
@@ -40,13 +42,14 @@ try {
     case 'keygen': {
       const kp = MlDsaKeypair.generate(Number(args.param ?? 44));
       await writeKeyFile(need('out'), kp, { force: !!args.force });
-      console.log(JSON.stringify({ out: args.out, vault: kp.vaultAddress().address, native: kp.parameterSet === 44 ? kp.nativeAddress() : null }));
+      const is44 = kp.parameterSet === 44;
+      console.log(JSON.stringify({ out: args.out, vault: is44 ? kp.vaultAddress().address : null, native: is44 ? kp.nativeAddress() : null }));
       break;
     }
     case 'addresses': {
       const kp = await readKeyFile(need('key'));
-      const v = kp.vaultAddress();
-      console.log(JSON.stringify({ parameterSet: kp.parameterSet, vault: v.address, bump: v.bump, native: kp.parameterSet === 44 ? kp.nativeAddress() : null }));
+      const v = kp.parameterSet === 44 ? kp.vaultAddress() : null;
+      console.log(JSON.stringify({ parameterSet: kp.parameterSet, vault: v?.address ?? null, bump: v?.bump ?? null, native: v ? kp.nativeAddress() : null }));
       break;
     }
     case 'verify-send': {
