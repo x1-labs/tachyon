@@ -24,12 +24,22 @@
 //!
 //! # Backend selection
 //!
-//! Chosen at compile time by ONE additive cargo feature:
+//! Chosen at compile time by ONE additive cargo feature and the target
+//! architecture:
 //!
-//! | `aws-lc` feature            | backend    |
-//! |-----------------------------|------------|
-//! | on (the default)            | AWS-LC     |
-//! | off (`default-features = false` everywhere in the build graph) | RustCrypto `ml-dsa =0.1.2` |
+//! | `aws-lc` feature            | `x86_64`   | any other arch (e.g. `aarch64`) |
+//! |-----------------------------|------------|---------------------------------|
+//! | on (the default)            | AWS-LC     | RustCrypto `ml-dsa =0.1.2`      |
+//! | off (`default-features = false` everywhere in the build graph) | RustCrypto | RustCrypto |
+//!
+//! AWS-LC is used on `x86_64` only, where both of the code paths it can
+//! dispatch to are differentially tested against RustCrypto (AVX2 and the
+//! portable C path, the latter by masking AVX2 with `OPENSSL_ia32cap`). On
+//! every other architecture AWS-LC would run code no test here has compared
+//! (e.g. its aarch64 NEON path), so those targets keep RustCrypto **until an
+//! aarch64 differential CI job exists**; `aws-lc-sys` is then not even built
+//! there. Each AWS-LC process also runs a known-answer self-check at start-up
+//! (see the `aws_lc` module).
 //!
 //! There is deliberately no "rustcrypto" feature: with cargo's feature
 //! unification, an opt-in feature that *replaced* the default backend could be
@@ -46,14 +56,17 @@
 //! `tests/` check this against RustCrypto (always compiled into the tests as
 //! the oracle) on random, tampered, ACVP and Wycheproof inputs.
 
-#[cfg(feature = "aws-lc")]
+// ROLLOUT PRECONDITION: no validators with different backends (AWS-LC vs
+// RustCrypto, e.g. x86_64 vs aarch64 or old vs new binaries) while any ML-DSA
+// feature is active, unless a runtime gate selects the backend cluster-wide.
+#[cfg(all(feature = "aws-lc", target_arch = "x86_64"))]
 mod aws_lc;
-#[cfg(not(feature = "aws-lc"))]
+#[cfg(not(all(feature = "aws-lc", target_arch = "x86_64")))]
 mod rustcrypto;
 
-#[cfg(feature = "aws-lc")]
+#[cfg(all(feature = "aws-lc", target_arch = "x86_64"))]
 use aws_lc as backend;
-#[cfg(not(feature = "aws-lc"))]
+#[cfg(not(all(feature = "aws-lc", target_arch = "x86_64")))]
 use rustcrypto as backend;
 
 /// The backend compiled in: `"aws-lc"` or `"rustcrypto"`.
@@ -175,9 +188,9 @@ mod tests {
 
     #[test]
     fn backend_selection() {
-        #[cfg(not(feature = "aws-lc"))]
+        #[cfg(not(all(feature = "aws-lc", target_arch = "x86_64")))]
         assert_eq!(BACKEND, "rustcrypto");
-        #[cfg(feature = "aws-lc")]
+        #[cfg(all(feature = "aws-lc", target_arch = "x86_64"))]
         assert_eq!(BACKEND, "aws-lc");
     }
 

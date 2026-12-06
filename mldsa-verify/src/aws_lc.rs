@@ -76,6 +76,25 @@
 //! * **Panics.** No Rust callback is passed to C, so no panic can unwind
 //!   across the FFI boundary; nothing in this module panics (internal failures
 //!   abort, they do not unwind).
+//!
+//! # Start-up checks (`init`, once per process, before the first verdict)
+//!
+//! 1. **Linked library.** The version string of the AWS-LC actually linked
+//!    (through the `aws_lc_0_47_0_`-prefixed `OpenSSL_version`) must be
+//!    exactly `AWS-LC 5.12.0`, the version `aws-lc-sys =0.47.0` vendors and
+//!    its bindings were generated for. Anything else aborts: a validator must
+//!    not produce verdicts with an AWS-LC other than the pinned one.
+//! 2. **Known-answer self-check.** Three pinned Wycheproof vectors per
+//!    parameter set (`src/selfcheck/mldsa{44,65,87}.bin`, from
+//!    `tests/data/wycheproof_mldsa_*_verify.json`): the baseline valid
+//!    signature (tcId 1), a signature with hints in reverse order
+//!    (`InvalidHintsEncoding`, tcId 15 / 16 / 18) and an `‖z‖∞` bound
+//!    violation (`InfinityNormViolation`, tcId 81 / 84 / 77). They run on the
+//!    CPU path AWS-LC dispatched to on this machine; a wrong verdict aborts
+//!    before any transaction is verified. Cost: nine verifies, once.
+//!
+//! The crate has no `log` dependency, so the selected backend is not logged
+//! here; it is exposed as [`crate::BACKEND`].
 
 use {
     crate::{Level, MAX_CONTEXT_LEN},
@@ -123,12 +142,142 @@ fn nid(level: Level) -> i32 {
     }
 }
 
+/// The AWS-LC version `aws-lc-sys =0.47.0` vendors (see the start-up checks).
+const PINNED_AWS_LC_VERSION: &[u8] = b"AWS-LC 5.12.0";
+
 fn init() {
     static INIT: Once = Once::new();
-    // SAFETY: `CRYPTO_library_init` takes no arguments, is idempotent and
-    // thread-safe; `Once` additionally makes us call it exactly once (this is
-    // what `aws-lc-rs` does before its first use of the library).
-    INIT.call_once(|| unsafe { sys::CRYPTO_library_init() });
+    INIT.call_once(|| {
+        // SAFETY: `CRYPTO_library_init` takes no arguments, is idempotent and
+        // thread-safe; `Once` additionally makes us call it exactly once (this
+        // is what `aws-lc-rs` does before its first use of the library).
+        unsafe { sys::CRYPTO_library_init() };
+        check_linked_version();
+        self_check();
+    });
+}
+
+/// The linked library's version string, e.g. `AWS-LC 5.12.0`.
+fn linked_version() -> &'static [u8] {
+    // SAFETY: `OpenSSL_version(OPENSSL_VERSION)` returns a pointer to a static
+    // NUL-terminated string; it is NULL-checked anyway.
+    let version = unsafe { sys::OpenSSL_version(sys::OPENSSL_VERSION) };
+    if version.is_null() {
+        internal_failure("OpenSSL_version", 0);
+    }
+    // SAFETY: non-NULL, static, NUL-terminated (above).
+    unsafe { std::ffi::CStr::from_ptr(version) }.to_bytes()
+}
+
+/// `"AWS-LC " + AWSLC_VERSION_NUMBER_STRING` from the bindings.
+fn bindings_version_matches(linked: &[u8]) -> bool {
+    let number = sys::AWSLC_VERSION_NUMBER_STRING;
+    let number = number.strip_suffix(&[0]).unwrap_or(number);
+    linked.strip_prefix(b"AWS-LC ") == Some(number)
+}
+
+/// Start-up check 1 (module docs): abort unless the linked AWS-LC is exactly
+/// the pinned vendored build.
+fn check_linked_version() {
+    let linked = linked_version();
+    if linked != PINNED_AWS_LC_VERSION || !bindings_version_matches(linked) {
+        let _ = writeln!(
+            std::io::stderr(),
+            "x1-mldsa-verify: linked {:?}, expected {:?}; refusing to verify with an unpinned AWS-LC",
+            String::from_utf8_lossy(linked),
+            String::from_utf8_lossy(PINNED_AWS_LC_VERSION),
+        );
+        std::process::abort();
+    }
+}
+
+/// Pinned known-answer vectors for one parameter set, sliced out of
+/// `src/selfcheck/mldsa{44,65,87}.bin`, laid out as
+/// `msg_valid (11) | msg_hints (32) | msg_norm (47) | pk_a | sig_valid |
+/// sig_hints | pk_b | sig_norm` (all with an empty context).
+struct SelfCheck {
+    level: Level,
+    bytes: &'static [u8],
+}
+
+const SELF_CHECK_MSG_LENS: [usize; 3] = [11, 32, 47];
+const SELF_CHECK_MSGS_LEN: usize =
+    SELF_CHECK_MSG_LENS[0] + SELF_CHECK_MSG_LENS[1] + SELF_CHECK_MSG_LENS[2];
+
+const SELF_CHECKS: [SelfCheck; 3] = [
+    SelfCheck {
+        level: Level::MlDsa44,
+        bytes: include_bytes!("selfcheck/mldsa44.bin"),
+    },
+    SelfCheck {
+        level: Level::MlDsa65,
+        bytes: include_bytes!("selfcheck/mldsa65.bin"),
+    },
+    SelfCheck {
+        level: Level::MlDsa87,
+        bytes: include_bytes!("selfcheck/mldsa87.bin"),
+    },
+];
+
+// The vector files have exactly the layout `SelfCheck::cases` slices, so its
+// `split_at`s cannot panic (checked at compile time; overflow here would be a
+// compile error too).
+const _: () = {
+    let mut i = 0;
+    while i < SELF_CHECKS.len() {
+        let level = SELF_CHECKS[i].level;
+        let expected =
+            SELF_CHECK_MSGS_LEN + 2 * level.public_key_size() + 3 * level.signature_size();
+        assert!(SELF_CHECKS[i].bytes.len() == expected);
+        i += 1;
+    }
+};
+
+/// `(what, public key, message, signature, expected verdict)`; empty context.
+type SelfCheckCase = (
+    &'static str,
+    &'static [u8],
+    &'static [u8],
+    &'static [u8],
+    bool,
+);
+
+impl SelfCheck {
+    fn cases(&self) -> [SelfCheckCase; 3] {
+        let (pk_len, sig_len) = (self.level.public_key_size(), self.level.signature_size());
+        let (msg_valid, rest) = self.bytes.split_at(SELF_CHECK_MSG_LENS[0]);
+        let (msg_hints, rest) = rest.split_at(SELF_CHECK_MSG_LENS[1]);
+        let (msg_norm, rest) = rest.split_at(SELF_CHECK_MSG_LENS[2]);
+        let (pk_a, rest) = rest.split_at(pk_len);
+        let (sig_valid, rest) = rest.split_at(sig_len);
+        let (sig_hints, rest) = rest.split_at(sig_len);
+        let (pk_b, sig_norm) = rest.split_at(pk_len);
+        [
+            ("valid signature", pk_a, msg_valid, sig_valid, true),
+            ("InvalidHintsEncoding", pk_a, msg_hints, sig_hints, false),
+            ("InfinityNormViolation", pk_b, msg_norm, sig_norm, false),
+        ]
+    }
+}
+
+/// Start-up check 2 (module docs): known-answer self-check; aborts on any
+/// wrong verdict. Runs inside `init`'s `Once`, so it calls `checked_verify`
+/// directly (not `verify`, which would re-enter `init`).
+fn self_check() {
+    for check in &SELF_CHECKS {
+        for (what, pk, msg, sig, expected) in check.cases() {
+            if checked_verify(check.level, pk, msg, b"", sig) != expected {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "x1-mldsa-verify: AWS-LC self-check failed: ML-DSA-{} {what} did not {}; \
+                     aborting instead of producing verdicts other validators would not",
+                    check.level.as_u8(),
+                    if expected { "verify" } else { "reject" },
+                );
+                std::process::abort();
+            }
+        }
+    }
 }
 
 fn clear_error_queue() {
@@ -196,6 +345,19 @@ pub(crate) fn verify(
         return false;
     }
     init();
+    checked_verify(level, public_key, message, context, signature)
+}
+
+/// `verify_inner` with the error queue cleared before (so the classification
+/// only sees what this verification queued) and after (so nothing leaks to
+/// the next call). Lengths must already be checked.
+fn checked_verify(
+    level: Level,
+    public_key: &[u8],
+    message: &[u8],
+    context: &[u8],
+    signature: &[u8],
+) -> bool {
     clear_error_queue();
     let ok = verify_inner(level, public_key, message, context, signature);
     clear_error_queue();
@@ -345,20 +507,49 @@ mod tests {
 
     /// Pins the classification: an invalid signature queues exactly
     /// `ERR_PACK(ERR_LIB_EVP, EVP_R_INVALID_SIGNATURE)`. If a future AWS-LC
-    /// changed this, this test fails (instead of validators aborting).
+    /// changed this, this test fails (instead of validators aborting). Covers
+    /// all three parameter sets and every kind of invalid signature: garbage,
+    /// a malformed hint encoding, an `‖z‖∞` bound violation, plus a valid
+    /// signature over the wrong message and a valid one with the wrong
+    /// context.
     #[test]
     fn invalid_signature_error_code() {
-        let level = Level::MlDsa44;
-        let pk = vec![0x11u8; level.public_key_size()];
-        let sig = vec![0x22u8; level.signature_size()];
         init();
-        clear_error_queue();
-        assert!(!verify_inner(level, &pk, b"m", b"ctx", &sig));
-        // SAFETY: no arguments; peeks this thread's error queue.
-        let (first, last) = unsafe { (sys::ERR_peek_error(), sys::ERR_peek_last_error()) };
-        assert_eq!(first, INVALID_SIGNATURE_ERROR);
-        assert_eq!(last, INVALID_SIGNATURE_ERROR);
-        clear_error_queue();
+        let expect_reject = |level: Level, pk: &[u8], msg: &[u8], ctx: &[u8], sig: &[u8]| {
+            clear_error_queue();
+            assert!(!verify_inner(level, pk, msg, ctx, sig));
+            // SAFETY: no arguments; peeks this thread's error queue.
+            let (first, last) = unsafe { (sys::ERR_peek_error(), sys::ERR_peek_last_error()) };
+            assert_eq!(first, INVALID_SIGNATURE_ERROR, "ML-DSA-{}", level.as_u8());
+            assert_eq!(last, INVALID_SIGNATURE_ERROR, "ML-DSA-{}", level.as_u8());
+            clear_error_queue();
+        };
+        for check in &SELF_CHECKS {
+            let level = check.level;
+            let pk = vec![0x11u8; level.public_key_size()];
+            let sig = vec![0x22u8; level.signature_size()];
+            expect_reject(level, &pk, b"m", b"ctx", &sig);
+            let [valid, hints, norm] = check.cases();
+            for (what, pk, msg, sig, expected) in [hints, norm] {
+                assert!(!expected, "{what}");
+                expect_reject(level, pk, msg, b"", sig);
+            }
+            let (_, pk, msg, sig, expected) = valid;
+            assert!(expected);
+            expect_reject(level, pk, b"another message", b"", sig);
+            expect_reject(level, pk, msg, b"x1-mldsa-account-v1", sig);
+        }
+    }
+
+    /// The pinned self-check vectors give the expected verdicts through the
+    /// public path too (this is what `init` checks at start-up).
+    #[test]
+    fn self_check_vectors() {
+        for check in &SELF_CHECKS {
+            for (what, pk, msg, sig, expected) in check.cases() {
+                assert_eq!(verify(check.level, pk, msg, b"", sig), expected, "{what}");
+            }
+        }
     }
 
     /// A failed verification leaves nothing in the thread's error queue.
@@ -380,14 +571,14 @@ mod tests {
     /// were generated for.
     #[test]
     fn linked_aws_lc_is_the_pinned_vendored_build() {
-        // SAFETY: `OpenSSL_version(OPENSSL_VERSION)` returns a pointer to a
-        // static NUL-terminated string (never NULL for this argument).
-        let linked =
-            unsafe { std::ffi::CStr::from_ptr(sys::OpenSSL_version(sys::OPENSSL_VERSION)) };
+        // (`init` enforces the same at start-up, aborting on a mismatch.)
+        let linked = linked_version();
+        assert_eq!(linked, PINNED_AWS_LC_VERSION);
+        assert!(bindings_version_matches(linked));
         let bindings_version =
             std::ffi::CStr::from_bytes_with_nul(sys::AWSLC_VERSION_NUMBER_STRING).unwrap();
-        let expected = format!("AWS-LC {}", bindings_version.to_str().unwrap());
-        assert_eq!(linked.to_str().unwrap(), expected);
-        assert_eq!(expected, "AWS-LC 5.12.0");
+        assert_eq!(bindings_version.to_str().unwrap(), "5.12.0");
+        assert!(!bindings_version_matches(b"AWS-LC 5.12.1"));
+        assert!(!bindings_version_matches(b"OpenSSL 3.0.0"));
     }
 }
