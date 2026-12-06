@@ -597,6 +597,25 @@ export function vaultCreateInstruction(payer, keypairOrPubkey, parameterSet = 44
 }
 
 /**
+ * Vault `Prepare` (permissionless): data [5, rowMask], accounts [vault (w)].
+ * Send 0x03 then 0x0c after Create and after every RotateKey.
+ */
+export function vaultPrepareInstruction(vault, rowMask) {
+  return { programId: VAULT_PROGRAM_ID, accounts: [{ pubkey: vault, isSigner: false, isWritable: true }], data: new Uint8Array([5, rowMask]) };
+}
+
+/** Next Prepare row mask (first two uncached rows) or null when complete. */
+export function nextPrepareMask(cacheFlags) {
+  const missing = [0, 1, 2, 3].filter((r) => (cacheFlags & (1 << (r + 1))) === 0).slice(0, 2);
+  return missing.length ? missing.reduce((m, r) => m | (1 << r), 0) : null;
+}
+
+/** cache_flags byte of a vault account (offset 1396 for ML-DSA-44), or null. */
+export function vaultCacheFlags(data) {
+  return data.length > 1396 ? data[1396] : null;
+}
+
+/**
  * Authorized vault instruction: data = tag | mode | body | [sig if inline].
  * `signature` null/undefined selects precompile mode (instructions sysvar
  * appended; caller adds the MLDSASigVerify instruction).

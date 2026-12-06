@@ -194,3 +194,11 @@ test('native ML-DSA account transfer is byte-identical to Rust (and agent D buil
   assert.equal(tx.size, 4000);
   assert.equal(sha(tx.wire), 'e342a66e828596cb75accae474b93801cc038794290cfa4324e7685ea2217596');
 });
+
+test('vault prepare helpers', async () => {
+  const { vaultPrepareInstruction, nextPrepareMask } = await import('../src/index.js');
+  assert.deepEqual([...vaultPrepareInstruction(BLOCKHASH, 0x03).data], [5, 3]);
+  assert.equal(nextPrepareMask(0x01), 0x03);
+  assert.equal(nextPrepareMask(0x07), 0x0c);
+  assert.equal(nextPrepareMask(0x1f), null);
+});

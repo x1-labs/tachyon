@@ -219,6 +219,17 @@ pub fn prepare_instruction(program_id: &Pubkey, vault: &Pubkey, row_mask: u8) ->
     }
 }
 
+/// Next `Prepare` row mask: the first two rows of Â not yet cached (bit
+/// `1 + r` of `cache_flags` = row `r` ready). Two rows (~0.59M CU) fit one
+/// transaction; all four do not. `None` once every row is cached.
+pub fn next_prepare_mask(cache_flags: u8) -> Option<u8> {
+    let missing: Vec<u8> = (0..4u8)
+        .filter(|r| cache_flags & (1 << (r + 1)) == 0)
+        .collect();
+    let mask = missing.iter().take(2).fold(0u8, |m, r| m | (1 << r));
+    (mask != 0).then_some(mask)
+}
+
 /// Key-cache flags byte of a vault account (offset `84 + N`), if present.
 pub fn cache_flags(data: &[u8]) -> Option<u8> {
     let p = MlDsaParameterSet::from_u8(*data.get(1)?)?;
@@ -560,6 +571,10 @@ mod tests {
         d[1396] = 0x1f;
         assert_eq!(cache_flags(&d), Some(CACHE_COMPLETE));
         assert_eq!(cache_flags(&d[..1396]), None);
+        assert_eq!(next_prepare_mask(0x01), Some(0x03));
+        assert_eq!(next_prepare_mask(0x07), Some(0x0c));
+        assert_eq!(next_prepare_mask(0x0b), Some(0x0a));
+        assert_eq!(next_prepare_mask(0x1f), None);
     }
 
     #[test]

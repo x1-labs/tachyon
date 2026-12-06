@@ -53,6 +53,7 @@ mldsa-cli hybrid-send --url http://127.0.0.1:18899 --key mldsa-key.json --ed2551
 
 # Vault (program BRh9YB57t4HBQtUnyd8F1B24TLXVziexFdeoMnQ88cJm; format: pq-vault notes/vault-ix.md)
 mldsa-cli vault create   --url http://127.0.0.1:38899 --payer payer.json --key mldsa-key.json [--fund LAMPORTS]
+mldsa-cli vault prepare  --url http://127.0.0.1:38899 --payer payer.json --key mldsa-key.json [--vault ADDR]  # after create / rotate
 mldsa-cli vault show     --url http://127.0.0.1:38899 --key mldsa-key.json [--vault ADDR]
 mldsa-cli vault transfer --url .. --payer payer.json --key mldsa-key.json --to <PUBKEY> --lamports N
 mldsa-cli vault transfer-token --url .. --payer payer.json --key mldsa-key.json --mint <MINT> \
@@ -105,11 +106,16 @@ where the 2420-byte signature sits inside the vault instruction.
 - Hybrid vaults (policy 1) need `--hybrid ed.json` as a co-signer. `set-policy --policy 1` also needs
   `--new-hybrid ed.json`, and that key must co-sign too.
 - `--nonce N` signs with a different nonce than the one on chain. Use it for replay tests.
+- **Key cache:** the vault program verifies against a key cache stored on chain, which it derives from the stored key.
+  After `create`, and again after every `rotate`, run `vault prepare`. It sends `Prepare` with row mask `0x03`, then
+  `0x0c` (about 0.59M CU each), until `cache_flags == 0x1f`. Until then, actions fail with `Custom(13)`
+  (`CacheNotReady`). Measured on localnet: create 0.27M CU, transfer 0.70M CU, rotate 1.07M CU.
 - Vault transactions default to a compute-unit limit of 1,400,000 and a loaded-data limit of 8 MiB.
 
 | tx (inline mode) | size |
 |---|---|
 | create | about 1.5 KB |
+| prepare | 217 bytes |
 | transfer | 2679 bytes (2776 with a hybrid co-signer) |
 | rotate | 3951 bytes |
 
@@ -140,5 +146,5 @@ The script creates throwaway keys and airdrops to the payer. It then sends `veri
 tools/mldsa-cli/scripts/vault-smoke.sh http://127.0.0.1:38899 /tmp/mldsa-vault-smoke
 ```
 
-This runs create and fund, then a transfer, a replay with a stale nonce (must fail), a tampered signature (must fail),
-a key rotation, and a transfer signed with the new key.
+This runs create and fund, prepare, then a transfer, a replay with a stale nonce (must fail), a tampered signature (must fail),
+a key rotation, prepare again, and a transfer signed with the new key.

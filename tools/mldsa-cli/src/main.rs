@@ -901,16 +901,13 @@ fn vault_cmd(cmd: VaultCmd) -> Result<()> {
                     "round {round}: data_len {} cache_flags {flags:?}",
                     acc.data.len()
                 );
-                if flags == Some(vault::CACHE_COMPLETE) {
+                let Some(mask) = vault::next_prepare_mask(flags.unwrap_or(0)) else {
                     eprintln!("key cache complete");
                     return Ok(());
-                }
+                };
+                eprintln!("sending Prepare row_mask {mask:#04x}");
                 run_send(&net, &txo, "vault-prepare", &[], |payer, bh| {
-                    let ix = vault::prepare_instruction(
-                        &VAULT_PROGRAM_ID,
-                        &vault,
-                        vault::PREPARE_ALL_ROWS,
-                    );
+                    let ix = vault::prepare_instruction(&VAULT_PROGRAM_ID, &vault, mask);
                     tx::build_v1(payer, &[ix], bh, &opts)
                 })?;
             }

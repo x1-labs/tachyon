@@ -152,6 +152,9 @@ export declare const ATA_PROGRAM_ID: string;
 export declare const VerifyMode: Readonly<{ Inline: 0; Precompile: 1 }>;
 export declare const VAULT_V1_CONFIG: Readonly<V1Config>;
 export declare function associatedTokenAddress(owner: Address, mint: Address, tokenProgram?: Address): string;
+export declare function vaultPrepareInstruction(vault: Address, rowMask: number): Instruction;
+export declare function nextPrepareMask(cacheFlags: number): number | null;
+export declare function vaultCacheFlags(data: Uint8Array): number | null;
 export declare function vaultCreateInstruction(payer: Address, keypairOrPubkey: MlDsaKeypair | Uint8Array, parameterSet?: number): Instruction;
 export declare function vaultInstruction(o: {
   feePayer: Address; vault: Address; action: VaultAction; signature?: Uint8Array | null; tokenSource?: Address; hybridSigners?: Address[];
