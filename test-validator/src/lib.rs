@@ -793,6 +793,27 @@ impl TestValidatorGenesis {
     }
 }
 
+/// `ValidatorTpuConfig::new_for_tests()` leaves the TPU / TPU-forward QUIC
+/// servers at the `QuicStreamerConfig` default stream limit of
+/// `PACKET_DATA_SIZE` (1232 bytes), so a v1 transaction larger than that is
+/// silently dropped by the streamer before it ever reaches sigverify. Match
+/// `agave-validator` (`validator/src/commands/run/execute.rs`), which accepts
+/// streams up to `v1::MAX_TRANSACTION_SIZE` (4096 bytes); sigverify and the
+/// bank still reject v1 transactions until `enable_tx_v1` is active.
+fn tpu_config_for_test_validator() -> ValidatorTpuConfig {
+    let mut tpu_config = ValidatorTpuConfig::new_for_tests();
+    for quic_streamer_config in [
+        &mut tpu_config.tpu_quic_server_config.quic_streamer_config,
+        &mut tpu_config.tpu_fwd_quic_server_config.quic_streamer_config,
+    ] {
+        quic_streamer_config.stream_receive_window_size =
+            solana_message::v1::MAX_TRANSACTION_SIZE as u32;
+        quic_streamer_config.max_stream_data_bytes =
+            solana_message::v1::MAX_TRANSACTION_SIZE as u32;
+    }
+    tpu_config
+}
+
 pub struct TestValidator {
     ledger_path: PathBuf,
     preserve_ledger: bool,
@@ -1162,7 +1183,7 @@ impl TestValidator {
             rpc_to_plugin_manager_receiver,
             config.start_progress.clone(),
             socket_addr_space,
-            ValidatorTpuConfig::new_for_tests(),
+            tpu_config_for_test_validator(),
             config.admin_rpc_service_post_init.clone(),
             None,
         )?);
