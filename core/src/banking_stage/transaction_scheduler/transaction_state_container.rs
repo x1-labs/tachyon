@@ -249,6 +249,25 @@ impl<Tx: TransactionWithMeta> TransactionStateContainer<Tx> {
 }
 
 pub type SharedBytes = Arc<Vec<u8>>;
+
+/// Buffer slots whose capacity grew past this (a v1 transaction over 4096
+/// bytes, `enable_tx_v1_8k`) are shrunk back to `PACKET_DATA_SIZE` when the
+/// slot is released or reused for a small packet, so ~100k slots do not each
+/// keep 8 KiB forever after a burst of large transactions.
+const MAX_RETAINED_SLOT_CAPACITY: usize = 4096;
+
+/// Shrink a uniquely owned buffer slot back to `PACKET_DATA_SIZE` if a large
+/// transaction grew it past [`MAX_RETAINED_SLOT_CAPACITY`]. One capacity
+/// comparison in the common case; reallocates only after a large transaction.
+#[inline]
+fn release_large_buffer(bytes: &mut SharedBytes) {
+    if bytes.capacity() > MAX_RETAINED_SLOT_CAPACITY {
+        if let Some(bytes) = Arc::get_mut(bytes) {
+            bytes.clear();
+            bytes.shrink_to(PACKET_DATA_SIZE);
+        }
+    }
+}
 pub(crate) type RuntimeTransactionView = RuntimeTransaction<ResolvedTransactionView<SharedBytes>>;
 pub(crate) type TransactionViewState = TransactionState<RuntimeTransactionView>;
 
@@ -287,8 +306,15 @@ impl TransactionViewStateContainer {
             assert_eq!(Arc::strong_count(bytes_entry), 1, "entry must be unique");
             let bytes = Arc::make_mut(bytes_entry);
 
-            // Clear and copy the packet data into the bytes buffer.
+            // Clear and copy the packet data into the bytes buffer. A slot
+            // last used by a large transaction (and not released, e.g. evicted
+            // on capacity) is shrunk when a small packet reuses it.
             bytes.clear();
+            if data.len() <= MAX_RETAINED_SLOT_CAPACITY
+                && bytes.capacity() > MAX_RETAINED_SLOT_CAPACITY
+            {
+                bytes.shrink_to(PACKET_DATA_SIZE);
+            }
             bytes.extend_from_slice(data);
         }
 
@@ -297,6 +323,7 @@ impl TransactionViewStateContainer {
             vacant_entry.insert(state);
             Some(transaction_id)
         } else {
+            release_large_buffer(bytes_entry);
             None
         }
     }
@@ -364,6 +391,9 @@ impl StateContainer<RuntimeTransactionView> for TransactionViewStateContainer {
     #[inline]
     fn remove_by_id(&mut self, id: TransactionId) {
         self.inner.remove_by_id(id);
+        // The state (and its clone of the slot) is gone; give back the memory
+        // of a large transaction.
+        release_large_buffer(&mut self.bytes_buffer[id]);
     }
 
     #[inline]
@@ -396,6 +426,7 @@ mod tests {
         solana_keypair::Keypair,
         solana_message::Message,
         solana_perf::packet::Packet,
+        solana_pubkey::Pubkey,
         solana_runtime_transaction::runtime_transaction::RuntimeTransaction,
         solana_signer::Signer,
         solana_system_interface::instruction as system_instruction,
@@ -552,6 +583,105 @@ mod tests {
             1
         );
         assert!(container.pop().is_none());
+    }
+
+    /// Serialized v1 transaction of exactly `size` bytes.
+    fn v1_packet_data_of_size(size: usize) -> Vec<u8> {
+        let payer = Keypair::new();
+        let program_id = Pubkey::new_unique();
+        let build = |data_len: usize| {
+            let ix = solana_instruction::Instruction::new_with_bytes(
+                program_id,
+                &vec![9u8; data_len],
+                vec![],
+            );
+            let message = solana_message::v1::Message::try_compile(
+                &payer.pubkey(),
+                &[ix],
+                Hash::new_unique(),
+            )
+            .unwrap();
+            let tx = solana_transaction::versioned::VersionedTransaction::try_new(
+                solana_message::VersionedMessage::V1(message),
+                &[&payer],
+            )
+            .unwrap();
+            wincode::serialize(&tx).unwrap()
+        };
+        let overhead = build(512).len() - 512;
+        let data = build(size - overhead);
+        assert_eq!(data.len(), size);
+        data
+    }
+
+    /// F-4: buffer slots grown by 8 KiB v1 transactions do not keep that
+    /// capacity after the transaction is removed, rejected, or the slot is
+    /// reused for a small packet.
+    #[test]
+    fn test_view_container_releases_large_slot_buffers() {
+        let mut container = TransactionViewStateContainer::with_capacity(4);
+        let reserved_addresses = HashSet::default();
+        let parse = |data| {
+            let view =
+                SanitizedTransactionView::try_new_sanitized_with_max_v1_size(data, true, 8192)
+                    .map_err(|_| ())?;
+            let view = RuntimeTransaction::<SanitizedTransactionView<_>>::try_new(
+                view,
+                MessageHash::Compute,
+                None,
+            )
+            .map_err(|_| ())?;
+            let view = RuntimeTransaction::<ResolvedTransactionView<_>>::try_new(
+                view,
+                None,
+                &reserved_addresses,
+            )
+            .map_err(|_| ())?;
+            Ok(TransactionState::new(view, MaxAge::MAX, 1, 1))
+        };
+        let large = v1_packet_data_of_size(8192);
+
+        // Accepted large transaction: the slot grows while it is buffered ...
+        let id = container
+            .try_insert_map_only_with_data(&large, parse)
+            .unwrap();
+        assert!(container.bytes_buffer[id].capacity() >= 8192);
+        assert!(container.get_transaction(id).is_some());
+        // ... and shrinks back once it is removed.
+        container.remove_by_id(id);
+        assert!(container.bytes_buffer[id].capacity() <= MAX_RETAINED_SLOT_CAPACITY);
+
+        // Rejected large packet: the slot is released immediately.
+        assert!(
+            container
+                .try_insert_map_only_with_data(&large, |_| Err(()))
+                .is_none()
+        );
+        assert!(
+            container
+                .bytes_buffer
+                .iter()
+                .all(|b| b.capacity() <= MAX_RETAINED_SLOT_CAPACITY)
+        );
+
+        // A slot still holding large capacity (e.g. its transaction was evicted
+        // on capacity) is shrunk when a small packet reuses it.
+        for slot in container.bytes_buffer.iter_mut() {
+            Arc::get_mut(slot).unwrap().reserve(8192);
+        }
+        let (transaction, _max_age, _priority, _cost) = test_transaction(1);
+        let packet = Packet::from_data(None, transaction.to_versioned_transaction()).unwrap();
+        let id = container
+            .try_insert_map_only_with_data(packet.data(..).unwrap(), parse)
+            .unwrap();
+        let capacity = container.bytes_buffer[id].capacity();
+        assert!(
+            (packet.meta().size..=MAX_RETAINED_SLOT_CAPACITY).contains(&capacity),
+            "{capacity}"
+        );
+        // Small and default-size slots are never touched.
+        container.remove_by_id(id);
+        assert_eq!(container.bytes_buffer[id].capacity(), capacity);
     }
 
     #[test]
