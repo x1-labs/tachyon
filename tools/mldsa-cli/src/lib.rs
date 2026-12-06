@@ -33,7 +33,7 @@ pub(crate) mod test_vectors {
     /// Inline vault Transfer (payer seed [1;32], nonce 7, dest [3;32],
     /// 1000 lamports, blockhash 4uQeVj5t…, CU 1.4M, loaded 8 MiB).
     pub const VAULT_TRANSFER_WIRE_SHA256: &str =
-        "b6e95dfa1434276a2b88bbfffd398de229cda86fcf0082d31eb8793da64fae13";
+        "e3ad892f8299d983ebbc7f4c93d144c4f0b1d698b33e0f5cd38357c858205005";
     pub const NATIVE_TRANSFER_WIRE_SHA256: &str =
         "f6adafddb6ad2ebe50cf0ef8dc4649ca097a67fc408b7f63c919906eb258340b";
     pub const SEED_0_31_NATIVE_ADDRESS: &str = "5EHN7kYgTKYTRqxUgqNNvwcBSW6bKQYGeWxLzM9NtL7L";

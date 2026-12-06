@@ -5,8 +5,10 @@
 #   tools/mldsa-cli/scripts/vault-smoke.sh [RPC_URL] [OUT_DIR]
 #
 # create+fund -> transfer -> replay (stale nonce, must fail) -> tampered sig
-# (must fail) -> wrong --cluster (must be refused before signing) -> rotate
-# -> transfer with the new key. Appends JSON lines to OUT_DIR/results.jsonl
+# (must fail) -> wrong --cluster (refused before signing) -> expired
+# valid_until_slot (Custom 15) -> cancel -> rotate -> prepare -> confirm the
+# rotation (cancel signed by the new key) -> transfer with the new key (the
+# old key is refused). Appends JSON lines to OUT_DIR/results.jsonl
 # and exits 1 if any outcome differs from the expected one. Keys:
 # OUT_DIR/keys (0600). CLUSTER (default x1-localnet) is the cluster name the
 # vault program was built with.
@@ -55,8 +57,13 @@ run vault-transfer          ok      vault transfer "${CL[@]}" --key "$K/vault-ke
 run vault-transfer-replay   fail    vault transfer "${CL[@]}" --key "$K/vault-key.json" --to "$DEST" --lamports 100000000 --nonce 0
 run vault-transfer-tampered fail    vault transfer "${CL[@]}" --key "$K/vault-key.json" --to "$DEST" --lamports 100000000 --tamper
 run vault-wrong-cluster     refused vault transfer --cluster x1-mainnet --key "$K/vault-key.json" --to "$DEST" --lamports 100000000
+run vault-transfer-expired  fail    vault transfer "${CL[@]}" --key "$K/vault-key.json" --to "$DEST" --lamports 100000000 --valid-until-slot 1
+run vault-cancel            ok      vault cancel "${CL[@]}" --key "$K/vault-key.json"
 run vault-rotate            ok      vault rotate "${CL[@]}" --key "$K/vault-key.json" --new-key "$K/vault-key2.json"
 prep vault-prepare-after-rotate --key "$K/vault-key2.json" --vault "$VAULT"
+run vault-confirm-rotation  ok      vault cancel "${CL[@]}" --key "$K/vault-key2.json" --vault "$VAULT"
+run vault-revert-none       refused vault revert-rotate --vault "$VAULT"
 run vault-transfer-newkey   ok      vault transfer "${CL[@]}" --key "$K/vault-key2.json" --vault "$VAULT" --to "$DEST" --lamports 100000000
+run vault-transfer-oldkey   refused vault transfer "${CL[@]}" --key "$K/vault-key.json" --vault "$VAULT" --to "$DEST" --lamports 100000000
 "$CLI" vault show --url "$URL" --key "$K/vault-key2.json" --vault "$VAULT"
 finish

@@ -11,7 +11,9 @@ export declare const VAULT_SEED_PREFIX: Uint8Array;
 export declare const NATIVE_ADDRESS_DOMAIN: Uint8Array;
 export declare const VAULT_MESSAGE_DOMAIN: Uint8Array;
 export declare const VAULT_CLUSTER_DOMAIN: Uint8Array;
-export declare const VAULT_ACCOUNT_VERSION: 2;
+export declare const VAULT_ACCOUNT_VERSION: 3;
+export declare const DEFAULT_VALID_FOR_SLOTS: 150;
+export declare const ROTATION_CONFIRM_SLOTS: 216000;
 export declare const KNOWN_CLUSTERS: readonly string[];
 export declare function clusterId(name: string): Uint8Array;
 export declare function clusterName(id: Uint8Array): string | null;
@@ -20,7 +22,7 @@ export declare const V1_PREFIX: 0x81;
 export declare const MAX_V1_TX_SIZE: 4096;
 export declare const CURRENT_INSTRUCTION_INDEX: 0xffff;
 export declare const PARAMETER_SETS: Readonly<Record<ParameterSet, { publicKeySize: number; signatureSize: number }>>;
-export declare const VaultActionTag: Readonly<{ Transfer: 1; TransferToken: 2; RotateKey: 3; SetPolicy: 4 }>;
+export declare const VaultActionTag: Readonly<{ Transfer: 1; TransferToken: 2; RotateKey: 3; SetPolicy: 4; Cancel: 6 }>;
 export declare const DEFAULT_V1_CONFIG: Readonly<V1Config>;
 
 export interface KeyFile {
@@ -74,16 +76,18 @@ export type VaultAction =
   | { type: 'Transfer'; destination: Address; lamports: bigint | number }
   | { type: 'TransferToken'; tokenProgram: Address; mint: Address; source: Address; destAta: Address; amount: bigint | number }
   | { type: 'RotateKey'; newParameterSet: number; newMldsaPubkey: Uint8Array }
-  | { type: 'SetPolicy'; policy: 0 | 1; hybridEd25519?: Address };
+  | { type: 'SetPolicy'; policy: 0 | 1; hybridEd25519?: Address }
+  /** Consumes the nonce; signed by the new key it confirms a pending rotation. */
+  | { type: 'Cancel' };
 
 export declare function vaultActionPayload(action: VaultAction): Uint8Array;
 /** Cluster id derived from `clusterName`; throws unless the vault account stores the same id. */
 export declare function signingClusterId(vaultData: Uint8Array, clusterName: string): Uint8Array;
-export declare function vaultSignedMessage(clusterId: Uint8Array, vault: Address, nonce: bigint | number, action: VaultAction): Uint8Array;
+export declare function vaultSignedMessage(clusterId: Uint8Array, vault: Address, nonce: bigint | number, validUntilSlot: bigint | number, action: VaultAction): Uint8Array;
 
-/** Vault account, version 2. */
+/** Vault account, version 3. */
 export interface VaultAccount {
-  version: 2;
+  version: 3;
   parameterSet: number;
   policy: number;
   bump: number;
@@ -93,8 +97,13 @@ export interface VaultAccount {
   mldsaPubkey: Uint8Array;
   seedHash: Uint8Array;
   clusterId: Uint8Array;
+  /** Key before an unconfirmed rotation (zeros unless rotationPending). */
+  previousPubkey: Uint8Array;
+  rotatedSlot: bigint;
   cacheFlags: number;
+  rotationPending: boolean;
 }
+export declare function vaultCacheOffset(pkLen: number): number;
 export declare function vaultMinLen(pkLen: number): number;
 export declare function vaultFullLen(pkLen: number): number;
 export declare function decodeVaultAccount(data: Uint8Array): VaultAccount;
@@ -154,6 +163,7 @@ export interface TxResult {
 export declare class Rpc {
   constructor(url?: string);
   call<T = unknown>(method: string, params?: unknown[]): Promise<T>;
+  getSlot(): Promise<bigint>;
   latestBlockhash(): Promise<string>;
   sendWire(wire: Uint8Array, opts?: { skipPreflight?: boolean }): Promise<string>;
   confirm(signature: string, timeoutMs?: number): Promise<TxResult>;
@@ -180,10 +190,13 @@ export declare function nextPrepareMask(cacheFlags: number): number | null;
 export declare function vaultCacheFlags(data: Uint8Array): number | null;
 export declare function vaultCreateInstruction(payer: Address, keypairOrPubkey: MlDsaKeypair | Uint8Array, parameterSet?: number): Instruction;
 export declare function vaultInstruction(o: {
-  feePayer: Address; vault: Address; action: VaultAction; signature?: Uint8Array | null; hybridSigners?: Address[];
+  feePayer: Address; vault: Address; action: VaultAction; validUntilSlot: bigint | number; signature?: Uint8Array | null; hybridSigners?: Address[];
 }): Instruction;
+export declare function vaultRevertRotateInstruction(vault: Address): Instruction;
 export declare function buildVaultActionTx(o: {
   payer: Uint8Array; keypair: MlDsaKeypair; vault: Address; nonce?: bigint | number; action: VaultAction;
+  /** Last slot the action may execute at, e.g. (await rpc.getSlot()) + 150n. */
+  validUntilSlot: bigint | number;
   /** Name of the cluster you mean to sign for, e.g. 'x1-mainnet'. */
   cluster: string;
   /** Vault account data; must belong to `cluster`. */

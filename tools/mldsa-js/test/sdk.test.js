@@ -88,41 +88,65 @@ test('base58 roundtrip', () => {
 });
 
 const CID = new Uint8Array(32).fill(0xc1);
-// sha256 of each instruction line printed by agent C's x1_mldsa_vault::instruction
-// builders at 361f1e9 ("program accounts(pubkey:signer:writable,...) data-hex").
-const C_IX_SHA256 = ['0a7f2c097eeecdd89f195e553f6bf84405c4c7a18dad28c42dc75ca3f000feb5', '4a885620e230d95dd2c70354a05c6b8057039a5b78e147cbd67b59d59614942f', '245b5de6b8918f13dd1604208204b40beef34faec4edec2d874989baffc62501', 'e9adee02e552621d9f004fab8912ad840eaf3f8c2505c8c70ed70f5e3f3ee441', 'a07318bf7800d4385dbe5ef7c94c1adec3edaeb65d1f2402c2a3eaf79a9d9707'];
+// sha256 of the signed messages and of each instruction line ("program
+// accounts(pubkey:signer:writable,...) data-hex") printed by agent C's
+// x1_mldsa_vault::instruction builders (vault v3, round 4).
+const C_MSG_SHA256 = [
+  '2cca1e9b7b41dfcc2e3d796cc4f5f2604ba94c76a82fb91806a8b3e97072c6ef',
+  'c3710323568e9d3ec33df8b2b10fe0e7ecc9b3d26a048c14dfcb051ab2849d09',
+  '9539121f2fe45900f694a3e6e12154006f922ae6da166cf5df566c3d1587b211',
+  'fb23b466f9d6d9505b4ee5009f9c5d16a51697fd850a794c5e9a5274c5461cb8',
+  'd14e00dfc892f3b0a12584cbcafdda3e23028847e859f3affd23214020c4b759',
+];
+// Same vector as Rust `test_vectors::VAULT_TRANSFER_WIRE_SHA256` (vault v3, nonce 7, valid_until_slot 1000).
+const VAULT_TRANSFER_WIRE_SHA256 = 'e3ad892f8299d983ebbc7f4c93d144c4f0b1d698b33e0f5cd38357c858205005';
+const C_IX_SHA256 = [
+  '00ee7b1b139af59a365549ebd72431e0e48ae13e5af74caa8f11021cdfa2bf76',
+  '080af0ddd22dc52c89138f98b13961c283d395eb939a781bce1b31f5fd67ab14',
+  '43793d75be57b5e8bc5ee83ac6d299ee5880e63f5bc8d52870d56bcee1bb1006',
+  '6e392c9aeeebb5863979d246916595828176416f06b26699f60570bff74db2fa',
+  'a07318bf7800d4385dbe5ef7c94c1adec3edaeb65d1f2402c2a3eaf79a9d9707',
+  '45476830be800449dff059bc2010d9744f4cbe7c28e1e31606717ab9e29c29c5',
+  'b30d86d1efa4e7a05860491105fd531617ed672cc4856dec80cc56b41474c44b',
+];
 
-test('vault v2 signed message layout', () => {
+test('vault v3 signed message layout', () => {
   const vault = bs58encode(new Uint8Array(32).fill(1));
-  const m = vaultSignedMessage(CID, vault, 5n, {
+  const m = vaultSignedMessage(CID, vault, 5n, 777n, {
     type: 'Transfer',
     destination: bs58encode(new Uint8Array(32).fill(2)),
     lamports: 0x0102030405060708n,
   });
-  assert.equal(m.length, 130);
-  assert.equal(new TextDecoder().decode(m.slice(0, 17)), 'x1-mldsa-vault-v2');
+  assert.equal(m.length, 138);
+  assert.equal(new TextDecoder().decode(m.slice(0, 17)), 'x1-mldsa-vault-v3');
   assert.deepEqual(m.slice(17, 49), CID);
   assert.deepEqual(m.slice(49, 81), new Uint8Array(32).fill(1));
   assert.deepEqual(m.slice(81, 89), u64le(5));
-  assert.equal(m[89], 1);
-  assert.deepEqual([...m.slice(122, 130)], [8, 7, 6, 5, 4, 3, 2, 1]);
-  const r = vaultSignedMessage(CID, vault, 1, { type: 'RotateKey', newParameterSet: 44, newMldsaPubkey: new Uint8Array(1312) });
-  assert.equal(r.length, 91 + 1312);
-  assert.equal(r[89], 3);
-  const s = vaultSignedMessage(CID, vault, 0, { type: 'SetPolicy', policy: 1, hybridEd25519: vault });
-  assert.equal(s.length, 91 + 32);
+  assert.deepEqual(m.slice(89, 97), u64le(777));
+  assert.equal(m[97], 1);
+  assert.deepEqual([...m.slice(130, 138)], [8, 7, 6, 5, 4, 3, 2, 1]);
+  const r = vaultSignedMessage(CID, vault, 1, 1, { type: 'RotateKey', newParameterSet: 44, newMldsaPubkey: new Uint8Array(1312) });
+  assert.equal(r.length, 99 + 1312);
+  assert.equal(r[97], 3);
+  const s = vaultSignedMessage(CID, vault, 0, 1, { type: 'SetPolicy', policy: 1, hybridEd25519: vault });
+  assert.equal(s.length, 99 + 32);
+  const c = vaultSignedMessage(CID, vault, 0, 1, { type: 'Cancel' });
+  assert.equal(c.length, 98);
+  assert.equal(c[97], 6);
   const k = (b) => bs58encode(new Uint8Array(32).fill(b));
-  const t = vaultSignedMessage(CID, vault, 0, { type: 'TransferToken', tokenProgram: k(3), mint: k(4), source: k(10), destAta: k(5), amount: 9n });
-  assert.equal(t.length, 90 + 4 * 32 + 8);
-  assert.deepEqual(t.slice(154, 186), new Uint8Array(32).fill(10));
-  assert.throws(() => vaultSignedMessage(CID, vault, 0, { type: 'TransferToken', tokenProgram: k(3), mint: k(4), destAta: k(5), amount: 9n }), /needs source/);
-  assert.throws(() => vaultSignedMessage(CID, vault, 0, { type: 'TransferToken', tokenProgram: k(3), mint: k(4), source: k(5), destAta: k(5), amount: 9n }), /must differ/);
-  // The old (v1) call shape is refused instead of silently signing something else.
+  const t = vaultSignedMessage(CID, vault, 0, 1, { type: 'TransferToken', tokenProgram: k(3), mint: k(4), source: k(10), destAta: k(5), amount: 9n });
+  assert.equal(t.length, 98 + 4 * 32 + 8);
+  assert.deepEqual(t.slice(162, 194), new Uint8Array(32).fill(10));
+  assert.throws(() => vaultSignedMessage(CID, vault, 0, 1, { type: 'TransferToken', tokenProgram: k(3), mint: k(4), destAta: k(5), amount: 9n }), /needs source/);
+  assert.throws(() => vaultSignedMessage(CID, vault, 0, 1, { type: 'TransferToken', tokenProgram: k(3), mint: k(4), source: k(5), destAta: k(5), amount: 9n }), /must differ/);
+  // Older call shapes are refused instead of silently signing something else.
+  assert.throws(() => vaultSignedMessage(CID, vault, 5n, { type: 'Transfer', destination: vault, lamports: 1n }), /validUntilSlot is required/);
   assert.throws(() => vaultSignedMessage(vault, 5n, { type: 'Transfer', destination: vault, lamports: 1n }), /cluster id/);
+  assert.throws(() => vaultSignedMessage(CID, vault, 0, -1, { type: 'Cancel' }), RangeError);
 });
 
-test('vault v2 messages and instructions match agent C (x1_mldsa_vault @361f1e9)', async () => {
-  const { clusterId, clusterName, vaultInstruction, vaultPrepareInstruction } = await import('../src/index.js');
+test('vault v3 messages and instructions match agent C (x1_mldsa_vault round 4)', async () => {
+  const { clusterId, clusterName, vaultInstruction, vaultPrepareInstruction, vaultRevertRotateInstruction } = await import('../src/index.js');
   const sha = (b) => createHash('sha256').update(b).digest('hex');
   const k = (b) => bs58encode(new Uint8Array(32).fill(b));
   const pk = new Uint8Array(1312).fill(9);
@@ -136,52 +160,63 @@ test('vault v2 messages and instructions match agent C (x1_mldsa_vault @361f1e9)
   const a2 = { type: 'TransferToken', tokenProgram: k(4), mint: k(5), source: k(6), destAta: k(7), amount: 11n };
   const a3 = { type: 'RotateKey', newParameterSet: 44, newMldsaPubkey: new Uint8Array(1312).fill(8) };
   const a4 = { type: 'SetPolicy', policy: 1, hybridEd25519: k(10) };
-  assert.equal(sha(vaultSignedMessage(cid, v.address, 7, a1)), '46c4e077d47aa5ab80c5c406b0a7d01128f01c00c270e4ab97de2388ad56a70e');
-  assert.equal(sha(vaultSignedMessage(cid, v.address, 1, a2)), 'e1510d993747c63e2c974d465ed496c48dcd863bb4807884cb3e742694166aca');
-  assert.equal(sha(vaultSignedMessage(cid, v.address, 2, a3)), 'dd0bf24a5500e0ce6fcd769e4680556fd6695b768843229ff84874229340b2ac');
-  assert.equal(sha(vaultSignedMessage(cid, v.address, 3, a4)), '02c0230e2ba3b33b50b0aad7ea3488a2ac6ce3ca0b799f7be3eb468e5c3aee2d');
+  const a5 = { type: 'Cancel' };
+  const msgs = [
+    vaultSignedMessage(cid, v.address, 7, 1007, a1),
+    vaultSignedMessage(cid, v.address, 1, 1001, a2),
+    vaultSignedMessage(cid, v.address, 2, 1002, a3),
+    vaultSignedMessage(cid, v.address, 3, 1003, a4),
+    vaultSignedMessage(cid, v.address, 4, 1004, a5),
+  ];
+  assert.deepEqual(msgs.map(sha), C_MSG_SHA256);
   // Instruction encodings, compared with C's builders' output.
   const line = (ix) => `${ix.programId} ${ix.accounts.map((m) => `${bs58encode(addressBytesOf(m.pubkey))}:${+m.isSigner}:${+m.isWritable}`).join(',')} ${toHex(ix.data)}`;
   const addressBytesOf = (a) => (typeof a === 'string' ? bs58decode(a) : a);
   const sig = new Uint8Array(2420).fill(0xab);
   const lines = [
-    line(vaultInstruction({ feePayer: k(1), vault: v.address, action: a1, signature: sig })),
-    line(vaultInstruction({ feePayer: k(1), vault: v.address, action: a2, signature: sig, hybridSigners: [k(12)] })),
-    line(vaultInstruction({ feePayer: k(1), vault: v.address, action: a3 })),
-    line(vaultInstruction({ feePayer: k(1), vault: v.address, action: a4, signature: sig, hybridSigners: [k(10)] })),
+    line(vaultInstruction({ feePayer: k(1), vault: v.address, action: a1, validUntilSlot: 1007, signature: sig })),
+    line(vaultInstruction({ feePayer: k(1), vault: v.address, action: a2, validUntilSlot: 1001, signature: sig, hybridSigners: [k(12)] })),
+    line(vaultInstruction({ feePayer: k(1), vault: v.address, action: a3, validUntilSlot: 1002 })),
+    line(vaultInstruction({ feePayer: k(1), vault: v.address, action: a4, validUntilSlot: 1003, signature: sig, hybridSigners: [k(10)] })),
     line(vaultPrepareInstruction(v.address, 0x0c)),
+    line(vaultInstruction({ feePayer: k(1), vault: v.address, action: a5, validUntilSlot: 1004, signature: sig })),
+    line(vaultRevertRotateInstruction(v.address)),
   ];
   assert.deepEqual(lines.map(sha), C_IX_SHA256);
+  assert.throws(() => vaultInstruction({ feePayer: k(1), vault: v.address, action: a1, signature: sig }), /validUntilSlot/);
 });
 
-test('vault v2 account layout', async () => {
-  const { vaultMinLen, vaultFullLen, vaultCacheFlags } = await import('../src/index.js');
+test('vault v3 account layout', async () => {
+  const { vaultMinLen, vaultFullLen, vaultCacheFlags, vaultCacheOffset } = await import('../src/index.js');
   const pk = new Uint8Array(1312).fill(5);
-  const head = concatBytes(Uint8Array.of(2, 44, 1, 254), u64le(3), u64le(2), new Uint8Array(32).fill(8), pk,
-    new Uint8Array(32).fill(6), CID, Uint8Array.of(0x1f, 0, 0, 0));
-  assert.equal(head.length, 1432);
-  assert.equal(vaultMinLen(1312), 5592);
-  assert.equal(vaultFullLen(1312), 21976);
-  assert.throws(() => decodeVaultAccount(head), /outside 5592/);
-  const p65 = new Uint8Array(21976); p65.set(head); p65[1] = 65;
+  const head = concatBytes(Uint8Array.of(3, 44, 1, 254), u64le(3), u64le(2), new Uint8Array(32).fill(8), pk,
+    new Uint8Array(32).fill(6), CID, new Uint8Array(1312).fill(4), u64le(0x01020304), Uint8Array.of(0x1f, 1, 0, 0));
+  assert.equal(head.length, 2752);
+  assert.equal(vaultCacheOffset(1312), 2752);
+  assert.equal(vaultMinLen(1312), 6912);
+  assert.equal(vaultFullLen(1312), 23296);
+  assert.throws(() => decodeVaultAccount(head), /outside 6912/);
+  const p65 = new Uint8Array(23296); p65.set(head); p65[1] = 65;
   assert.throws(() => decodeVaultAccount(p65), /ML-DSA-44 only/);
-  for (const len of [5592, 10240, 21976]) {
+  for (const len of [6912, 10240, 23296]) {
     const d = new Uint8Array(len);
     d.set(head);
     const v = decodeVaultAccount(d);
-    assert.deepEqual([v.version, v.parameterSet, v.policy, v.bump, v.nonce, v.rotation], [2, 44, 1, 254, 3n, 2n]);
+    assert.deepEqual([v.version, v.parameterSet, v.policy, v.bump, v.nonce, v.rotation], [3, 44, 1, 254, 3n, 2n]);
     assert.deepEqual(v.mldsaPubkey, pk);
     assert.deepEqual(v.seedHash, new Uint8Array(32).fill(6));
     assert.deepEqual(v.clusterId, CID);
+    assert.deepEqual(v.previousPubkey, new Uint8Array(1312).fill(4));
+    assert.equal(v.rotatedSlot, 0x01020304n);
     assert.equal(v.cacheFlags, 0x1f);
+    assert.equal(v.rotationPending, true);
     assert.equal(vaultCacheFlags(d), 0x1f);
   }
-  assert.throws(() => decodeVaultAccount(new Uint8Array(21977).fill(0).map((_, i) => head[i] ?? 0)), /outside/);
+  assert.throws(() => decodeVaultAccount(new Uint8Array(23297).fill(0).map((_, i) => head[i] ?? 0)), /outside/);
   assert.throws(() => decodeVaultAccount(head.slice(0, 1428)), /outside/);
-  const v1 = new Uint8Array(5592); v1.set(head);
-  v1[0] = 1;
-  assert.throws(() => decodeVaultAccount(v1), /version 1/);
-  assert.equal(vaultCacheFlags(v1), null);
+  const v2 = new Uint8Array(6912); v2.set(head); v2[0] = 2;
+  assert.throws(() => decodeVaultAccount(v2), /version 2/);
+  assert.equal(vaultCacheFlags(v2), null);
 });
 
 test('registered key account layout', () => {
@@ -244,14 +279,15 @@ test('inline vault transfer tx is byte-identical to Rust mldsa-cli', async () =>
     vaultData: vaultAccountData({ pk: kp.publicKey, cid: clusterIdFn('x1-localnet') }),
     vault: kp.vaultAddress().address,
     nonce: 7n,
+    validUntilSlot: 1000n,
     action,
     recentBlockhash: BLOCKHASH,
   });
-  assert.equal(tx.size, 2679);
-  assert.equal(sha(tx.wire), 'b6e95dfa1434276a2b88bbfffd398de229cda86fcf0082d31eb8793da64fae13');
+  assert.equal(tx.size, 2687);
+  assert.equal(sha(tx.wire), VAULT_TRANSFER_WIRE_SHA256);
   // precompile mode: no signature bytes, instructions sysvar appended
-  const ix = vaultInstruction({ feePayer: BLOCKHASH, vault: BLOCKHASH, action });
-  assert.equal(ix.data.length, 10);
+  const ix = vaultInstruction({ feePayer: BLOCKHASH, vault: BLOCKHASH, action, validUntilSlot: 1000 });
+  assert.equal(ix.data.length, 18);
   assert.equal(ix.data[1], 1);
   assert.equal(ix.accounts[3].pubkey, INSTRUCTIONS_SYSVAR_ID);
 });
@@ -383,13 +419,13 @@ test('N-2: vault and native derivations are ML-DSA-44 only', async () => {
   // Raw helper for vectors keeps working for any input.
   assert.equal(typeof nativeAddressGrindUnchecked(65, k65.publicKey).address, 'string');
   const payer = new Uint8Array(32).fill(1);
-  const args = { payer, cluster: 'x1-localnet', vaultData: vaultAccountData({ pk: k44.publicKey, cid: (await import('../src/index.js')).clusterId('x1-localnet') }),
+  const args = { payer, validUntilSlot: 1000n, cluster: 'x1-localnet', vaultData: vaultAccountData({ pk: k44.publicKey, cid: (await import('../src/index.js')).clusterId('x1-localnet') }),
     vault: k44.vaultAddress().address, nonce: 0n, recentBlockhash: BLOCKHASH,
     action: { type: 'Transfer', destination: bs58encode(new Uint8Array(32).fill(3)), lamports: 1n } };
   assert.throws(() => buildVaultActionTx({ ...args, keypair: k65 }), /ML-DSA-44 keys only/);
   assert.ok(buildVaultActionTx({ ...args, keypair: k44 }).size > 0);
-  assert.throws(() => vaultSignedMessage(CID, args.vault, 0n, { type: 'RotateKey', newParameterSet: 65, newMldsaPubkey: k65.publicKey }), /ML-DSA-44 keys only/);
-  assert.throws(() => vaultSignedMessage(CID, args.vault, 0n, { type: 'RotateKey', newParameterSet: 44, newMldsaPubkey: k65.publicKey }), /1312 bytes/);
+  assert.throws(() => vaultSignedMessage(CID, args.vault, 0n, 1n, { type: 'RotateKey', newParameterSet: 65, newMldsaPubkey: k65.publicKey }), /ML-DSA-44 keys only/);
+  assert.throws(() => vaultSignedMessage(CID, args.vault, 0n, 1n, { type: 'RotateKey', newParameterSet: 44, newMldsaPubkey: k65.publicKey }), /1312 bytes/);
 });
 
 test('N-3: single-byte fields are range-checked', async () => {
@@ -398,11 +434,11 @@ test('N-3: single-byte fields are range-checked', async () => {
   for (const v of [-1, 256, 1.5, NaN, undefined, '1']) assert.throws(() => u8(v), RangeError);
   const vault = bs58encode(new Uint8Array(32).fill(9));
   for (const policy of [2, 256, -1, undefined, 1.0001]) {
-    assert.throws(() => vaultSignedMessage(CID, vault, 0n, { type: 'SetPolicy', policy, hybridEd25519: vault }), RangeError);
+    assert.throws(() => vaultSignedMessage(CID, vault, 0n, 1n, { type: 'SetPolicy', policy, hybridEd25519: vault }), RangeError);
   }
-  assert.throws(() => vaultSignedMessage(CID, vault, 0n, { type: 'SetPolicy', policy: 1 }), /needs hybridEd25519/);
-  assert.throws(() => vaultSignedMessage(CID, vault, 0n, { type: 'SetPolicy', policy: 1, hybridEd25519: '11111111111111111111111111111111' }), /zero key/);
-  assert.ok(vaultSignedMessage(CID, vault, 0n, { type: 'SetPolicy', policy: 0 }).length > 0);
+  assert.throws(() => vaultSignedMessage(CID, vault, 0n, 1n, { type: 'SetPolicy', policy: 1 }), /needs hybridEd25519/);
+  assert.throws(() => vaultSignedMessage(CID, vault, 0n, 1n, { type: 'SetPolicy', policy: 1, hybridEd25519: '11111111111111111111111111111111' }), /zero key/);
+  assert.ok(vaultSignedMessage(CID, vault, 0n, 1n, { type: 'SetPolicy', policy: 0 }).length > 0);
   for (const m of [0, 0x10, 0x13, 256, -1, 1.5]) assert.throws(() => vaultPrepareInstruction(vault, m), RangeError);
   assert.deepEqual(vaultPrepareInstruction(vault, 0x0c).data, Uint8Array.of(5, 0x0c));
   // > 255 account metas in one instruction cannot be encoded.
@@ -470,10 +506,10 @@ test('N-6: JS CLI rejects a flag without a value (no silent 1-lamport transfer)'
   assert.deepEqual([ad.vault, ad.native], [null, null]);
 });
 
-function vaultAccountData({ pk, cid, policy = 0, hybrid = new Uint8Array(32), nonce = 0n, len = 21976 }) {
+function vaultAccountData({ pk, cid, policy = 0, hybrid = new Uint8Array(32), nonce = 0n, len = 23296 }) {
   const d = new Uint8Array(len);
-  d.set(concatBytes(Uint8Array.of(2, 44, policy, 255), u64le(nonce), u64le(0), hybrid, pk,
-    new Uint8Array(32).fill(6), cid, Uint8Array.of(0x1f, 0, 0, 0)));
+  d.set(concatBytes(Uint8Array.of(3, 44, policy, 255), u64le(nonce), u64le(0), hybrid, pk,
+    new Uint8Array(32).fill(6), cid, new Uint8Array(1312), u64le(0), Uint8Array.of(0x1f, 0, 0, 0)));
   return d;
 }
 
@@ -487,7 +523,7 @@ test('F-1: vault signing derives the cluster id locally and refuses a mismatch',
   assert.throws(() => signingClusterId(main, 'x1-testnet'), /refusing to sign.*"x1-mainnet"/);
   assert.throws(() => signingClusterId(vaultAccountData({ pk: kp.publicKey, cid: new Uint8Array(32).fill(7) }), 'x1-localnet'), /<unknown name>/);
   assert.throws(() => signingClusterId(local), TypeError);
-  const base = { payer, keypair: kp, vault, recentBlockhash: BLOCKHASH,
+  const base = { payer, keypair: kp, vault, validUntilSlot: 1000n, recentBlockhash: BLOCKHASH,
     action: { type: 'Transfer', destination: bs58encode(new Uint8Array(32).fill(3)), lamports: 1n } };
   // A hostile RPC serving the mainnet vault to a wallet that means testnet: no signature is produced.
   assert.throws(() => buildVaultActionTx({ ...base, cluster: 'x1-testnet', vaultData: main }), /refusing to sign/);
@@ -507,7 +543,7 @@ test('F-4: hybrid-policy vault needs its co-signer', async () => {
   const h = new Uint8Array(32).fill(4);
   const hPub = ed25519.getPublicKey(h);
   const data = vaultAccountData({ pk: kp.publicKey, cid: cidOf('x1-localnet'), policy: 1, hybrid: hPub });
-  const base = { payer, keypair: kp, cluster: 'x1-localnet', vaultData: data, vault: kp.vaultAddress().address, recentBlockhash: BLOCKHASH,
+  const base = { payer, keypair: kp, cluster: 'x1-localnet', vaultData: data, vault: kp.vaultAddress().address, validUntilSlot: 1000n, recentBlockhash: BLOCKHASH,
     action: { type: 'Transfer', destination: bs58encode(new Uint8Array(32).fill(3)), lamports: 1n } };
   assert.throws(() => buildVaultActionTx(base), /policy is hybrid/);
   assert.throws(() => buildVaultActionTx({ ...base, hybrid: [new Uint8Array(32).fill(5)] }), /not the vault's hybrid co-signer/);

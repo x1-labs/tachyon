@@ -1,7 +1,8 @@
-//! Vault signed-message packing and account layouts: vault v2 from
+//! Vault signed-message packing and account layouts: vault v3 from
 //! `pq-vault/notes/vault-ix.md` / `notes/fix-round2/C-PAYLOAD.md` (cluster id
-//! in the signed message, token source in the TransferToken payload, account
-//! version 2), and the registered ML-DSA pubkey account from INTERFACES.md.
+//! and `valid_until_slot` in the signed message, token source in the
+//! TransferToken payload, Cancel / RevertRotate, two-step rotation, account
+//! version 3), and the registered ML-DSA pubkey account from INTERFACES.md.
 
 use {
     anyhow::{Result, bail, ensure},
@@ -10,12 +11,19 @@ use {
     x1_mldsa_program::MlDsaParameterSet,
 };
 
-/// Domain prefix of every vault signed message (v2: followed by the cluster id).
-pub const VAULT_MESSAGE_DOMAIN: &[u8] = b"x1-mldsa-vault-v2";
+/// Domain prefix of every vault signed message (v3: followed by the cluster
+/// id, vault, nonce and `valid_until_slot`).
+pub const VAULT_MESSAGE_DOMAIN: &[u8] = b"x1-mldsa-vault-v3";
 /// Domain of [`cluster_id`].
 pub const CLUSTER_DOMAIN: &[u8] = b"x1-mldsa-vault-cluster";
-/// Vault account layout version written by the v2 program.
-pub const VAULT_ACCOUNT_VERSION: u8 = 2;
+/// Vault account layout version written by the v3 (round-4) program.
+pub const VAULT_ACCOUNT_VERSION: u8 = 3;
+/// Default signature lifetime: `valid_until_slot = current slot + 150`
+/// (about one minute at 400 ms slots).
+pub const DEFAULT_VALID_FOR_SLOTS: u64 = 150;
+/// Slots the new key has to confirm a rotation before anyone may send
+/// `RevertRotate` (216,000 slots, about 24 h).
+pub const ROTATION_CONFIRM_SLOTS: u64 = 216_000;
 /// Cluster names whose ids `vault show` recognizes.
 pub const KNOWN_CLUSTERS: &[&str] = &["x1-localnet", "x1-devnet", "x1-testnet", "x1-mainnet"];
 
@@ -41,7 +49,7 @@ pub fn cluster_id(cluster_name: &str) -> [u8; 32] {
 pub fn signing_cluster_id(vault_data: &[u8], cluster_name: &str) -> Result<[u8; 32]> {
     let expected = cluster_id(cluster_name);
     let stored = VaultAccount::unpack(vault_data)
-        .map_err(|e| anyhow::anyhow!("not an initialized v2 vault: {e:#}"))?
+        .map_err(|e| anyhow::anyhow!("not an initialized v3 vault: {e:#}"))?
         .cluster_id;
     ensure!(
         stored == expected,
@@ -76,6 +84,7 @@ pub mod tag {
     pub const TRANSFER_TOKEN: u8 = 0x02;
     pub const ROTATE_KEY: u8 = 0x03;
     pub const SET_POLICY: u8 = 0x04;
+    pub const CANCEL: u8 = 0x06;
 }
 
 /// Vault policy byte.
@@ -123,6 +132,9 @@ pub enum VaultAction {
         policy: u8,
         hybrid_ed25519: Pubkey,
     },
+    /// Consumes the nonce and nothing else: voids an outstanding signature
+    /// for that nonce, or (signed by the new key) confirms a pending rotation.
+    Cancel,
 }
 
 impl VaultAction {
@@ -132,7 +144,7 @@ impl VaultAction {
     /// destination.
     pub fn validate(&self) -> Result<()> {
         match self {
-            Self::Transfer { .. } => {}
+            Self::Transfer { .. } | Self::Cancel => {}
             Self::TransferToken {
                 source, dest_ata, ..
             } => ensure!(
@@ -171,6 +183,7 @@ impl VaultAction {
             Self::TransferToken { .. } => tag::TRANSFER_TOKEN,
             Self::RotateKey { .. } => tag::ROTATE_KEY,
             Self::SetPolicy { .. } => tag::SET_POLICY,
+            Self::Cancel => tag::CANCEL,
         }
     }
 
@@ -212,41 +225,50 @@ impl VaultAction {
                 out.push(*policy);
                 out.extend_from_slice(hybrid_ed25519.as_ref());
             }
+            Self::Cancel => {}
         }
         out
     }
 }
 
-/// The message an ML-DSA vault signature covers (v2). `cluster_id` must be
-/// derived locally from the selected cluster ([`signing_cluster_id`]):
-/// `b"x1-mldsa-vault-v2" || cluster_id (32) || vault (32) || nonce (u64 le) || tag (u8) || payload`.
+/// The message an ML-DSA vault signature covers (v3). `cluster_id` must be
+/// derived locally from the selected cluster ([`signing_cluster_id`]);
+/// `valid_until_slot` is the last slot at which the action may execute
+/// (later: Custom(15) Expired):
+/// `b"x1-mldsa-vault-v3" || cluster_id (32) || vault (32) || nonce (u64 le)
+///  || valid_until_slot (u64 le) || tag (u8) || payload`.
 pub fn vault_signed_message(
     cluster_id: &[u8; 32],
     vault: &Pubkey,
     nonce: u64,
+    valid_until_slot: u64,
     action: &VaultAction,
 ) -> Vec<u8> {
     let payload = action.payload();
-    let mut out = Vec::with_capacity(VAULT_MESSAGE_DOMAIN.len() + 32 + 32 + 8 + 1 + payload.len());
+    let mut out =
+        Vec::with_capacity(VAULT_MESSAGE_DOMAIN.len() + 32 + 32 + 8 + 8 + 1 + payload.len());
     out.extend_from_slice(VAULT_MESSAGE_DOMAIN);
     out.extend_from_slice(cluster_id);
     out.extend_from_slice(vault.as_ref());
     out.extend_from_slice(&nonce.to_le_bytes());
+    out.extend_from_slice(&valid_until_slot.to_le_bytes());
     out.push(action.tag());
     out.extend_from_slice(&payload);
     out
 }
 
-/// Vault account, version 2 (`pq-vault/notes/vault-ix.md`):
+/// Vault account, version 3 (`pq-vault/notes/vault-ix.md`, round 4):
 ///
 /// ```text
-/// 0 version=2 | 1 parameter_set | 2 policy | 3 bump | 4 nonce u64 | 12 rotation u64 | 20 hybrid(32)
-/// 52 pubkey(N) | 52+N seed_hash(32) | 84+N cluster_id(32) | 116+N cache_flags | 117+N reserved(3)
-/// 120+N key cache
+/// 0 version=3 | 1 parameter_set | 2 policy | 3 bump | 4 nonce u64 | 12 rotation u64 | 20 hybrid(32)
+/// 52 pubkey(N) | 52+N seed_hash(32) | 84+N cluster_id(32) | 116+N previous_pubkey(N)
+/// 116+2N rotated_slot u64 | 124+2N cache_flags | 125+2N rotation_pending | 126+2N reserved(2)
+/// 128+2N key cache
 /// ```
 ///
-/// For ML-DSA-44: cluster_id at 1396..1428, cache_flags at 1428, full size
-/// 21976; while `Prepare` is pending the data length is 5592..=21976.
+/// For ML-DSA-44: cluster_id at 1396, previous_pubkey at 1428, rotated_slot
+/// at 2740, cache_flags at 2748, rotation_pending at 2749, key cache at 2752,
+/// full size 23296; while `Prepare` is pending the length is 6912..=23296.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VaultAccount {
     pub version: u8,
@@ -261,32 +283,41 @@ pub struct VaultAccount {
     pub seed_hash: [u8; 32],
     /// Cluster id the vault was created on (covered by every signature).
     pub cluster_id: [u8; 32],
+    /// Key before an unconfirmed rotation (zeros unless `rotation_pending`).
+    pub previous_pubkey: Vec<u8>,
+    /// Slot of the pending `RotateKey`.
+    pub rotated_slot: u64,
     pub cache_flags: u8,
+    /// 1 while a rotation waits for the new key to confirm it.
+    pub rotation_pending: u8,
 }
 
 /// Header size of [`VaultAccount`] before the public key.
 pub const VAULT_ACCOUNT_HEADER: usize = 52;
-/// Bytes after the public key up to the key cache (seed hash, cluster id,
-/// cache flags, 3 reserved).
-pub const VAULT_ACCOUNT_TRAILER: usize = 68;
 /// Size of the ML-DSA-44 key cache (tr, NTT(t1), Â).
 pub const VAULT_KEY_CACHE_LEN: usize = 64 + 4096 + 16384;
-/// Smallest valid data length (tr + NTT(t1) cached, Â pending): 5592 for 44.
-pub const fn vault_min_len(pk_len: usize) -> usize {
-    VAULT_ACCOUNT_HEADER + pk_len + VAULT_ACCOUNT_TRAILER + 64 + 4096
+/// Offset of the key cache: 2752 for ML-DSA-44.
+pub const fn vault_cache_offset(pk_len: usize) -> usize {
+    VAULT_ACCOUNT_HEADER + 2 * pk_len + 76
 }
-/// Full data length: 21976 for ML-DSA-44.
+/// Offset of `cache_flags`: 2748 for ML-DSA-44.
+pub const fn vault_cache_flags_offset(pk_len: usize) -> usize {
+    VAULT_ACCOUNT_HEADER + 2 * pk_len + 72
+}
+/// Smallest valid data length (tr + NTT(t1) cached, Â pending): 6912 for 44.
+pub const fn vault_min_len(pk_len: usize) -> usize {
+    vault_cache_offset(pk_len) + 64 + 4096
+}
+/// Full data length: 23296 for ML-DSA-44.
 pub const fn vault_full_len(pk_len: usize) -> usize {
-    VAULT_ACCOUNT_HEADER + pk_len + VAULT_ACCOUNT_TRAILER + VAULT_KEY_CACHE_LEN
+    vault_cache_offset(pk_len) + VAULT_KEY_CACHE_LEN
 }
 
 impl VaultAccount {
-    /// Header, key, seed hash, cluster id, cache flags and reserved bytes
-    /// (no key cache).
+    /// Everything before the key cache.
     pub fn pack(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(
-            VAULT_ACCOUNT_HEADER + self.mldsa_pubkey.len() + VAULT_ACCOUNT_TRAILER,
-        );
+        let n = self.mldsa_pubkey.len();
+        let mut out = Vec::with_capacity(vault_cache_offset(n));
         out.extend_from_slice(&[self.version, self.parameter_set, self.policy, self.bump]);
         out.extend_from_slice(&self.nonce.to_le_bytes());
         out.extend_from_slice(&self.rotation.to_le_bytes());
@@ -294,14 +325,18 @@ impl VaultAccount {
         out.extend_from_slice(&self.mldsa_pubkey);
         out.extend_from_slice(&self.seed_hash);
         out.extend_from_slice(&self.cluster_id);
+        let mut prev = self.previous_pubkey.clone();
+        prev.resize(n, 0);
+        out.extend_from_slice(&prev);
+        out.extend_from_slice(&self.rotated_slot.to_le_bytes());
         out.push(self.cache_flags);
-        out.extend_from_slice(&[0; 3]);
+        out.push(self.rotation_pending);
+        out.extend_from_slice(&[0; 2]);
         out
     }
 
-    /// Parse a version-2 vault account. Requires at least the fields up to
-    /// the cache flags (the key cache itself is not decoded) and rejects data
-    /// longer than a full account.
+    /// Parse a version-3 vault account with the same acceptance as the
+    /// program's `VaultView::new`: ML-DSA-44 only, data length 6912..=23296.
     pub fn unpack(data: &[u8]) -> Result<Self> {
         ensure!(
             data.len() >= VAULT_ACCOUNT_HEADER,
@@ -312,8 +347,6 @@ impl VaultAccount {
             "unsupported vault account version {} (this client speaks vault v{VAULT_ACCOUNT_VERSION})",
             data[0]
         );
-        // Same acceptance as the program's `VaultView::new`: ML-DSA-44 only,
-        // data length 5592..=21976 (tr + NTT(t1) cached, Â possibly pending).
         ensure!(
             data[1] == 44,
             "unsupported vault parameter set {} (the vault program supports ML-DSA-44 only)",
@@ -323,13 +356,15 @@ impl VaultAccount {
         let end = VAULT_ACCOUNT_HEADER + n;
         ensure!(
             (vault_min_len(n)..=vault_full_len(n)).contains(&data.len()),
-            "vault account data length {} outside {}..={} (not an initialized v2 vault)",
+            "vault account data length {} outside {}..={} (not an initialized v3 vault)",
             data.len(),
             vault_min_len(n),
             vault_full_len(n)
         );
         let u64_at = |o: usize| u64::from_le_bytes(data[o..o + 8].try_into().unwrap());
         let a32 = |o: usize| -> [u8; 32] { data[o..o + 32].try_into().unwrap() };
+        let prev = end + 64;
+        let after_prev = prev + n;
         Ok(Self {
             version: data[0],
             parameter_set: data[1],
@@ -341,7 +376,10 @@ impl VaultAccount {
             mldsa_pubkey: data[VAULT_ACCOUNT_HEADER..end].to_vec(),
             seed_hash: a32(end),
             cluster_id: a32(end + 32),
-            cache_flags: data[end + 64],
+            previous_pubkey: data[prev..after_prev].to_vec(),
+            rotated_slot: u64_at(after_prev),
+            cache_flags: data[after_prev + 8],
+            rotation_pending: data[after_prev + 9],
         })
     }
 }
@@ -352,6 +390,9 @@ pub mod ix_tag {
     /// Permissionless: fill the on-chain key cache (rows of Â) for the stored
     /// key; needed after Create and after every RotateKey.
     pub const PREPARE: u8 = 0x05;
+    /// Permissionless: restore the previous key of a rotation the new key
+    /// did not confirm within [`super::ROTATION_CONFIRM_SLOTS`].
+    pub const REVERT_ROTATE: u8 = 0x07;
 }
 
 /// Row mask selecting every row of Â in [`prepare_instruction`].
@@ -368,6 +409,15 @@ pub fn prepare_instruction(program_id: &Pubkey, vault: &Pubkey, row_mask: u8) ->
     }
 }
 
+/// `RevertRotate`: data `07`, accounts `vault (w)`.
+pub fn revert_rotate_instruction(program_id: &Pubkey, vault: &Pubkey) -> Instruction {
+    Instruction {
+        program_id: *program_id,
+        accounts: vec![AccountMeta::new(*vault, false)],
+        data: vec![ix_tag::REVERT_ROTATE],
+    }
+}
+
 /// Next `Prepare` row mask: the first two rows of Â not yet cached (bit
 /// `1 + r` of `cache_flags` = row `r` ready). Two rows (~0.59M CU) fit one
 /// transaction; all four do not. `None` once every row is cached.
@@ -379,14 +429,14 @@ pub fn next_prepare_mask(cache_flags: u8) -> Option<u8> {
     (mask != 0).then_some(mask)
 }
 
-/// Key-cache flags byte of a v2 vault account (offset `116 + N`, 1428 for
+/// Key-cache flags byte of a v3 vault account (offset `124 + 2N`, 2748 for
 /// ML-DSA-44), if present.
 pub fn cache_flags(data: &[u8]) -> Option<u8> {
     if *data.first()? != VAULT_ACCOUNT_VERSION {
         return None;
     }
     let p = MlDsaParameterSet::from_u8(*data.get(1)?)?;
-    data.get(VAULT_ACCOUNT_HEADER + p.public_key_size() + 64)
+    data.get(vault_cache_flags_offset(p.public_key_size()))
         .copied()
 }
 
@@ -441,7 +491,7 @@ pub fn create_instruction(
 }
 
 /// Authorized vault instruction for `action`:
-/// data = `tag | mode | body | [signature if Inline]`; accounts =
+/// data = `tag | mode | valid_until_slot u64le | body | [signature if Inline]`; accounts =
 /// fixed accounts, then `[instructions sysvar if Precompile]`, then the
 /// hybrid Ed25519 signers.
 ///
@@ -452,6 +502,7 @@ pub fn authorized_instruction(
     fee_payer: &Pubkey,
     vault: &Pubkey,
     action: &VaultAction,
+    valid_until_slot: u64,
     signature: Option<&[u8]>,
     hybrid_signers: &[Pubkey],
 ) -> Result<Instruction> {
@@ -487,8 +538,10 @@ pub fn authorized_instruction(
             ]);
             amount.to_le_bytes().to_vec()
         }
-        // RotateKey / SetPolicy: body == signed payload.
-        VaultAction::RotateKey { .. } | VaultAction::SetPolicy { .. } => action.payload(),
+        // RotateKey / SetPolicy: body == signed payload; Cancel: empty.
+        VaultAction::RotateKey { .. } | VaultAction::SetPolicy { .. } | VaultAction::Cancel => {
+            action.payload()
+        }
     };
     let mode = if signature.is_some() {
         VerifyMode::Inline
@@ -496,6 +549,7 @@ pub fn authorized_instruction(
         VerifyMode::Precompile
     };
     let mut data = vec![action.tag(), mode as u8];
+    data.extend_from_slice(&valid_until_slot.to_le_bytes());
     data.extend_from_slice(&body);
     match signature {
         Some(sig) => data.extend_from_slice(sig),
@@ -581,18 +635,26 @@ mod tests {
             destination: pk(2),
             lamports: 0x0102_0304_0506_0708,
         };
-        let m = vault_signed_message(&CID, &vault, 5, &action);
-        assert_eq!(&m[..17], b"x1-mldsa-vault-v2");
+        let m = vault_signed_message(&CID, &vault, 5, 777, &action);
+        assert_eq!(&m[..17], b"x1-mldsa-vault-v3");
         assert_eq!(&m[17..49], &CID);
         assert_eq!(&m[49..81], &[1u8; 32]);
         assert_eq!(&m[81..89], &5u64.to_le_bytes());
-        assert_eq!(m[89], 0x01);
-        assert_eq!(&m[90..122], &[2u8; 32]);
-        assert_eq!(&m[122..130], &[8, 7, 6, 5, 4, 3, 2, 1]);
-        // C-PAYLOAD.md: the Transfer message is 130 bytes.
-        assert_eq!(m.len(), 130);
-        // A different cluster id gives a different message.
-        assert_ne!(m, vault_signed_message(&[0xc2; 32], &vault, 5, &action));
+        assert_eq!(&m[89..97], &777u64.to_le_bytes());
+        assert_eq!(m[97], 0x01);
+        assert_eq!(&m[98..130], &[2u8; 32]);
+        assert_eq!(&m[130..138], &[8, 7, 6, 5, 4, 3, 2, 1]);
+        // C-PAYLOAD.md (v3): the Transfer message is 138 bytes.
+        assert_eq!(m.len(), 138);
+        // A different cluster id or expiry gives a different message.
+        assert_ne!(
+            m,
+            vault_signed_message(&[0xc2; 32], &vault, 5, 777, &action)
+        );
+        assert_ne!(m, vault_signed_message(&CID, &vault, 5, 778, &action));
+        // Cancel: empty payload, 98 bytes.
+        let c = vault_signed_message(&CID, &vault, 5, 777, &VaultAction::Cancel);
+        assert_eq!((c.len(), c[97]), (98, 0x06));
     }
 
     #[test]
@@ -605,34 +667,34 @@ mod tests {
             dest_ata: pk(5),
             amount: 9,
         };
-        let m = vault_signed_message(&CID, &vault, 0, &t);
-        assert_eq!(m[89], 0x02);
+        let m = vault_signed_message(&CID, &vault, 0, 1, &t);
+        assert_eq!(m[97], 0x02);
         // token_program || mint || source || dest || amount
-        assert_eq!(m.len(), 90 + 32 * 4 + 8);
-        assert_eq!(&m[90..122], &[3u8; 32]);
-        assert_eq!(&m[122..154], &[4u8; 32]);
-        assert_eq!(&m[154..186], &[10u8; 32]);
-        assert_eq!(&m[186..218], &[5u8; 32]);
-        assert_eq!(&m[218..226], &9u64.to_le_bytes());
+        assert_eq!(m.len(), 98 + 32 * 4 + 8);
+        assert_eq!(&m[98..130], &[3u8; 32]);
+        assert_eq!(&m[130..162], &[4u8; 32]);
+        assert_eq!(&m[162..194], &[10u8; 32]);
+        assert_eq!(&m[194..226], &[5u8; 32]);
+        assert_eq!(&m[226..234], &9u64.to_le_bytes());
 
         let r = VaultAction::RotateKey {
             new_parameter_set: 44,
             new_mldsa_pubkey: vec![6u8; 1312],
         };
-        let m = vault_signed_message(&CID, &vault, 1, &r);
-        assert_eq!(m[89], 0x03);
-        assert_eq!(m[90], 44);
-        assert_eq!(m.len(), 91 + 1312);
+        let m = vault_signed_message(&CID, &vault, 1, 1, &r);
+        assert_eq!(m[97], 0x03);
+        assert_eq!(m[98], 44);
+        assert_eq!(m.len(), 99 + 1312);
 
         let s = VaultAction::SetPolicy {
             policy: 1,
             hybrid_ed25519: pk(7),
         };
-        let m = vault_signed_message(&CID, &vault, u64::MAX, &s);
+        let m = vault_signed_message(&CID, &vault, u64::MAX, 1, &s);
         assert_eq!(&m[81..89], &[0xff; 8]);
-        assert_eq!(m[89], 0x04);
-        assert_eq!(m[90], 1);
-        assert_eq!(m.len(), 91 + 32);
+        assert_eq!(m[97], 0x04);
+        assert_eq!(m[98], 1);
+        assert_eq!(m.len(), 99 + 32);
     }
 
     #[test]
@@ -642,15 +704,15 @@ mod tests {
             lamports: 1,
         };
         assert_ne!(
-            vault_signed_message(&CID, &pk(1), 0, &a),
-            vault_signed_message(&CID, &pk(1), 1, &a)
+            vault_signed_message(&CID, &pk(1), 0, 9, &a),
+            vault_signed_message(&CID, &pk(1), 1, 9, &a)
         );
     }
 
     #[test]
-    fn vault_account_v2_layout() {
+    fn vault_account_v3_layout() {
         let acc = VaultAccount {
-            version: 2,
+            version: 3,
             parameter_set: 44,
             policy: 1,
             bump: 254,
@@ -660,57 +722,66 @@ mod tests {
             mldsa_pubkey: vec![5u8; 1312],
             seed_hash: [6u8; 32],
             cluster_id: CID,
+            previous_pubkey: vec![4u8; 1312],
+            rotated_slot: 0x0102_0304,
             cache_flags: 0x1f,
+            rotation_pending: 1,
         };
         let head = acc.pack();
-        assert_eq!(head.len(), 1432);
+        // C-PAYLOAD.md (round 4): key cache at 2752.
+        assert_eq!(head.len(), 2752);
+        assert_eq!(data_at(&head, 0), 3);
         assert_eq!(data_at(&head, 3), 254);
-        assert_eq!(&head[1364..1396], &[6u8; 32]);
-        assert_eq!(&head[1396..1428], &CID);
-        assert_eq!(head[1428], 0x1f);
         assert_eq!(&head[4..12], &3u64.to_le_bytes());
         assert_eq!(&head[12..20], &2u64.to_le_bytes());
         assert_eq!(&head[20..52], &[8u8; 32]);
-        assert_eq!(vault_min_len(1312), 5592);
-        assert_eq!(vault_full_len(1312), 21976);
-        // Like the program's VaultView::new: 5592 (Prepare pending) ..= 21976.
+        assert_eq!(&head[1364..1396], &[6u8; 32]);
+        assert_eq!(&head[1396..1428], &CID);
+        assert_eq!(&head[1428..2740], &[4u8; 1312][..]);
+        assert_eq!(&head[2740..2748], &0x0102_0304u64.to_le_bytes());
+        assert_eq!(head[2748], 0x1f);
+        assert_eq!(head[2749], 1);
+        assert_eq!(vault_cache_flags_offset(1312), 2748);
+        assert_eq!(vault_min_len(1312), 6912);
+        assert_eq!(vault_full_len(1312), 23296);
+        // Like the program's VaultView::new: 6912 (Prepare pending) ..= 23296.
         assert!(
             VaultAccount::unpack(&head).is_err(),
-            "1432 bytes is not a vault"
+            "2752 bytes is not a vault"
         );
-        for len in [5592, 10240, 21976] {
+        for len in [6912, 10240, 23296] {
             let mut d = head.clone();
             d.resize(len, 0);
             assert_eq!(VaultAccount::unpack(&d).unwrap(), acc);
             assert_eq!(cache_flags(&d), Some(0x1f));
         }
         let mut long = head.clone();
-        long.resize(21977, 0);
+        long.resize(23297, 0);
         assert!(VaultAccount::unpack(&long).is_err());
-        assert!(VaultAccount::unpack(&head[..1428]).is_err());
         let mut short = head.clone();
-        short.resize(5591, 0);
+        short.resize(6911, 0);
         assert!(VaultAccount::unpack(&short).is_err());
         // Only ML-DSA-44 vaults exist.
         let mut p65 = head.clone();
-        p65.resize(21976, 0);
+        p65.resize(23296, 0);
         p65[1] = 65;
         assert!(VaultAccount::unpack(&p65).is_err());
-        // v1 accounts are rejected (the v2 program does not accept them).
-        let mut v1 = head.clone();
-        v1.resize(5592, 0);
-        v1[0] = 1;
-        let e = VaultAccount::unpack(&v1).unwrap_err().to_string();
-        assert!(e.contains("version 1"), "{e}");
-        assert_eq!(cache_flags(&v1), None);
+        // v2 accounts are rejected (the round-4 program does not accept them).
+        let mut v2 = head.clone();
+        v2.resize(6912, 0);
+        v2[0] = 2;
+        let e = VaultAccount::unpack(&v2).unwrap_err().to_string();
+        assert!(e.contains("version 2"), "{e}");
+        assert_eq!(cache_flags(&v2), None);
     }
 
     /// Cross-implementation vectors: sha256 of the signed messages printed by
-    /// agent C's `x1_mldsa_vault::instruction` builders at 361f1e9 (vault v2)
-    /// for pk = [9; 1312], cluster "x1-localnet" (checked byte-for-byte,
-    /// together with the instruction encodings, against a copy of C's crate).
+    /// agent C's `x1_mldsa_vault::instruction` builders (vault v3, round 4)
+    /// for pk = [9; 1312], cluster "x1-localnet", valid_until_slot = 1000 +
+    /// nonce (checked byte-for-byte, together with the instruction encodings,
+    /// against a copy of C's crate).
     #[test]
-    fn signed_messages_match_agent_c_v2() {
+    fn signed_messages_match_agent_c_v3() {
         use sha2::{Digest, Sha256};
         let key = vec![9u8; 1312];
         let (v, bump) = crate::derive::vault_pda(44, &key);
@@ -731,7 +802,7 @@ mod tests {
                     destination: pk(3),
                     lamports: 1000,
                 },
-                "46c4e077d47aa5ab80c5c406b0a7d01128f01c00c270e4ab97de2388ad56a70e",
+                "2cca1e9b7b41dfcc2e3d796cc4f5f2604ba94c76a82fb91806a8b3e97072c6ef",
             ),
             (
                 1,
@@ -742,7 +813,7 @@ mod tests {
                     dest_ata: pk(7),
                     amount: 11,
                 },
-                "e1510d993747c63e2c974d465ed496c48dcd863bb4807884cb3e742694166aca",
+                "c3710323568e9d3ec33df8b2b10fe0e7ecc9b3d26a048c14dfcb051ab2849d09",
             ),
             (
                 2,
@@ -750,7 +821,7 @@ mod tests {
                     new_parameter_set: 44,
                     new_mldsa_pubkey: vec![8u8; 1312],
                 },
-                "dd0bf24a5500e0ce6fcd769e4680556fd6695b768843229ff84874229340b2ac",
+                "9539121f2fe45900f694a3e6e12154006f922ae6da166cf5df566c3d1587b211",
             ),
             (
                 3,
@@ -758,18 +829,23 @@ mod tests {
                     policy: 1,
                     hybrid_ed25519: pk(10),
                 },
-                "02c0230e2ba3b33b50b0aad7ea3488a2ac6ce3ca0b799f7be3eb468e5c3aee2d",
+                "fb23b466f9d6d9505b4ee5009f9c5d16a51697fd850a794c5e9a5274c5461cb8",
+            ),
+            (
+                4,
+                VaultAction::Cancel,
+                "d14e00dfc892f3b0a12584cbcafdda3e23028847e859f3affd23214020c4b759",
             ),
         ];
         for (nonce, action, want) in cases {
-            let m = vault_signed_message(&cid, &v, nonce, &action);
+            let m = vault_signed_message(&cid, &v, nonce, 1000 + nonce, &action);
             assert_eq!(hex::encode(Sha256::digest(&m)), want, "{action:?}");
         }
     }
 
     fn vault_data(cluster: &[u8; 32]) -> Vec<u8> {
         let mut d = VaultAccount {
-            version: 2,
+            version: 3,
             parameter_set: 44,
             policy: 0,
             bump: 255,
@@ -779,7 +855,10 @@ mod tests {
             mldsa_pubkey: vec![5u8; 1312],
             seed_hash: [6u8; 32],
             cluster_id: *cluster,
+            previous_pubkey: vec![0; 1312],
+            rotated_slot: 0,
             cache_flags: 0x1f,
+            rotation_pending: 0,
         }
         .pack();
         d.resize(vault_full_len(1312), 0);
@@ -817,6 +896,7 @@ mod tests {
                 destination: pk(1),
                 lamports: 1,
             },
+            VaultAction::Cancel,
             VaultAction::SetPolicy {
                 policy: 0,
                 hybrid_ed25519: Pubkey::default(),
@@ -890,15 +970,16 @@ mod tests {
             lamports: 7,
         };
         let sig = vec![0xab; 2420];
-        let ix = authorized_instruction(&prog, &fp, &v, &t, Some(&sig), &[]).unwrap();
+        let ix = authorized_instruction(&prog, &fp, &v, &t, 500, Some(&sig), &[]).unwrap();
         assert_eq!(&ix.data[..2], &[1, 0]);
-        assert_eq!(&ix.data[2..10], &7u64.to_le_bytes());
-        assert_eq!(ix.data.len(), 1 + 1 + 8 + 2420);
+        assert_eq!(&ix.data[2..10], &500u64.to_le_bytes());
+        assert_eq!(&ix.data[10..18], &7u64.to_le_bytes());
+        assert_eq!(ix.data.len(), 1 + 1 + 8 + 8 + 2420);
         assert_eq!(ix.accounts.len(), 3);
         assert!(ix.accounts[2].is_writable);
 
-        let ix = authorized_instruction(&prog, &fp, &v, &t, None, &[pk(9)]).unwrap();
-        assert_eq!(ix.data.len(), 10);
+        let ix = authorized_instruction(&prog, &fp, &v, &t, 500, None, &[pk(9)]).unwrap();
+        assert_eq!(ix.data.len(), 18);
         assert_eq!(ix.data[1], 1);
         assert_eq!(ix.accounts[3].pubkey, INSTRUCTIONS_SYSVAR_ID);
         assert!(ix.accounts[4].is_signer && ix.accounts[4].pubkey == pk(9));
@@ -907,18 +988,20 @@ mod tests {
             new_parameter_set: 44,
             new_mldsa_pubkey: vec![5u8; 1312],
         };
-        let ix = authorized_instruction(&prog, &fp, &v, &r, Some(&sig), &[]).unwrap();
-        assert_eq!(&ix.data[..3], &[3, 0, 44]);
-        assert_eq!(ix.data.len(), 3 + 1312 + 2420);
+        let ix = authorized_instruction(&prog, &fp, &v, &r, 500, Some(&sig), &[]).unwrap();
+        assert_eq!(&ix.data[..2], &[3, 0]);
+        assert_eq!(ix.data[10], 44);
+        assert_eq!(ix.data.len(), 11 + 1312 + 2420);
         assert_eq!(ix.accounts.len(), 2);
 
         let sp = VaultAction::SetPolicy {
             policy: 1,
             hybrid_ed25519: pk(8),
         };
-        let ix = authorized_instruction(&prog, &fp, &v, &sp, Some(&sig), &[pk(8)]).unwrap();
-        assert_eq!(&ix.data[..3], &[4, 0, 1]);
-        assert_eq!(&ix.data[3..35], &[8u8; 32]);
+        let ix = authorized_instruction(&prog, &fp, &v, &sp, 500, Some(&sig), &[pk(8)]).unwrap();
+        assert_eq!(&ix.data[..2], &[4, 0]);
+        assert_eq!(ix.data[10], 1);
+        assert_eq!(&ix.data[11..43], &[8u8; 32]);
         assert_eq!(ix.accounts.len(), 3);
 
         let tt = VaultAction::TransferToken {
@@ -936,11 +1019,23 @@ mod tests {
             dest_ata: pk(6),
             amount: 11,
         };
-        assert!(authorized_instruction(&prog, &fp, &v, &same, Some(&sig), &[]).is_err());
-        let ix = authorized_instruction(&prog, &fp, &v, &tt, Some(&sig), &[]).unwrap();
+        assert!(authorized_instruction(&prog, &fp, &v, &same, 500, Some(&sig), &[]).is_err());
+        let ix = authorized_instruction(&prog, &fp, &v, &tt, 500, Some(&sig), &[]).unwrap();
         let keys: Vec<_> = ix.accounts.iter().map(|a| a.pubkey).collect();
         assert_eq!(keys, vec![fp, v, pk(4), pk(5), pk(7), pk(6)]);
-        assert_eq!(&ix.data[2..10], &11u64.to_le_bytes());
+        assert_eq!(&ix.data[10..18], &11u64.to_le_bytes());
+
+        // Cancel: tag 06 | mode | valid_until; accounts fee_payer, vault.
+        let ix = authorized_instruction(&prog, &fp, &v, &VaultAction::Cancel, 500, Some(&sig), &[])
+            .unwrap();
+        assert_eq!(&ix.data[..2], &[6, 0]);
+        assert_eq!(ix.data.len(), 10 + 2420);
+        assert_eq!(ix.accounts.len(), 2);
+        // RevertRotate: data 07, accounts vault (w).
+        let ix = revert_rotate_instruction(&prog, &v);
+        assert_eq!(ix.data, vec![7]);
+        assert_eq!(ix.accounts.len(), 1);
+        assert!(ix.accounts[0].is_writable && !ix.accounts[0].is_signer);
     }
 
     #[test]
@@ -949,10 +1044,10 @@ mod tests {
         assert_eq!(ix.data, vec![5, 0x0f]);
         assert_eq!(ix.accounts.len(), 1);
         assert!(ix.accounts[0].is_writable && !ix.accounts[0].is_signer);
-        let mut d = vec![0u8; 1432];
-        d[0] = 2;
+        let mut d = vec![0u8; 2752];
+        d[0] = 3;
         d[1] = 44;
-        d[1428] = 0x1f;
+        d[2748] = 0x1f;
         assert_eq!(cache_flags(&d), Some(CACHE_COMPLETE));
         assert_eq!(cache_flags(&d[..1428]), None);
         assert_eq!(next_prepare_mask(0x01), Some(0x03));

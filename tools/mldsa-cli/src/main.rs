@@ -210,9 +210,11 @@ enum VaultCmd {
         vault: Option<Pubkey>,
     },
     /// Print the bytes an ML-DSA signature must cover for an action (hex).
-    /// The v2 message includes the vault's cluster id: give --cluster NAME or
-    /// --cluster-id HEX to build it offline, or --url to read it (and the
-    /// nonce, if --nonce is omitted) from the vault account.
+    /// The v3 message includes the cluster id (derived from --cluster NAME, or
+    /// --cluster-id HEX) and valid_until_slot. Offline, give --nonce and
+    /// --valid-until-slot; with --url they default to the vault's nonce and
+    /// the current slot + --valid-for-slots, and the account's cluster id is
+    /// checked against the selected one.
     Message {
         #[arg(long)]
         key: PathBuf,
@@ -221,6 +223,12 @@ enum VaultCmd {
         /// Nonce to sign (default with --url: the vault's current nonce).
         #[arg(long)]
         nonce: Option<u64>,
+        /// Last slot at which the action may execute (required offline).
+        #[arg(long)]
+        valid_until_slot: Option<u64>,
+        /// With --url and no --valid-until-slot: current slot + this.
+        #[arg(long, default_value_t = vault::DEFAULT_VALID_FOR_SLOTS)]
+        valid_for_slots: u64,
         /// Cluster to sign for (the name the vault program was built with,
         /// e.g. x1-localnet); cluster id = sha256("x1-mldsa-vault-cluster" || name).
         #[arg(long, conflicts_with = "cluster_id")]
@@ -306,6 +314,23 @@ enum VaultCmd {
         #[arg(long)]
         new_hybrid: Option<PathBuf>,
     },
+    /// Consume the vault nonce without doing anything else: voids an
+    /// outstanding signature for that nonce, and, signed by the new key
+    /// (--key NEW --vault ADDR), confirms a pending rotation.
+    Cancel {
+        #[command(flatten)]
+        va: VaultTxArgs,
+    },
+    /// Restore the previous key of a rotation the new key never confirmed
+    /// (permissionless; only after rotated_slot + 216000).
+    RevertRotate {
+        #[command(flatten)]
+        net: NetArgs,
+        #[arg(long)]
+        vault: Pubkey,
+        #[command(flatten)]
+        txo: TxArgs,
+    },
 }
 
 #[derive(Args)]
@@ -328,6 +353,13 @@ struct VaultTxArgs {
     /// Sign with this nonce instead of the on-chain one (replay test).
     #[arg(long)]
     nonce: Option<u64>,
+    /// The signature expires after current slot + this many slots (v3
+    /// valid_until_slot; the program rejects later execution with Custom 15).
+    #[arg(long, default_value_t = vault::DEFAULT_VALID_FOR_SLOTS)]
+    valid_for_slots: u64,
+    /// Sign with this valid_until_slot instead of current slot + --valid-for-slots.
+    #[arg(long, conflicts_with = "valid_for_slots")]
+    valid_until_slot: Option<u64>,
     /// Cluster you intend to sign for (the name the vault program was built
     /// with, e.g. x1-mainnet). The signed cluster id is derived from it, and
     /// the CLI refuses to sign if the vault account belongs to another
@@ -375,6 +407,7 @@ enum ActionArgs {
         #[arg(long, default_value_t = Pubkey::default())]
         hybrid_ed25519: Pubkey,
     },
+    Cancel,
 }
 
 impl ActionArgs {
@@ -390,6 +423,7 @@ impl ActionArgs {
                 destination: *to,
                 lamports: *lamports,
             },
+            Self::Cancel => VaultAction::Cancel,
             Self::TransferToken {
                 token_program,
                 mint,
@@ -761,6 +795,16 @@ fn run(cli: Cli) -> Result<()> {
     Ok(())
 }
 
+/// `valid_until_slot` for a new signature: the RPC's current (confirmed) slot
+/// plus `valid_for`. The window bounds how long a signature, which anyone
+/// holding it may submit, stays usable.
+fn valid_until(client: &RpcClient, valid_for: u64) -> Result<u64> {
+    ensure!(valid_for > 0, "--valid-for-slots must be at least 1");
+    let slot = client.get_slot().context("getSlot")?;
+    slot.checked_add(valid_for)
+        .ok_or_else(|| anyhow!("valid_until_slot overflows"))
+}
+
 /// The cluster to sign for: `--cluster`, or `x1-localnet` when the RPC URL is
 /// a loopback address. Anything else must name the cluster explicitly; the id
 /// stored in the vault account is never used to choose it.
@@ -876,14 +920,24 @@ fn vault_action(
     }
     check_hybrid_signer(&state, &payer_pubkey, hybrid.first().map(|k| k.pubkey()))?;
     hybrid.extend(extra_hybrid);
+    if state.rotation_pending != 0 {
+        eprintln!(
+            "note: a key rotation is pending; this action (signed by the new key) confirms it"
+        );
+    }
     let nonce = va.nonce.unwrap_or(state.nonce);
-    let message = vault::vault_signed_message(&cluster_id, &vault, nonce, &action);
+    let valid_until_slot = match va.valid_until_slot {
+        Some(s) => s,
+        None => valid_until(&client, va.valid_for_slots)?,
+    };
+    let message =
+        vault::vault_signed_message(&cluster_id, &vault, nonce, valid_until_slot, &action);
     let signature = key.sign(&message, b"")?;
     let hybrid_refs: Vec<&Keypair> = hybrid.iter().collect();
     let hybrid_keys: Vec<Pubkey> = hybrid.iter().map(|k| k.pubkey()).collect();
     let opts = va.txo.options(VAULT_CU, VAULT_LOADED);
     eprintln!(
-        "vault {vault} nonce {nonce} ({label}, {} mode)",
+        "vault {vault} nonce {nonce} valid until slot {valid_until_slot} ({label}, {} mode)",
         match va.mode {
             ModeArg::Inline => "inline",
             ModeArg::Precompile => "precompile",
@@ -912,6 +966,7 @@ fn vault_action(
             &payer.pubkey(),
             &vault,
             &action,
+            valid_until_slot,
             inline_sig,
             &hybrid_keys,
         )?);
@@ -951,6 +1006,14 @@ fn vault_cmd(cmd: VaultCmd) -> Result<()> {
                     "cluster_id": hex::encode(v.cluster_id),
                     "cluster": vault::cluster_name(&v.cluster_id),
                     "cache_flags": vault::cache_flags(&acc.data),
+                    "rotation_pending": v.rotation_pending != 0,
+                    "rotated_slot": v.rotated_slot,
+                    "previous_pubkey_sha256": (v.rotation_pending != 0).then(|| {
+                        use sha2::{Digest, Sha256};
+                        hex::encode(Sha256::digest(&v.previous_pubkey))
+                    }),
+                    "revert_allowed_after_slot": (v.rotation_pending != 0)
+                        .then(|| v.rotated_slot.saturating_add(vault::ROTATION_CONFIRM_SLOTS)),
                 }))?
             );
         }
@@ -958,6 +1021,8 @@ fn vault_cmd(cmd: VaultCmd) -> Result<()> {
             key,
             vault,
             nonce,
+            valid_until_slot,
+            valid_for_slots,
             cluster,
             cluster_id,
             url,
@@ -966,11 +1031,12 @@ fn vault_cmd(cmd: VaultCmd) -> Result<()> {
             let kp = MlDsaKeypair::read(&key)?;
             let pda = vault_address_for(&kp, vault)?;
             let action = action.to_action(&pda)?;
-            let (cid, nonce) = match (cluster, cluster_id, url) {
-                (Some(name), None, None) => (vault::cluster_id(&name), nonce),
-                (None, Some(h), None) => (parse_cluster_id(&h)?, nonce),
+            let (cid, nonce, valid_until_slot) = match (cluster, cluster_id, url) {
+                (Some(name), None, None) => (vault::cluster_id(&name), nonce, valid_until_slot),
+                (None, Some(h), None) => (parse_cluster_id(&h)?, nonce, valid_until_slot),
                 (name, hex, Some(url)) => {
-                    let acc = fetch_vault_account(&rpc(&url), &pda)?;
+                    let client = rpc(&url);
+                    let acc = fetch_vault_account(&client, &pda)?;
                     let state = VaultAccount::unpack(&acc.data)?;
                     let cid = match (name, hex) {
                         (_, Some(h)) => {
@@ -986,14 +1052,20 @@ fn vault_cmd(cmd: VaultCmd) -> Result<()> {
                             vault::signing_cluster_id(&acc.data, &resolve_cluster(name, &url)?)?
                         }
                     };
-                    (cid, Some(nonce.unwrap_or(state.nonce)))
+                    let vu = match valid_until_slot {
+                        Some(v) => v,
+                        None => valid_until(&client, valid_for_slots)?,
+                    };
+                    (cid, Some(nonce.unwrap_or(state.nonce)), Some(vu))
                 }
                 _ => bail!(
                     "give --cluster NAME or --cluster-id HEX (offline), optionally with --url URL"
                 ),
             };
             let nonce = nonce.ok_or_else(|| anyhow!("--nonce is required without --url"))?;
-            let m = vault::vault_signed_message(&cid, &pda, nonce, &action);
+            let valid_until_slot = valid_until_slot
+                .ok_or_else(|| anyhow!("--valid-until-slot is required without --url"))?;
+            let m = vault::vault_signed_message(&cid, &pda, nonce, valid_until_slot, &action);
             println!("{}", hex::encode(m));
         }
         VaultCmd::Create {
@@ -1103,6 +1175,8 @@ fn vault_cmd(cmd: VaultCmd) -> Result<()> {
                 &nk.public_key(),
             )
             .context("--new-key")?;
+            let vault_addr = vault_address_for(&MlDsaKeypair::read(&va.key)?, va.vault)?;
+            let dry = va.txo.dry_run;
             vault_action(
                 va,
                 "vault-rotate",
@@ -1111,7 +1185,38 @@ fn vault_cmd(cmd: VaultCmd) -> Result<()> {
                     new_mldsa_pubkey: nk.public_key(),
                 },
                 None,
-            )?
+            )?;
+            if !dry {
+                eprintln!(
+                    "rotation pending: run `vault prepare --key {nk} --vault {vault_addr}`, then confirm with \
+                     `vault cancel --key {nk} --vault {vault_addr}` (until confirmed, anyone may revert \
+                     to the old key after {} slots)",
+                    vault::ROTATION_CONFIRM_SLOTS,
+                    nk = new_key.display(),
+                );
+            }
+        }
+        VaultCmd::Cancel { va } => vault_action(va, "vault-cancel", VaultAction::Cancel, None)?,
+        VaultCmd::RevertRotate { net, vault, txo } => {
+            let client = rpc(&net.url);
+            let acc = fetch_vault_account(&client, &vault)?;
+            let v = VaultAccount::unpack(&acc.data)?;
+            ensure!(
+                v.rotation_pending != 0,
+                "no rotation is pending on {vault} (the program would fail with Custom 17)"
+            );
+            let earliest = v.rotated_slot.saturating_add(vault::ROTATION_CONFIRM_SLOTS);
+            let slot = client.get_slot().context("getSlot")?;
+            if slot <= earliest && !txo.dry_run {
+                bail!(
+                    "too early: RevertRotate is allowed after slot {earliest} (now {slot}; Custom 16)"
+                );
+            }
+            let opts = txo.options(VAULT_CU, VAULT_LOADED);
+            run_send(&net, &txo, "vault-revert-rotate", &[], |payer, bh| {
+                let ix = vault::revert_rotate_instruction(&VAULT_PROGRAM_ID, &vault);
+                tx::build_v1(payer, &[ix], bh, &opts)
+            })?;
         }
         VaultCmd::SetPolicy {
             va,
@@ -1169,7 +1274,7 @@ mod tests {
         let h = Pubkey::new_unique();
         let payer = Pubkey::new_unique();
         let mut st = VaultAccount {
-            version: 2,
+            version: 3,
             parameter_set: 44,
             policy: 0,
             bump: 255,
@@ -1179,7 +1284,10 @@ mod tests {
             mldsa_pubkey: vec![0; 1312],
             seed_hash: [0; 32],
             cluster_id: [0; 32],
+            previous_pubkey: vec![0; 1312],
+            rotated_slot: 0,
             cache_flags: 0x1f,
+            rotation_pending: 0,
         };
         assert!(check_hybrid_signer(&st, &payer, None).is_ok());
         st.policy = 1;

@@ -28,12 +28,13 @@ kp.vaultAddress();   // { address, bump }: seeds [b"mldsa-vault", sha256(44 || p
 kp.nativeAddress();  // v2: first bump 255..0 with sha256("x1-mldsa-account-v2" || 44 || pk || bump) off the Ed25519 curve
 kp.sign(msg, ctx);   // pure ML-DSA, deterministic (pass { hedged: true } for the randomized variant)
 
-// What a vault action signature covers (vault v2: bound to a cluster id). The id is derived
-// locally from the cluster you choose; signingClusterId throws if the account is from another cluster.
+// What a vault action signature covers (vault v3: bound to a cluster id and an expiry slot). The id is
+// derived locally from the cluster you choose; signingClusterId throws if the account is from another cluster.
 const data = await rpc.getAccountData(vault);
 const cid = signingClusterId(data, 'x1-mainnet');                 // never decodeVaultAccount(data).clusterId
-vaultSignedMessage(cid, vault, decodeVaultAccount(data).nonce, { type: 'Transfer', destination, lamports: 1000n });
-// offline: vaultSignedMessage(clusterId('x1-localnet'), vault, nonce, action)
+const validUntilSlot = (await rpc.getSlot()) + 150n;              // later: Custom(15) Expired
+vaultSignedMessage(cid, vault, decodeVaultAccount(data).nonce, validUntilSlot, { type: 'Transfer', destination, lamports: 1000n });
+// offline: vaultSignedMessage(clusterId('x1-localnet'), vault, nonce, validUntilSlot, action)
 
 // v1 transactions (4096-byte SIMD-0385 format)
 const rpc = new Rpc('http://127.0.0.1:18899');
@@ -53,7 +54,12 @@ Low-level builders: `mldsaInstruction`, `ed25519InstructionReferencing`, `compil
 Vault: `vaultCreateInstruction`, `vaultInstruction` (inline or precompile mode), and `buildVaultActionTx`. The last
 one signs an inline-mode action. You pass `cluster` (the name of the cluster you mean to act on) and `vaultData`
 (`await rpc.getAccountData(vault)`); it refuses if the account belongs to another cluster, if the key is not the
-vault's, or if a hybrid-policy vault lacks its co-signer. `nonce` defaults to the account's. A `TransferToken` action carries `source` (the vault-owned token account, which is signed
+vault's, or if a hybrid-policy vault lacks its co-signer. `nonce` defaults to the account's; `validUntilSlot` is
+required (`(await rpc.getSlot()) + BigInt(DEFAULT_VALID_FOR_SLOTS)`). `{ type: 'Cancel' }` consumes the nonce (voids
+an outstanding signature). Rotation is two-step: after `RotateKey` and the two `Prepare` txs, the first action signed
+by the new key (usually `Cancel`) confirms it; until then anyone may send `vaultRevertRotateInstruction(vault)` once
+`rotatedSlot + ROTATION_CONFIRM_SLOTS` has passed. `decodeVaultAccount` reads account v3 (6912..=23296 bytes:
+`previousPubkey`, `rotatedSlot`, `cacheFlags`, `rotationPending`). A `TransferToken` action carries `source` (the vault-owned token account, which is signed
 and must differ from `destAta`); `associatedTokenAddress` finds the vault's ATA. The vault program and these builders
 accept ML-DSA-44 keys only. 
 

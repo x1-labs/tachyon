@@ -19,9 +19,13 @@ export const ENABLE_MLDSA_FEE_MODEL_FEATURE = '6tdHgfQSqJRzetPr9VscMEWq5Ca7JV7Ph
 
 export const VAULT_SEED_PREFIX = utf8('mldsa-vault');
 export const NATIVE_ADDRESS_DOMAIN = utf8('x1-mldsa-account-v2');
-export const VAULT_MESSAGE_DOMAIN = utf8('x1-mldsa-vault-v2');
+export const VAULT_MESSAGE_DOMAIN = utf8('x1-mldsa-vault-v3');
 export const VAULT_CLUSTER_DOMAIN = utf8('x1-mldsa-vault-cluster');
-export const VAULT_ACCOUNT_VERSION = 2;
+export const VAULT_ACCOUNT_VERSION = 3;
+/** Default signature lifetime in slots (valid_until_slot = current slot + 150, about a minute). */
+export const DEFAULT_VALID_FOR_SLOTS = 150;
+/** Slots the new key has to confirm a rotation before anyone may send RevertRotate. */
+export const ROTATION_CONFIRM_SLOTS = 216_000;
 export const KNOWN_CLUSTERS = Object.freeze(['x1-localnet', 'x1-devnet', 'x1-testnet', 'x1-mainnet']);
 export const KEY_FILE_KIND = 'x1-mldsa-key';
 
@@ -41,6 +45,7 @@ export const VaultActionTag = Object.freeze({
   TransferToken: 0x02,
   RotateKey: 0x03,
   SetPolicy: 0x04,
+  Cancel: 0x06,
 });
 
 // ------------------------------------------------------------------ helpers
@@ -370,15 +375,18 @@ export function nativeAddress(parameterSet, mldsaPubkey) {
 // ------------------------------------------------------------ vault message
 
 /**
- * Payload of a vault action (the part after the tag in the v2 signed message,
+ * Payload of a vault action (the part after the tag in the v3 signed message,
  * see `vaultSignedMessage`). `action` is one of:
  *   { type: 'Transfer', destination, lamports }
  *   { type: 'TransferToken', tokenProgram, mint, source, destAta, amount }  (source = vault-owned token account, signed)
  *   { type: 'RotateKey', newParameterSet, newMldsaPubkey }
  *   { type: 'SetPolicy', policy, hybridEd25519 }
+ *   { type: 'Cancel' }   (empty payload: consumes the nonce; signed by a new key it confirms a pending rotation)
  */
 export function vaultActionPayload(action) {
   switch (action.type) {
+    case 'Cancel':
+      return new Uint8Array(0);
     case 'Transfer':
       return concatBytes(addressBytes(action.destination), u64le(action.lamports));
     case 'TransferToken':
@@ -434,17 +442,22 @@ function requireSource(action) {
 }
 
 /**
- * Vault v2 signed message:
- * `"x1-mldsa-vault-v2" || clusterId (32) || vault (32) || nonce (u64 le) || tag (u8) || payload`.
+ * Vault v3 signed message:
+ * `"x1-mldsa-vault-v3" || clusterId (32) || vault (32) || nonce (u64 le) || validUntilSlot (u64 le) || tag (u8) || payload`.
  * `clusterIdBytes` must be derived locally from the cluster you mean to sign
  * for: `signingClusterId(vaultData, name)` when you have the account (it
  * refuses on mismatch), or `clusterId(name)` offline. Never pass the id read
  * from the account: a hostile or misconfigured RPC could serve the vault of
- * another cluster and obtain a signature valid there.
+ * another cluster and obtain a signature valid there. `validUntilSlot` is the
+ * last slot at which the action may execute (later: Custom 15 Expired); keep
+ * it short (current slot + DEFAULT_VALID_FOR_SLOTS).
  */
-export function vaultSignedMessage(clusterIdBytes, vault, nonce, action) {
+export function vaultSignedMessage(clusterIdBytes, vault, nonce, validUntilSlot, action) {
   if (!(clusterIdBytes instanceof Uint8Array) || clusterIdBytes.length !== 32) {
-    throw new Error('vaultSignedMessage needs the 32-byte cluster id first (vault v2)');
+    throw new Error('vaultSignedMessage needs the 32-byte cluster id first (vault v3)');
+  }
+  if (action === undefined || typeof validUntilSlot === 'object') {
+    throw new TypeError('vaultSignedMessage(clusterId, vault, nonce, validUntilSlot, action): validUntilSlot is required (vault v3)');
   }
   const tag = VaultActionTag[action.type];
   if (tag === undefined) throw new Error(`unknown vault action ${action.type}`);
@@ -453,19 +466,23 @@ export function vaultSignedMessage(clusterIdBytes, vault, nonce, action) {
     clusterIdBytes,
     addressBytes(vault),
     u64le(nonce),
+    u64le(validUntilSlot),
     Uint8Array.of(tag),
     vaultActionPayload(action),
   );
 }
 
-/** Smallest / full v2 vault data length for a public key length (5592 / 21976 for ML-DSA-44). */
-export const vaultMinLen = (pkLen) => 52 + pkLen + 68 + 64 + 4096;
-export const vaultFullLen = (pkLen) => 52 + pkLen + 68 + 64 + 4096 + 16384;
+/** Offset of the key cache in a v3 vault account (2752 for ML-DSA-44). */
+export const vaultCacheOffset = (pkLen) => 52 + 2 * pkLen + 76;
+/** Smallest / full v3 vault data length for a public key length (6912 / 23296 for ML-DSA-44). */
+export const vaultMinLen = (pkLen) => vaultCacheOffset(pkLen) + 64 + 4096;
+export const vaultFullLen = (pkLen) => vaultCacheOffset(pkLen) + 64 + 4096 + 16384;
 
 /**
- * Decode a version-2 vault account (pq-vault/notes/vault-ix.md):
- * 0 version=2 | 1 parameter_set | 2 policy | 3 bump | 4 nonce | 12 rotation | 20 hybrid(32)
- * | 52 pubkey(N) | 52+N seed_hash(32) | 84+N cluster_id(32) | 116+N cache_flags | 117+N reserved(3) | key cache.
+ * Decode a version-3 vault account (pq-vault/notes/vault-ix.md, round 4):
+ * 0 version=3 | 1 parameter_set | 2 policy | 3 bump | 4 nonce | 12 rotation | 20 hybrid(32)
+ * | 52 pubkey(N) | 52+N seed_hash(32) | 84+N cluster_id(32) | 116+N previous_pubkey(N)
+ * | 116+2N rotated_slot u64 | 124+2N cache_flags | 125+2N rotation_pending | 126+2N reserved(2) | 128+2N key cache.
  */
 export function decodeVaultAccount(data) {
   if (!(data instanceof Uint8Array)) throw new TypeError('vault account data must be a Uint8Array');
@@ -473,13 +490,14 @@ export function decodeVaultAccount(data) {
   if (data[0] !== VAULT_ACCOUNT_VERSION) {
     throw new Error(`unsupported vault account version ${data[0]} (this SDK speaks vault v${VAULT_ACCOUNT_VERSION})`);
   }
-  // Same acceptance as the program's VaultView::new: ML-DSA-44, 5592..=21976 bytes.
+  // Same acceptance as the program's VaultView::new: ML-DSA-44, 6912..=23296 bytes.
   if (data[1] !== 44) throw new Error(`unsupported vault parameter set ${data[1]} (the vault program supports ML-DSA-44 only)`);
   const n = paramInfo(44).publicKeySize;
   if (data.length < vaultMinLen(n) || data.length > vaultFullLen(n)) {
-    throw new Error(`vault account data length ${data.length} outside ${vaultMinLen(n)}..=${vaultFullLen(n)} (not an initialized v2 vault)`);
+    throw new Error(`vault account data length ${data.length} outside ${vaultMinLen(n)}..=${vaultFullLen(n)} (not an initialized v3 vault)`);
   }
   const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const prev = 116 + n;
   return {
     version: data[0],
     parameterSet: data[1],
@@ -491,10 +509,12 @@ export function decodeVaultAccount(data) {
     mldsaPubkey: data.slice(52, 52 + n),
     seedHash: data.slice(52 + n, 84 + n),
     clusterId: data.slice(84 + n, 116 + n),
-    cacheFlags: data[116 + n],
+    previousPubkey: data.slice(prev, prev + n),
+    rotatedSlot: dv.getBigUint64(prev + n, true),
+    cacheFlags: data[prev + n + 8],
+    rotationPending: data[prev + n + 9] !== 0,
   };
 }
-
 /**
  * The cluster id to sign with: derived locally from `clusterName` (the
  * cluster you mean to act on) and returned only if it equals the id stored in
@@ -711,6 +731,11 @@ export class Rpc {
     return j.result;
   }
 
+  /** Current slot (confirmed). */
+  async getSlot() {
+    return BigInt(await this.call('getSlot', [{ commitment: 'confirmed' }]));
+  }
+
   async latestBlockhash() {
     return (await this.call('getLatestBlockhash', [{ commitment: 'confirmed' }])).value.blockhash;
   }
@@ -804,19 +829,26 @@ export function nextPrepareMask(cacheFlags) {
   return missing.length ? missing.reduce((m, r) => m | (1 << r), 0) : null;
 }
 
-/** cache_flags byte of a v2 vault account (offset 1428 for ML-DSA-44), or null. */
+/** cache_flags byte of a v3 vault account (offset 2748 for ML-DSA-44), or null. */
 export function vaultCacheFlags(data) {
   if (data.length < 2 || data[0] !== VAULT_ACCOUNT_VERSION || !PARAMETER_SETS[data[1]]) return null;
-  const at = 116 + PARAMETER_SETS[data[1]].publicKeySize;
+  const at = vaultCacheOffset(PARAMETER_SETS[data[1]].publicKeySize) - 4;
   return data.length > at ? data[at] : null;
 }
 
+/** RevertRotate (permissionless): data `07`, accounts vault (w). Allowed after rotatedSlot + ROTATION_CONFIRM_SLOTS. */
+export function vaultRevertRotateInstruction(vault) {
+  return { programId: VAULT_PROGRAM_ID, accounts: [{ pubkey: vault, isSigner: false, isWritable: true }], data: new Uint8Array([7]) };
+}
+
 /**
- * Authorized vault instruction: data = tag | mode | body | [sig if inline].
+ * Authorized vault instruction: data = tag | mode | validUntilSlot u64le | body | [sig if inline].
  * `signature` null/undefined selects precompile mode (instructions sysvar
- * appended; caller adds the MLDSASigVerify instruction).
+ * appended; caller adds the MLDSASigVerify instruction). `validUntilSlot`
+ * must equal the one in the signed message.
  */
-export function vaultInstruction({ feePayer, vault, action, signature, hybridSigners = [] }) {
+export function vaultInstruction({ feePayer, vault, action, validUntilSlot, signature, hybridSigners = [] }) {
+  if (validUntilSlot == null) throw new TypeError('vaultInstruction needs validUntilSlot (vault v3)');
   const accounts = [
     { pubkey: feePayer, isSigner: true, isWritable: true },
     { pubkey: vault, isSigner: false, isWritable: true },
@@ -850,6 +882,7 @@ export function vaultInstruction({ feePayer, vault, action, signature, hybridSig
     accounts,
     data: concatBytes(
       new Uint8Array([VaultActionTag[action.type], inline ? VerifyMode.Inline : VerifyMode.Precompile]),
+      u64le(validUntilSlot),
       body,
       inline ? signature : new Uint8Array(0),
     ),
@@ -862,10 +895,15 @@ export function vaultInstruction({ feePayer, vault, action, signature, hybridSig
  * account data (`await rpc.getAccountData(vault)`). The signed cluster id is
  * derived from `cluster`, and this throws if the account belongs to another
  * cluster, if `keypair` is not the vault's key, or if a hybrid-policy vault
- * lacks its co-signer. `nonce` defaults to the account's. `hybrid` are
- * Ed25519 seeds/keypairs that co-sign (hybrid policy / SetPolicy).
+ * lacks its co-signer. `nonce` defaults to the account's. `validUntilSlot`
+ * (required) is the last slot the action may execute at: use
+ * `await rpc.getSlot() + DEFAULT_VALID_FOR_SLOTS`. `hybrid` are Ed25519
+ * seeds/keypairs that co-sign (hybrid policy / SetPolicy). After a RotateKey,
+ * the first action signed by the new key (usually `{ type: 'Cancel' }`)
+ * confirms the rotation.
  */
-export function buildVaultActionTx({ payer, keypair, cluster, vaultData, vault, nonce, action, hybrid = [], recentBlockhash, config = VAULT_V1_CONFIG, ...rest }) {
+export function buildVaultActionTx({ payer, keypair, cluster, vaultData, vault, nonce, validUntilSlot, action, hybrid = [], recentBlockhash, config = VAULT_V1_CONFIG, ...rest }) {
+  if (validUntilSlot == null) throw new TypeError('buildVaultActionTx needs validUntilSlot (e.g. await rpc.getSlot() + DEFAULT_VALID_FOR_SLOTS)');
   if ('clusterId' in rest) throw new TypeError('buildVaultActionTx takes `cluster` (a name) and `vaultData`, not `clusterId`');
   if (keypair.parameterSet !== 44) throw new Error(`the vault program supports ML-DSA-44 keys only (got ML-DSA-${keypair.parameterSet})`);
   const cid = signingClusterId(vaultData, cluster);
@@ -878,8 +916,8 @@ export function buildVaultActionTx({ payer, keypair, cluster, vaultData, vault, 
     if (hybridPubs.length > 0 && bs58encode(hybridPubs[0]) !== want) throw new Error(`hybrid[0] is not the vault's hybrid co-signer ${want}`);
     if (hybridPubs.length === 0 && bs58encode(payerPub) !== want) throw new Error(`the vault policy is hybrid: pass the co-signer ${want} in hybrid (or as payer)`);
   }
-  const signature = keypair.sign(vaultSignedMessage(cid, vault, nonce ?? acct.nonce, action));
-  const ix = vaultInstruction({ feePayer: payerPub, vault, action, signature, hybridSigners: hybridPubs });
+  const signature = keypair.sign(vaultSignedMessage(cid, vault, nonce ?? acct.nonce, validUntilSlot, action));
+  const ix = vaultInstruction({ feePayer: payerPub, vault, action, validUntilSlot, signature, hybridSigners: hybridPubs });
   const msg = compileV1Message(payerPub, [ix], recentBlockhash, config);
   const byKey = new Map([[bs58encode(payerPub), payer], ...hybrid.map((h, i) => [bs58encode(hybridPubs[i]), h])]);
   return checkSize(signV1Transaction(msg, msg.accountKeys.slice(0, msg.numSigners).map((k) => byKey.get(k))));

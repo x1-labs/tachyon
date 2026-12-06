@@ -485,7 +485,13 @@ mod tests {
         };
         let sig = k
             .sign(
-                &vault_signed_message(&crate::vault::cluster_id("x1-localnet"), &vault, 0, &action),
+                &vault_signed_message(
+                    &crate::vault::cluster_id("x1-localnet"),
+                    &vault,
+                    0,
+                    1000,
+                    &action,
+                ),
                 b"",
             )
             .unwrap();
@@ -502,6 +508,7 @@ mod tests {
                 &payer.pubkey(),
                 &vault,
                 &action,
+                1000,
                 Some(&sig),
                 &hk,
             )
@@ -537,6 +544,7 @@ mod tests {
                         &crate::vault::cluster_id("x1-localnet"),
                         &vault,
                         0,
+                        1000,
                         &action,
                     ),
                     b"",
@@ -548,6 +556,7 @@ mod tests {
                 &payer.pubkey(),
                 &vault,
                 &action,
+                1000,
                 Some(&sig),
                 &hk,
             )
@@ -596,13 +605,16 @@ mod tests {
             .collect();
         assert_eq!(diff, vec![before.len() - 2420 + 10]);
         assert!(bad.signatures[0].verify(payer.pubkey().as_ref(), &bad.message.serialize()));
+        let (cancel, _) = size_of(VaultAction::Cancel, &[]);
+        // Cancel: no destination account, no lamports.
+        assert_eq!(cancel, transfer - 32 - 1 - 8);
         println!(
-            "vault inline sizes: transfer {transfer}, rotate {rotate}, hybrid transfer {hybrid_transfer}"
+            "vault inline sizes: transfer {transfer}, rotate {rotate}, hybrid transfer {hybrid_transfer}, cancel {cancel}"
         );
     }
 
-    /// Cross-check vector for the JS SDK (`buildVaultActionTx`): vault v2,
-    /// cluster id `cluster_id("x1-localnet")`, nonce 7.
+    /// Cross-check vector for the JS SDK (`buildVaultActionTx`): vault v3,
+    /// cluster id `cluster_id("x1-localnet")`, nonce 7, valid_until_slot 1000.
     #[test]
     fn vault_transfer_vector() {
         use crate::vault::{VaultAction, authorized_instruction, vault_signed_message};
@@ -616,7 +628,13 @@ mod tests {
         };
         let sig = k
             .sign(
-                &vault_signed_message(&crate::vault::cluster_id("x1-localnet"), &vault, 7, &action),
+                &vault_signed_message(
+                    &crate::vault::cluster_id("x1-localnet"),
+                    &vault,
+                    7,
+                    1000,
+                    &action,
+                ),
                 b"",
             )
             .unwrap();
@@ -625,6 +643,7 @@ mod tests {
             &payer.pubkey(),
             &vault,
             &action,
+            1000,
             Some(&sig),
             &[],
         )
@@ -640,7 +659,7 @@ mod tests {
         let tx = build_v1_signed(&payer, &[], &[ix], bh, &opts).unwrap();
         let wire = wire_bytes(&tx).unwrap();
         use sha2::{Digest, Sha256};
-        assert_eq!(wire.len(), 2679);
+        assert_eq!(wire.len(), 2687);
         assert_eq!(
             hex::encode(Sha256::digest(&wire)),
             crate::test_vectors::VAULT_TRANSFER_WIRE_SHA256

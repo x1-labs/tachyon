@@ -60,7 +60,10 @@ mldsa-cli vault transfer-token --url .. --payer payer.json --key mldsa-key.json 
     --dest-ata <TOKEN ACCOUNT> --amount N [--token-program ..] [--source <vault token account, default: vault ATA>]
 mldsa-cli vault rotate   --url .. --payer payer.json --key old.json --new-key new.json
 mldsa-cli vault set-policy --url .. --payer payer.json --key mldsa-key.json --policy 1 --new-hybrid ed.json
-mldsa-cli vault message  --key mldsa-key.json --cluster x1-localnet --nonce 0 transfer --to <PUBKEY> --lamports 1000   # bytes to sign (hex)
+mldsa-cli vault cancel   --url .. --payer payer.json --key mldsa-key.json [--vault ADDR]   # consume the nonce / confirm a rotation
+mldsa-cli vault revert-rotate --url .. --payer payer.json --vault ADDR   # permissionless, rotated_slot + 216000 later
+mldsa-cli vault message  --key mldsa-key.json --cluster x1-localnet --nonce 0 --valid-until-slot 5000 \
+    transfer --to <PUBKEY> --lamports 1000   # bytes to sign (hex); also: cancel
 #   or --cluster-id <64 hex> (offline). Add --url URL to read the nonce and refuse if the vault's stored
 #   cluster id differs from the selected one (--cluster is then required unless the URL is a loopback address)
 
@@ -96,24 +99,33 @@ build it and prints how many bytes it is over.
 
 ## Vault commands
 
-The CLI speaks **vault v2** (`pq-vault/notes/vault-ix.md`, agent C's round-2 program; v1 accounts and signatures are
-not accepted by that program). All vault actions read the vault account over RPC to get the nonce and the current
-key. They refuse to run if `--key` is not the key stored in the vault, if the account is not owned by the vault
-program, if the vault belongs to another cluster than `--cluster`, or if the vault policy is hybrid and neither the
-payer nor `--hybrid` is the stored co-signer. They sign the message
-`b"x1-mldsa-vault-v2" || cluster_id || vault || nonce || tag || payload` with an empty context and send it in
-**inline** mode, where the 2420-byte signature sits inside the vault instruction.
+The CLI speaks **vault v3** (`pq-vault/notes/vault-ix.md`, agent C's round-4 program; v1/v2 accounts and
+signatures are not accepted by that program). All vault actions read the vault account over RPC to get the nonce and
+the current key. They refuse to run if `--key` is not the key stored in the vault, if the account is not owned by the
+vault program, if the vault belongs to another cluster than `--cluster`, or if the vault policy is hybrid and neither
+the payer nor `--hybrid` is the stored co-signer. They sign the message
+`b"x1-mldsa-vault-v3" || cluster_id || vault || nonce || valid_until_slot || tag || payload` with an empty context
+and send it in **inline** mode, where the 2420-byte signature sits inside the vault instruction.
 
 - **Cluster binding:** `cluster_id = sha256("x1-mldsa-vault-cluster" || name)` for the cluster name the vault program
-  was built with (`x1-localnet` for localnet builds). `Create` stores it in the vault account (bytes 1396..1428 for
-  ML-DSA-44); `vault show` prints it and its name when known. A signature for one cluster does not verify on another.
+  was built with (`x1-localnet` for localnet builds). `Create` stores it in the vault account (bytes 1396..1428);
+  `vault show` prints it and its name when known. A signature for one cluster does not verify on another.
   The id that is signed is **derived locally from `--cluster NAME`**, never taken from the account: an RPC node that
   is hostile or points at another cluster could otherwise obtain a signature valid there. `--cluster` is required
   for every signing command unless `--url` is a loopback address (then it defaults to `x1-localnet`), and the CLI
   refuses to sign if the vault's stored id differs.
+- **Expiry:** every signature carries `valid_until_slot` = current slot + `--valid-for-slots` (default 150, about a
+  minute; `--valid-until-slot N` sets it directly). Later the program fails the action with `Custom(15)` (`Expired`).
+  A signature is a bearer authorization until its nonce is used or it expires; `vault cancel` consumes the nonce to
+  void one that failed or never landed.
+- **Two-step rotation:** `vault rotate` (signed by the current key) switches the vault to the new key and marks the
+  rotation pending. Run `vault prepare --key NEW --vault ADDR`, then confirm with `vault cancel --key NEW --vault ADDR`
+  (the first action signed by the new key confirms it). Until confirmed, anyone may `vault revert-rotate` back to the
+  old key after `rotated_slot + 216000` slots. `vault show` prints `rotation_pending`, `rotated_slot` and that slot.
 - **Token transfers:** the signed `TransferToken` payload is `token_program || mint || source || dest || amount`, so
   the debited vault token account (`--source`, default the vault's ATA) is signed. `source == dest` is refused.
-- Account v2: `cache_flags` at byte 1428, full size 21976 (5592..21976 while `Prepare` is pending).
+- Account v3: `cluster_id` at 1396, `previous_pubkey` at 1428, `rotated_slot` at 2740, `cache_flags` at 2748,
+  `rotation_pending` at 2749, key cache at 2752, full size 23296 (6912..23296 while `Prepare` is pending).
 
 - `--mode precompile` builds a separate `MLDSASigVerify` instruction instead. No action fits in 4096 bytes this way
   today, so the CLI refuses to send it and prints how many bytes it is over.
@@ -134,8 +146,9 @@ payer nor `--hybrid` is the stored co-signer. They sign the message
 |---|---|
 | create | about 1.5 KB |
 | prepare | 217 bytes |
-| transfer | 2679 bytes (2776 with a hybrid co-signer) |
-| rotate | 3951 bytes |
+| transfer | 2687 bytes (2784 with a hybrid co-signer) |
+| rotate | 3959 bytes |
+| cancel | 2646 bytes |
 
 ## Native ML-DSA accounts
 

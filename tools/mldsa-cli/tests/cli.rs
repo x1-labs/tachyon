@@ -89,7 +89,16 @@ fn vault_message_offline_with_cluster() {
     let dir = tempfile::tempdir().unwrap();
     let k = keygen(dir.path(), "k.json", "44");
     let to = "11111111111111111111111111111112";
-    let base = ["vault", "message", "--key", &k, "--nonce", "7"];
+    let base = [
+        "vault",
+        "message",
+        "--key",
+        &k,
+        "--nonce",
+        "7",
+        "--valid-until-slot",
+        "1000",
+    ];
     let run = |extra: &[&str]| {
         let mut a: Vec<&str> = base.to_vec();
         a.extend_from_slice(extra);
@@ -99,9 +108,10 @@ fn vault_message_offline_with_cluster() {
     let (ok, by_name, err) = run(&["--cluster", "x1-localnet"]);
     assert!(ok, "{err}");
     let m = by_name.trim();
-    // "x1-mldsa-vault-v2" || cluster_id || vault || nonce || tag || payload = 130 bytes.
-    assert_eq!(m.len(), 260);
-    assert!(m.starts_with(&hex_of(b"x1-mldsa-vault-v2")));
+    // "x1-mldsa-vault-v3" || cluster_id || vault || nonce || valid_until || tag || payload = 138 bytes.
+    assert_eq!(m.len(), 276);
+    assert!(m.starts_with(&hex_of(b"x1-mldsa-vault-v3")));
+    assert_eq!(&m[178..194], hex_of(&1000u64.to_le_bytes()));
     let cid = &m[34..98];
     assert_eq!(
         cid,
@@ -117,6 +127,40 @@ fn vault_message_offline_with_cluster() {
     assert!(!ok && err.contains("--cluster"), "{err}");
     let (ok, _, err) = run(&["--cluster-id", "abcd"]);
     assert!(!ok && err.contains("32 bytes"), "{err}");
+    // Offline, the expiry slot must be given explicitly.
+    let (ok, _, err) = cli(&[
+        "vault",
+        "message",
+        "--key",
+        &k,
+        "--nonce",
+        "7",
+        "--cluster",
+        "x1-localnet",
+        "transfer",
+        "--to",
+        to,
+        "--lamports",
+        "1000",
+    ]);
+    assert!(!ok && err.contains("--valid-until-slot"), "{err}");
+    // Cancel: empty payload, 98 bytes, tag 06.
+    let (ok, c, err) = cli(&[
+        "vault",
+        "message",
+        "--key",
+        &k,
+        "--nonce",
+        "7",
+        "--valid-until-slot",
+        "1000",
+        "--cluster",
+        "x1-localnet",
+        "cancel",
+    ]);
+    assert!(ok, "{err}");
+    assert_eq!(c.trim().len(), 196);
+    assert!(c.trim().ends_with("06"));
 }
 
 fn hex_of(b: &[u8]) -> String {
@@ -137,6 +181,8 @@ fn vault_message_validates_like_the_send_path() {
             "x1-localnet",
             "--nonce",
             "0",
+            "--valid-until-slot",
+            "9",
         ];
         a.extend_from_slice(action);
         cli(&a)
