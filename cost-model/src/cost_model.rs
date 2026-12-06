@@ -845,6 +845,8 @@ mod tests {
             SIGNATURE_COST + ED25519_VERIFY_STRICT_COST + 3 * MLDSA_VERIFY_COST
         );
         assert_eq!(MLDSA_VERIFY_COST, 14_400);
+        // The fee model (`enable_mldsa_fee_model`) charges the same amount.
+        assert_eq!(MLDSA_VERIFY_COST, x1_mldsa_program::MLDSA_VERIFY_COMPUTE_UNITS);
     }
 
     #[test]

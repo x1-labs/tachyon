@@ -102,6 +102,12 @@ use {solana_instruction::Instruction, std::fmt};
 
 solana_pubkey::declare_id!("MLDSASigVerify11111111111111111111111111111");
 
+/// Compute units charged per ML-DSA signature verified by the precompile
+/// (480 us x 30 CU/us, sized for ML-DSA-87). The cost model's
+/// `MLDSA_VERIFY_COST` and, once `enable_mldsa_fee_model` is active, the fee
+/// model both use this value.
+pub const MLDSA_VERIFY_COMPUTE_UNITS: u64 = 14_400;
+
 /// Size of the instruction header (`num_signatures` + padding byte).
 pub const SIGNATURE_OFFSETS_START: usize = 2;
 /// Serialized size of [`MlDsaSignatureOffsets`].

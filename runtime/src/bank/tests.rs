@@ -8949,6 +8949,7 @@ fn calculate_test_fee(message: &impl SVMMessage, fee_structure: &FeeStructure) -
             // exercising the currently-active mainnet fee behavior.
             enforce_minimum_transaction_fee: false,
             require_vote_submission_for_fee_exemption: false,
+            enable_mldsa_fee_model: false,
         },
     )
 }

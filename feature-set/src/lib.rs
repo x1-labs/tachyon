@@ -1739,6 +1739,15 @@ pub mod enable_mldsa_precompile {
     solana_pubkey::declare_id!("7SRDB38VRAiYsUmFEgroXDQPzvmRVouGbmyj7ms8ferb");
 }
 
+pub mod enable_mldsa_fee_model {
+    //! X1: price ML-DSA precompile transactions by what they consume. The
+    //! ML-DSA precompile is charged as a builtin at `MLDSA_VERIFY_COST` CU per
+    //! signature (instead of the 200,000-CU non-builtin default), and a v1
+    //! transaction's `TransactionConfig.compute_unit_limit` replaces the assumed
+    //! per-instruction cost of its non-builtin instructions.
+    solana_pubkey::declare_id!("6tdHgfQSqJRzetPr9VscMEWq5Ca7JV7Phfjr8QJJeNg1");
+}
+
 pub static FEATURE_NAMES: LazyLock<AHashMap<Pubkey, &'static str>> = LazyLock::new(|| {
     [
         (secp256k1_program_enabled::id(), "secp256k1 program"),
@@ -2839,6 +2848,10 @@ pub static FEATURE_NAMES: LazyLock<AHashMap<Pubkey, &'static str>> = LazyLock::n
         (
             enable_mldsa_precompile::id(),
             "X1: enable ML-DSA (FIPS 204) signature verification precompile",
+        ),
+        (
+            enable_mldsa_fee_model::id(),
+            "X1: ML-DSA fee model (per-signature precompile cost, honor v1 CU limit)",
         ),
     ]
     .iter()
