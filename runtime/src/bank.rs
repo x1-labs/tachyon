@@ -2951,39 +2951,42 @@ impl Bank {
             self.load_message_nonce_data(message, false)
                 .map(|(_nonce_address, nonce_data)| nonce_data.get_lamports_per_signature())
         })?;
-        if let SanitizedMessage::V1(v1) = message {
-            // A v1 (SIMD-0385) message carries its priority fee and compute-unit
-            // limit in its `TransactionConfig` header, not in compute-budget
-            // instructions. Price it the way `check_transactions` does (unset
-            // fields are 0), so RPC `getFeeForMessage` returns the fee the bank
-            // will actually charge.
-            let config = &v1.message.config;
-            return Some(solana_fee::calculate_fee_with_compute_unit_limit(
-                message,
-                self.fee_structure().lamports_per_signature,
-                config.priority_fee.unwrap_or(0),
-                Some(config.compute_unit_limit.unwrap_or(0)),
-                FeeFeatures::from(self.feature_set.as_ref()),
-            ));
-        }
         Some(self.get_fee_for_message_with_lamports_per_signature(message))
     }
 
+    /// The fee the bank charges for `message` (ignoring the blockhash).
+    ///
+    /// A v1 (SIMD-0385) message carries its priority fee and compute-unit
+    /// limit in its `TransactionConfig` header, not in compute-budget
+    /// instructions: it is priced the way `check_transactions` charges it
+    /// (unset fields are 0), never from compute-budget instructions.
     pub fn get_fee_for_message_with_lamports_per_signature(
         &self,
-        message: &impl SVMMessage,
+        message: &SanitizedMessage,
     ) -> u64 {
+        let fee_features = FeeFeatures::from(self.feature_set.as_ref());
+        let lamports_per_signature = self.fee_structure().lamports_per_signature;
+        if let SanitizedMessage::V1(v1) = message {
+            let config = &v1.message.config;
+            return solana_fee::calculate_fee_with_compute_unit_limit(
+                message,
+                lamports_per_signature,
+                config.priority_fee.unwrap_or(0),
+                Some(config.compute_unit_limit.unwrap_or(0)),
+                fee_features,
+            );
+        }
         let prioritization_fee = process_compute_budget_instructions(
-            message.program_instructions_iter(),
+            solana_svm_transaction::svm_message::SVMStaticMessage::program_instructions_iter(message),
             &self.feature_set,
         )
         .unwrap_or_default()
         .get_prioritization_fee();
         solana_fee::calculate_fee(
             message,
-            self.fee_structure().lamports_per_signature,
+            lamports_per_signature,
             prioritization_fee,
-            FeeFeatures::from(self.feature_set.as_ref()),
+            fee_features,
         )
     }
 

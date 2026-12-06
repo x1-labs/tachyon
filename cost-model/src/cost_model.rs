@@ -147,14 +147,14 @@ impl CostModel {
 
     /// Whether ML-DSA precompile signatures count toward the signature cost.
     ///
-    /// They are priced only once both `enable_mldsa_precompile` and
-    /// `enable_mldsa_fee_model` are active, the same condition under which the
-    /// fee model prices them. Until then a validator computes exactly the
-    /// block cost of a validator without ML-DSA support (where an instruction
-    /// to the ML-DSA program id carries no signature cost).
+    /// They are charged whenever `enable_mldsa_precompile` is active, i.e.
+    /// whenever validators actually verify them; this is independent of the
+    /// fee model (`enable_mldsa_fee_model` only changes the fee). Before the
+    /// precompile is active a validator computes exactly the block cost of a
+    /// validator without ML-DSA support (where an instruction to the ML-DSA
+    /// program id carries no signature cost).
     pub fn mldsa_signature_cost_enabled(feature_set: &FeatureSet) -> bool {
         feature_set.is_active(&agave_feature_set::enable_mldsa_precompile::id())
-            && feature_set.is_active(&agave_feature_set::enable_mldsa_fee_model::id())
     }
 
     /// Returns signature details and the total signature cost
@@ -851,21 +851,30 @@ mod tests {
                 start_hash,
             ));
 
-        // Both gates on: 14,400 CU per declared ML-DSA signature.
-        let tx_cost = CostModel::calculate_cost(&tx, &FeatureSet::all_enabled());
-        assert_eq!(tx_cost.num_mldsa_instruction_signatures(), 3);
-        assert_eq!(
-            tx_cost.signature_cost(),
-            SIGNATURE_COST + ED25519_VERIFY_STRICT_COST + 3 * MLDSA_VERIFY_COST
-        );
-
-        // Either gate off: the same cost as a validator without ML-DSA support.
-        for gate in [
-            agave_feature_set::enable_mldsa_precompile::id(),
-            agave_feature_set::enable_mldsa_fee_model::id(),
-        ] {
+        // Precompile on: 14,400 CU per declared ML-DSA signature, whether or
+        // not the fee model is active.
+        for fee_model in [true, false] {
             let mut feature_set = FeatureSet::all_enabled();
-            feature_set.deactivate(&gate);
+            if !fee_model {
+                feature_set.deactivate(&agave_feature_set::enable_mldsa_fee_model::id());
+            }
+            assert!(CostModel::mldsa_signature_cost_enabled(&feature_set));
+            let tx_cost = CostModel::calculate_cost(&tx, &feature_set);
+            assert_eq!(tx_cost.num_mldsa_instruction_signatures(), 3);
+            assert_eq!(
+                tx_cost.signature_cost(),
+                SIGNATURE_COST + ED25519_VERIFY_STRICT_COST + 3 * MLDSA_VERIFY_COST
+            );
+        }
+
+        // Precompile off (fee model on or off): the same cost as a validator
+        // without ML-DSA support.
+        for fee_model in [true, false] {
+            let mut feature_set = FeatureSet::all_enabled();
+            feature_set.deactivate(&agave_feature_set::enable_mldsa_precompile::id());
+            if !fee_model {
+                feature_set.deactivate(&agave_feature_set::enable_mldsa_fee_model::id());
+            }
             assert!(!CostModel::mldsa_signature_cost_enabled(&feature_set));
             let tx_cost = CostModel::calculate_cost(&tx, &feature_set);
             assert_eq!(
