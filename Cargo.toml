@@ -134,6 +134,7 @@ exclude = [
     "dev-bins",
     "programs/sbf",
     "svm/tests/example-programs",
+    "mldsa-program/verify-example",
 ]
 
 resolver = "2"
