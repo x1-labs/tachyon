@@ -122,3 +122,93 @@ fn vault_message_offline_with_cluster() {
 fn hex_of(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
+
+#[test]
+fn vault_message_validates_like_the_send_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let k = keygen(dir.path(), "k.json", "44");
+    let msg = |action: &[&str]| {
+        let mut a = vec![
+            "vault",
+            "message",
+            "--key",
+            &k,
+            "--cluster",
+            "x1-localnet",
+            "--nonce",
+            "0",
+        ];
+        a.extend_from_slice(action);
+        cli(&a)
+    };
+    let h = "11111111111111111111111111111112";
+    assert!(msg(&["set-policy", "--policy", "0"]).0);
+    assert!(msg(&["set-policy", "--policy", "1", "--hybrid-ed25519", h]).0);
+    let (ok, _, err) = msg(&["set-policy", "--policy", "7", "--hybrid-ed25519", h]);
+    assert!(!ok && err.contains("policy must be 0"), "{err}");
+    let (ok, _, err) = msg(&["set-policy", "--policy", "1"]);
+    assert!(!ok && err.contains("non-zero hybrid"), "{err}");
+    let mint = "So11111111111111111111111111111111111111112";
+    let (ok, _, err) = msg(&[
+        "transfer-token",
+        "--mint",
+        mint,
+        "--source",
+        h,
+        "--dest-ata",
+        h,
+        "--amount",
+        "1",
+    ]);
+    assert!(!ok && err.contains("must differ"), "{err}");
+}
+
+#[test]
+fn vault_actions_need_an_explicit_cluster_for_remote_rpc() {
+    let dir = tempfile::tempdir().unwrap();
+    let k = keygen(dir.path(), "k.json", "44");
+    let payer = dir.path().join("payer.json");
+    assert!(cli(&["ed25519-keygen", "--out", payer.to_str().unwrap()]).0);
+    // Refused before any RPC call (the host does not resolve).
+    let (ok, _, err) = cli(&[
+        "vault",
+        "transfer",
+        "--url",
+        "http://rpc.invalid:8899",
+        "--payer",
+        payer.to_str().unwrap(),
+        "--key",
+        &k,
+        "--to",
+        "11111111111111111111111111111112",
+        "--lamports",
+        "1",
+    ]);
+    assert!(!ok && err.contains("--cluster NAME is required"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn ed25519_keygen_force_sets_0600_before_writing() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("payer.json");
+    std::fs::write(&p, "x".repeat(4000)).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let ps = p.to_str().unwrap();
+    assert!(
+        !cli(&["ed25519-keygen", "--out", ps]).0,
+        "refuses without --force"
+    );
+    let (ok, out, err) = cli(&["ed25519-keygen", "--out", ps, "--force"]);
+    assert!(ok, "{err}");
+    assert_eq!(
+        std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    // Still a Solana CLI keypair file (64-byte JSON array), readable by --show.
+    let (ok, shown, _) = cli(&["ed25519-keygen", "--show", ps]);
+    assert!(ok && shown == out);
+    let arr: Vec<u8> = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+    assert_eq!(arr.len(), 64);
+}

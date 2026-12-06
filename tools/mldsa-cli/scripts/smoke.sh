@@ -6,7 +6,8 @@
 #
 # Sends: verify-send (positive), verify-send --tamper (must fail),
 # hybrid-send (positive), hybrid-send --tamper (must fail).
-# Appends one JSON object per tx to OUT_DIR/results.jsonl and prints a table.
+# Appends one JSON object per tx to OUT_DIR/results.jsonl; exits 1 if any
+# outcome differs from the expected one.
 # Keys are throwaway files created in OUT_DIR/keys (mode 0600, never printed).
 set -euo pipefail
 
@@ -43,17 +44,16 @@ if [ "$bal" -lt 100000000 ]; then
   echo "airdrop: $sig"
 fi
 
+. "$HERE/lib.sh"
 run() {
-  local label=$1; shift
+  local label=$1 expect=$2; shift 2
   local out
-  if out=$("$CLI" "$@" --url "$URL" --payer "$K/payer.json" --key "$K/mldsa.json" --json --skip-preflight 2>&1); then :; fi
-  local line
-  line=$(printf '%s\n' "$out" | grep '^{' | tail -1 || true)
-  if [ -z "$line" ]; then line=$(python3 -c 'import json,sys; print(json.dumps({"error": sys.argv[1]}))' "$out"); fi
-  python3 -c 'import json,sys; d=json.loads(sys.argv[2]); d["case"]=sys.argv[1]; d["url"]=sys.argv[3]; print(json.dumps(d))' "$label" "$line" "$URL" | tee -a "$OUT/results.jsonl"
+  out=$("$CLI" "$@" --url "$URL" --payer "$K/payer.json" --key "$K/mldsa.json" --json --skip-preflight 2>&1) || true
+  record "$label" "$expect" "$URL" "$out"
 }
 
-run verify-send          verify-send
-run verify-send-tampered verify-send --tamper
-run hybrid-send          hybrid-send --ed25519 "$K/ed.json" --msg-hex 78312d6d6c647361
-run hybrid-send-tampered hybrid-send --ed25519 "$K/ed.json" --msg-hex 78312d6d6c647361 --tamper
+run verify-send          ok   verify-send
+run verify-send-tampered fail verify-send --tamper
+run hybrid-send          ok   hybrid-send --ed25519 "$K/ed.json" --msg-hex 78312d6d6c647361
+run hybrid-send-tampered fail hybrid-send --ed25519 "$K/ed.json" --msg-hex 78312d6d6c647361 --tamper
+finish

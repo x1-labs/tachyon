@@ -175,36 +175,9 @@ impl MlDsaKeypair {
 
     /// Write a key file with mode 0600. Refuses to overwrite unless `force`.
     pub fn write(&self, path: &Path, force: bool) -> Result<()> {
-        let mut opts = fs::OpenOptions::new();
-        opts.write(true);
-        if force {
-            // No truncate here: tighten the mode of an existing file first,
-            // then empty it, so the secret is never written to a file that
-            // others can read.
-            opts.create(true);
-        } else {
-            opts.create_new(true);
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut file = opts
-            .open(path)
-            .with_context(|| format!("creating {} (use --force to overwrite)", path.display()))?;
-        // `mode` above only applies to newly created files.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(fs::Permissions::from_mode(0o600))
-                .with_context(|| format!("setting mode 0600 on {}", path.display()))?;
-        }
-        file.set_len(0)?;
         let mut text = serde_json::to_string_pretty(&self.to_json())?;
         text.push('\n');
-        file.write_all(text.as_bytes())?;
-        Ok(())
+        write_secret_file(path, text.as_bytes(), force)
     }
 }
 
@@ -242,6 +215,38 @@ pub fn verify(
         MlDsaParameterSet::MlDsa65 => inner::<MlDsa65>(public_key, message, context, signature),
         MlDsaParameterSet::MlDsa87 => inner::<MlDsa87>(public_key, message, context, signature),
     }
+}
+
+/// Write a secret (key file) with mode 0600. Refuses to overwrite unless
+/// `force`. With `force` an existing file is opened without truncation, its
+/// mode is set to 0600 on the open handle, and only then is it emptied and
+/// written, so the secret never sits in a file others can read.
+pub fn write_secret_file(path: &Path, contents: &[u8], force: bool) -> Result<()> {
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true);
+    if force {
+        opts.create(true);
+    } else {
+        opts.create_new(true);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts
+        .open(path)
+        .with_context(|| format!("creating {} (use --force to overwrite)", path.display()))?;
+    // `mode` above only applies to newly created files.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .with_context(|| format!("setting mode 0600 on {}", path.display()))?;
+    }
+    file.set_len(0)?;
+    file.write_all(contents)?;
+    Ok(())
 }
 
 #[cfg(test)]

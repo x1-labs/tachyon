@@ -221,14 +221,16 @@ enum VaultCmd {
         /// Nonce to sign (default with --url: the vault's current nonce).
         #[arg(long)]
         nonce: Option<u64>,
-        /// Cluster name the vault program was built with (e.g. x1-localnet);
-        /// cluster id = sha256("x1-mldsa-vault-cluster" || name).
-        #[arg(long, conflicts_with_all = ["cluster_id", "url"])]
+        /// Cluster to sign for (the name the vault program was built with,
+        /// e.g. x1-localnet); cluster id = sha256("x1-mldsa-vault-cluster" || name).
+        #[arg(long, conflicts_with = "cluster_id")]
         cluster: Option<String>,
-        /// Cluster id as 64 hex characters (as printed by `vault show`).
-        #[arg(long, conflicts_with = "url")]
+        /// Cluster id as 64 hex characters (offline use).
+        #[arg(long)]
         cluster_id: Option<String>,
-        /// RPC URL to read the cluster id (and nonce) from the vault account.
+        /// RPC URL: read the nonce (if --nonce is omitted) from the vault
+        /// account and refuse if the account's cluster id differs from the
+        /// selected one. The id is never taken from the account.
         #[arg(long)]
         url: Option<String>,
         #[command(subcommand)]
@@ -326,6 +328,12 @@ struct VaultTxArgs {
     /// Sign with this nonce instead of the on-chain one (replay test).
     #[arg(long)]
     nonce: Option<u64>,
+    /// Cluster you intend to sign for (the name the vault program was built
+    /// with, e.g. x1-mainnet). The signed cluster id is derived from it, and
+    /// the CLI refuses to sign if the vault account belongs to another
+    /// cluster. Required unless --url is a loopback address (then x1-localnet).
+    #[arg(long)]
+    cluster: Option<String>,
     #[command(flatten)]
     txo: TxArgs,
 }
@@ -371,6 +379,12 @@ enum ActionArgs {
 
 impl ActionArgs {
     fn to_action(&self, vault: &Pubkey) -> Result<VaultAction> {
+        let action = self.to_action_unchecked(vault)?;
+        action.validate()?;
+        Ok(action)
+    }
+
+    fn to_action_unchecked(&self, vault: &Pubkey) -> Result<VaultAction> {
         Ok(match self {
             Self::Transfer { to, lamports } => VaultAction::Transfer {
                 destination: *to,
@@ -585,17 +599,11 @@ fn run(cli: Cli) -> Result<()> {
                 return Ok(());
             }
             let out = out.expect("clap enforces --out");
-            if out.exists() && !force {
-                bail!("{} exists (use --force to overwrite)", out.display());
-            }
             let kp = Keypair::new();
-            solana_keypair::write_keypair_file(&kp, &out)
-                .map_err(|e| anyhow!("writing {}: {e}", out.display()))?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o600))?;
-            }
+            // Solana CLI keypair format (JSON array of 64 bytes), written with
+            // mode 0600 set before any secret byte lands in the file.
+            let json = serde_json::to_string(&kp.to_bytes().to_vec())?;
+            x1_mldsa_cli::key::write_secret_file(&out, json.as_bytes(), force)?;
             println!("{}", kp.pubkey());
         }
         Cmd::Pubkey { key, base64 } => {
@@ -753,6 +761,55 @@ fn run(cli: Cli) -> Result<()> {
     Ok(())
 }
 
+/// The cluster to sign for: `--cluster`, or `x1-localnet` when the RPC URL is
+/// a loopback address. Anything else must name the cluster explicitly; the id
+/// stored in the vault account is never used to choose it.
+fn resolve_cluster(cluster: Option<String>, url: &str) -> Result<String> {
+    if let Some(c) = cluster {
+        ensure!(!c.is_empty(), "--cluster must not be empty");
+        return Ok(c);
+    }
+    let host = url
+        .split("://")
+        .nth(1)
+        .unwrap_or(url)
+        .split(['/', '?'])
+        .next()
+        .unwrap_or("");
+    let host = host.rsplit_once(':').map_or(host, |(h, _)| h);
+    if matches!(host, "127.0.0.1" | "localhost" | "[::1]") {
+        eprintln!(
+            "signing for cluster x1-localnet (loopback RPC; pass --cluster to choose another)"
+        );
+        return Ok("x1-localnet".to_string());
+    }
+    bail!(
+        "--cluster NAME is required to sign for a non-local RPC ({url}), e.g. --cluster x1-mainnet"
+    )
+}
+
+/// A hybrid-policy vault needs its stored Ed25519 key to co-sign: refuse
+/// (instead of sending a transaction that must fail) unless the fee payer or
+/// `--hybrid` is that key, and reject a `--hybrid` that is a different key.
+fn check_hybrid_signer(state: &VaultAccount, payer: &Pubkey, hybrid: Option<Pubkey>) -> Result<()> {
+    if state.policy != vault::Policy::Hybrid as u8 {
+        return Ok(());
+    }
+    let want = state.hybrid_ed25519;
+    if let Some(h) = hybrid {
+        ensure!(
+            h == want,
+            "--hybrid is {h}, but the vault's hybrid co-signer is {want}"
+        );
+        return Ok(());
+    }
+    ensure!(
+        *payer == want,
+        "the vault policy is hybrid: pass --hybrid <keypair for {want}> (or use it as --payer)"
+    );
+    Ok(())
+}
+
 /// 32-byte cluster id from 64 hex characters.
 fn parse_cluster_id(h: &str) -> Result<[u8; 32]> {
     decode_hex("cluster-id", h)?
@@ -790,10 +847,6 @@ fn check_vault_owner(vault: &Pubkey, owner: &Pubkey) -> Result<()> {
     Ok(())
 }
 
-fn fetch_vault(client: &RpcClient, vault: &Pubkey) -> Result<VaultAccount> {
-    VaultAccount::unpack(&fetch_vault_account(client, vault)?.data)
-}
-
 /// Shared path of Transfer / TransferToken / RotateKey / SetPolicy.
 fn vault_action(
     va: VaultTxArgs,
@@ -801,30 +854,31 @@ fn vault_action(
     action: VaultAction,
     extra_hybrid: Option<Keypair>,
 ) -> Result<()> {
+    action.validate()?;
     let key = MlDsaKeypair::read(&va.key)?;
     let vault = vault_address_for(&key, va.vault)?;
+    let cluster = resolve_cluster(va.cluster.clone(), &va.net.url)?;
     let client = rpc(&va.net.url);
-    let state = fetch_vault(&client, &vault)?;
+    let acc = fetch_vault_account(&client, &vault)?;
+    // Derived from the selected cluster; refuses if the account disagrees.
+    let cluster_id = vault::signing_cluster_id(&acc.data, &cluster)?;
+    let state = VaultAccount::unpack(&acc.data)?;
     if state.mldsa_pubkey != key.public_key() {
         bail!(
             "--key is not the vault's current ML-DSA key (rotation {}); pass the rotated key",
             state.rotation
         );
     }
-    let nonce = va.nonce.unwrap_or(state.nonce);
-    let message = vault::vault_signed_message(&state.cluster_id, &vault, nonce, &action);
-    let signature = key.sign(&message, b"")?;
-
+    let payer_pubkey = read_payer(&va.net.payer)?.pubkey();
     let mut hybrid = Vec::new();
     if let Some(p) = &va.hybrid {
         hybrid.push(read_payer(p)?);
-    } else if state.policy == vault::Policy::Hybrid as u8 {
-        eprintln!(
-            "warning: vault policy is hybrid; pass --hybrid <keypair for {}>",
-            state.hybrid_ed25519
-        );
     }
+    check_hybrid_signer(&state, &payer_pubkey, hybrid.first().map(|k| k.pubkey()))?;
     hybrid.extend(extra_hybrid);
+    let nonce = va.nonce.unwrap_or(state.nonce);
+    let message = vault::vault_signed_message(&cluster_id, &vault, nonce, &action);
+    let signature = key.sign(&message, b"")?;
     let hybrid_refs: Vec<&Keypair> = hybrid.iter().collect();
     let hybrid_keys: Vec<Pubkey> = hybrid.iter().map(|k| k.pubkey()).collect();
     let opts = va.txo.options(VAULT_CU, VAULT_LOADED);
@@ -911,17 +965,35 @@ fn vault_cmd(cmd: VaultCmd) -> Result<()> {
         } => {
             let kp = MlDsaKeypair::read(&key)?;
             let pda = vault_address_for(&kp, vault)?;
+            let action = action.to_action(&pda)?;
             let (cid, nonce) = match (cluster, cluster_id, url) {
                 (Some(name), None, None) => (vault::cluster_id(&name), nonce),
                 (None, Some(h), None) => (parse_cluster_id(&h)?, nonce),
-                (None, None, Some(url)) => {
-                    let state = fetch_vault(&rpc(&url), &pda)?;
-                    (state.cluster_id, Some(nonce.unwrap_or(state.nonce)))
+                (name, hex, Some(url)) => {
+                    let acc = fetch_vault_account(&rpc(&url), &pda)?;
+                    let state = VaultAccount::unpack(&acc.data)?;
+                    let cid = match (name, hex) {
+                        (_, Some(h)) => {
+                            let cid = parse_cluster_id(&h)?;
+                            ensure!(
+                                cid == state.cluster_id,
+                                "refusing to sign: --cluster-id differs from the vault's stored cluster id {}",
+                                hex::encode(state.cluster_id)
+                            );
+                            cid
+                        }
+                        (name, None) => {
+                            vault::signing_cluster_id(&acc.data, &resolve_cluster(name, &url)?)?
+                        }
+                    };
+                    (cid, Some(nonce.unwrap_or(state.nonce)))
                 }
-                _ => bail!("give one of --cluster NAME, --cluster-id HEX or --url URL"),
+                _ => bail!(
+                    "give --cluster NAME or --cluster-id HEX (offline), optionally with --url URL"
+                ),
             };
             let nonce = nonce.ok_or_else(|| anyhow!("--nonce is required without --url"))?;
-            let m = vault::vault_signed_message(&cid, &pda, nonce, &action.to_action(&pda)?);
+            let m = vault::vault_signed_message(&cid, &pda, nonce, &action);
             println!("{}", hex::encode(m));
         }
         VaultCmd::Create {
@@ -1072,6 +1144,54 @@ fn vault_cmd(cmd: VaultCmd) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use {super::*, x1_mldsa_program::MlDsaParameterSet};
+
+    #[test]
+    fn cluster_selection() {
+        assert_eq!(
+            resolve_cluster(None, "http://127.0.0.1:38899").unwrap(),
+            "x1-localnet"
+        );
+        assert_eq!(
+            resolve_cluster(None, "http://localhost:8899/").unwrap(),
+            "x1-localnet"
+        );
+        assert!(resolve_cluster(None, "https://rpc.mainnet.x1.xyz").is_err());
+        assert!(resolve_cluster(None, "http://127.0.0.1.evil.example:8899").is_err());
+        assert_eq!(
+            resolve_cluster(Some("x1-mainnet".into()), "http://127.0.0.1:8899").unwrap(),
+            "x1-mainnet"
+        );
+        assert!(resolve_cluster(Some(String::new()), "http://127.0.0.1:8899").is_err());
+    }
+
+    #[test]
+    fn hybrid_signer_required_for_hybrid_vaults() {
+        let h = Pubkey::new_unique();
+        let payer = Pubkey::new_unique();
+        let mut st = VaultAccount {
+            version: 2,
+            parameter_set: 44,
+            policy: 0,
+            bump: 255,
+            nonce: 0,
+            rotation: 0,
+            hybrid_ed25519: Pubkey::default(),
+            mldsa_pubkey: vec![0; 1312],
+            seed_hash: [0; 32],
+            cluster_id: [0; 32],
+            cache_flags: 0x1f,
+        };
+        assert!(check_hybrid_signer(&st, &payer, None).is_ok());
+        st.policy = 1;
+        st.hybrid_ed25519 = h;
+        assert!(check_hybrid_signer(&st, &payer, None).is_err());
+        assert!(check_hybrid_signer(&st, &payer, Some(h)).is_ok());
+        assert!(check_hybrid_signer(&st, &payer, Some(Pubkey::new_unique())).is_err());
+        assert!(
+            check_hybrid_signer(&st, &h, None).is_ok(),
+            "payer is the hybrid key"
+        );
+    }
 
     #[test]
     fn vault_owner_check() {

@@ -77,6 +77,8 @@ export type VaultAction =
   | { type: 'SetPolicy'; policy: 0 | 1; hybridEd25519?: Address };
 
 export declare function vaultActionPayload(action: VaultAction): Uint8Array;
+/** Cluster id derived from `clusterName`; throws unless the vault account stores the same id. */
+export declare function signingClusterId(vaultData: Uint8Array, clusterName: string): Uint8Array;
 export declare function vaultSignedMessage(clusterId: Uint8Array, vault: Address, nonce: bigint | number, action: VaultAction): Uint8Array;
 
 /** Vault account, version 2. */
@@ -181,8 +183,12 @@ export declare function vaultInstruction(o: {
   feePayer: Address; vault: Address; action: VaultAction; signature?: Uint8Array | null; hybridSigners?: Address[];
 }): Instruction;
 export declare function buildVaultActionTx(o: {
-  payer: Uint8Array; keypair: MlDsaKeypair; vault: Address; nonce: bigint | number; action: VaultAction;
-  clusterId: Uint8Array; hybrid?: Uint8Array[]; recentBlockhash: Address; config?: V1Config;
+  payer: Uint8Array; keypair: MlDsaKeypair; vault: Address; nonce?: bigint | number; action: VaultAction;
+  /** Name of the cluster you mean to sign for, e.g. 'x1-mainnet'. */
+  cluster: string;
+  /** Vault account data; must belong to `cluster`. */
+  vaultData: Uint8Array;
+  hybrid?: Uint8Array[]; recentBlockhash: Address; config?: V1Config;
 }): SignedTx;
 export declare const NATIVE_AUTH_PROGRAM_ID: string;
 export declare const NATIVE_SIGNING_CONTEXT: Uint8Array;

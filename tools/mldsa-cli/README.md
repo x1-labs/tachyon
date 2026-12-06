@@ -55,13 +55,14 @@ mldsa-cli hybrid-send --url http://127.0.0.1:18899 --key mldsa-key.json --ed2551
 mldsa-cli vault create   --url http://127.0.0.1:38899 --payer payer.json --key mldsa-key.json [--fund LAMPORTS]
 mldsa-cli vault prepare  --url http://127.0.0.1:38899 --payer payer.json --key mldsa-key.json [--vault ADDR]  # after create / rotate
 mldsa-cli vault show     --url http://127.0.0.1:38899 --key mldsa-key.json [--vault ADDR]
-mldsa-cli vault transfer --url .. --payer payer.json --key mldsa-key.json --to <PUBKEY> --lamports N
+mldsa-cli vault transfer --url .. --cluster x1-mainnet --payer payer.json --key mldsa-key.json --to <PUBKEY> --lamports N
 mldsa-cli vault transfer-token --url .. --payer payer.json --key mldsa-key.json --mint <MINT> \
     --dest-ata <TOKEN ACCOUNT> --amount N [--token-program ..] [--source <vault token account, default: vault ATA>]
 mldsa-cli vault rotate   --url .. --payer payer.json --key old.json --new-key new.json
 mldsa-cli vault set-policy --url .. --payer payer.json --key mldsa-key.json --policy 1 --new-hybrid ed.json
 mldsa-cli vault message  --key mldsa-key.json --cluster x1-localnet --nonce 0 transfer --to <PUBKEY> --lamports 1000   # bytes to sign (hex)
-#   or --cluster-id <64 hex> (offline), or --url URL (reads cluster id and nonce from the vault account)
+#   or --cluster-id <64 hex> (offline). Add --url URL to read the nonce and refuse if the vault's stored
+#   cluster id differs from the selected one (--cluster is then required unless the URL is a loopback address)
 
 # Native ML-DSA accounts (enable_mldsa_accounts)
 mldsa-cli account airdrop  --url http://127.0.0.1:48899 --key mldsa-key.json --lamports 1000000000
@@ -96,15 +97,20 @@ build it and prints how many bytes it is over.
 ## Vault commands
 
 The CLI speaks **vault v2** (`pq-vault/notes/vault-ix.md`, agent C's round-2 program; v1 accounts and signatures are
-not accepted by that program). All vault actions read the vault account over RPC to get the nonce, the current key and
-the cluster id. They refuse to run if `--key` is not the key stored in the vault, or if the account is not owned by the
-vault program. They sign the message
+not accepted by that program). All vault actions read the vault account over RPC to get the nonce and the current
+key. They refuse to run if `--key` is not the key stored in the vault, if the account is not owned by the vault
+program, if the vault belongs to another cluster than `--cluster`, or if the vault policy is hybrid and neither the
+payer nor `--hybrid` is the stored co-signer. They sign the message
 `b"x1-mldsa-vault-v2" || cluster_id || vault || nonce || tag || payload` with an empty context and send it in
 **inline** mode, where the 2420-byte signature sits inside the vault instruction.
 
 - **Cluster binding:** `cluster_id = sha256("x1-mldsa-vault-cluster" || name)` for the cluster name the vault program
   was built with (`x1-localnet` for localnet builds). `Create` stores it in the vault account (bytes 1396..1428 for
   ML-DSA-44); `vault show` prints it and its name when known. A signature for one cluster does not verify on another.
+  The id that is signed is **derived locally from `--cluster NAME`**, never taken from the account: an RPC node that
+  is hostile or points at another cluster could otherwise obtain a signature valid there. `--cluster` is required
+  for every signing command unless `--url` is a loopback address (then it defaults to `x1-localnet`), and the CLI
+  refuses to sign if the vault's stored id differs.
 - **Token transfers:** the signed `TransferToken` payload is `token_program || mint || source || dest || amount`, so
   the debited vault token account (`--source`, default the vault's ATA) is signed. `source == dest` is refused.
 - Account v2: `cache_flags` at byte 1428, full size 21976 (5592..21976 while `Prepare` is pending).

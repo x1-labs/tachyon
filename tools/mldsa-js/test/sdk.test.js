@@ -162,7 +162,10 @@ test('vault v2 account layout', async () => {
   assert.equal(head.length, 1432);
   assert.equal(vaultMinLen(1312), 5592);
   assert.equal(vaultFullLen(1312), 21976);
-  for (const len of [1432, 5592, 10240, 21976]) {
+  assert.throws(() => decodeVaultAccount(head), /outside 5592/);
+  const p65 = new Uint8Array(21976); p65.set(head); p65[1] = 65;
+  assert.throws(() => decodeVaultAccount(p65), /ML-DSA-44 only/);
+  for (const len of [5592, 10240, 21976]) {
     const d = new Uint8Array(len);
     d.set(head);
     const v = decodeVaultAccount(d);
@@ -173,9 +176,9 @@ test('vault v2 account layout', async () => {
     assert.equal(v.cacheFlags, 0x1f);
     assert.equal(vaultCacheFlags(d), 0x1f);
   }
-  assert.throws(() => decodeVaultAccount(new Uint8Array(21977).fill(0).map((_, i) => head[i] ?? 0)), /longer than/);
-  assert.throws(() => decodeVaultAccount(head.slice(0, 1428)), /too short/);
-  const v1 = Uint8Array.from(head);
+  assert.throws(() => decodeVaultAccount(new Uint8Array(21977).fill(0).map((_, i) => head[i] ?? 0)), /outside/);
+  assert.throws(() => decodeVaultAccount(head.slice(0, 1428)), /outside/);
+  const v1 = new Uint8Array(5592); v1.set(head);
   v1[0] = 1;
   assert.throws(() => decodeVaultAccount(v1), /version 1/);
   assert.equal(vaultCacheFlags(v1), null);
@@ -237,7 +240,8 @@ test('inline vault transfer tx is byte-identical to Rust mldsa-cli', async () =>
   const tx = buildVaultActionTx({
     payer,
     keypair: kp,
-    clusterId: clusterIdFn('x1-localnet'),
+    cluster: 'x1-localnet',
+    vaultData: vaultAccountData({ pk: kp.publicKey, cid: clusterIdFn('x1-localnet') }),
     vault: kp.vaultAddress().address,
     nonce: 7n,
     action,
@@ -379,7 +383,8 @@ test('N-2: vault and native derivations are ML-DSA-44 only', async () => {
   // Raw helper for vectors keeps working for any input.
   assert.equal(typeof nativeAddressGrindUnchecked(65, k65.publicKey).address, 'string');
   const payer = new Uint8Array(32).fill(1);
-  const args = { payer, clusterId: new Uint8Array(32), vault: k44.vaultAddress().address, nonce: 0n, recentBlockhash: BLOCKHASH,
+  const args = { payer, cluster: 'x1-localnet', vaultData: vaultAccountData({ pk: k44.publicKey, cid: (await import('../src/index.js')).clusterId('x1-localnet') }),
+    vault: k44.vaultAddress().address, nonce: 0n, recentBlockhash: BLOCKHASH,
     action: { type: 'Transfer', destination: bs58encode(new Uint8Array(32).fill(3)), lamports: 1n } };
   assert.throws(() => buildVaultActionTx({ ...args, keypair: k65 }), /ML-DSA-44 keys only/);
   assert.ok(buildVaultActionTx({ ...args, keypair: k44 }).size > 0);
@@ -463,4 +468,49 @@ test('N-6: JS CLI rejects a flag without a value (no silent 1-lamport transfer)'
   assert.deepEqual([JSON.parse(kg.stdout).vault, JSON.parse(kg.stdout).native], [null, null]);
   const ad = JSON.parse((await run(['addresses', '--key', k65])).stdout);
   assert.deepEqual([ad.vault, ad.native], [null, null]);
+});
+
+function vaultAccountData({ pk, cid, policy = 0, hybrid = new Uint8Array(32), nonce = 0n, len = 21976 }) {
+  const d = new Uint8Array(len);
+  d.set(concatBytes(Uint8Array.of(2, 44, policy, 255), u64le(nonce), u64le(0), hybrid, pk,
+    new Uint8Array(32).fill(6), cid, Uint8Array.of(0x1f, 0, 0, 0)));
+  return d;
+}
+
+test('F-1: vault signing derives the cluster id locally and refuses a mismatch', async () => {
+  const { buildVaultActionTx, signingClusterId, clusterId: cidOf } = await import('../src/index.js');
+  const kp = new MlDsaKeypair(44, SEED);
+  const vault = kp.vaultAddress().address;
+  const local = vaultAccountData({ pk: kp.publicKey, cid: cidOf('x1-localnet') });
+  const main = vaultAccountData({ pk: kp.publicKey, cid: cidOf('x1-mainnet') });
+  assert.deepEqual(signingClusterId(local, 'x1-localnet'), cidOf('x1-localnet'));
+  assert.throws(() => signingClusterId(main, 'x1-testnet'), /refusing to sign.*"x1-mainnet"/);
+  assert.throws(() => signingClusterId(vaultAccountData({ pk: kp.publicKey, cid: new Uint8Array(32).fill(7) }), 'x1-localnet'), /<unknown name>/);
+  assert.throws(() => signingClusterId(local), TypeError);
+  const base = { payer, keypair: kp, vault, recentBlockhash: BLOCKHASH,
+    action: { type: 'Transfer', destination: bs58encode(new Uint8Array(32).fill(3)), lamports: 1n } };
+  // A hostile RPC serving the mainnet vault to a wallet that means testnet: no signature is produced.
+  assert.throws(() => buildVaultActionTx({ ...base, cluster: 'x1-testnet', vaultData: main }), /refusing to sign/);
+  assert.throws(() => buildVaultActionTx({ ...base, clusterId: cidOf('x1-mainnet'), vaultData: main }), /not `clusterId`/);
+  assert.throws(() => buildVaultActionTx({ ...base, vaultData: local }), /cluster name/);
+  const tx = buildVaultActionTx({ ...base, cluster: 'x1-mainnet', vaultData: main });
+  assert.ok(tx.size > 0);
+  // Wrong ML-DSA key for the vault.
+  const other = vaultAccountData({ pk: new MlDsaKeypair(44, new Uint8Array(32).fill(9)).publicKey, cid: cidOf('x1-localnet') });
+  assert.throws(() => buildVaultActionTx({ ...base, cluster: 'x1-localnet', vaultData: other }), /current ML-DSA key/);
+});
+
+test('F-4: hybrid-policy vault needs its co-signer', async () => {
+  const { buildVaultActionTx, clusterId: cidOf } = await import('../src/index.js');
+  const { ed25519 } = await import('@noble/curves/ed25519.js');
+  const kp = new MlDsaKeypair(44, SEED);
+  const h = new Uint8Array(32).fill(4);
+  const hPub = ed25519.getPublicKey(h);
+  const data = vaultAccountData({ pk: kp.publicKey, cid: cidOf('x1-localnet'), policy: 1, hybrid: hPub });
+  const base = { payer, keypair: kp, cluster: 'x1-localnet', vaultData: data, vault: kp.vaultAddress().address, recentBlockhash: BLOCKHASH,
+    action: { type: 'Transfer', destination: bs58encode(new Uint8Array(32).fill(3)), lamports: 1n } };
+  assert.throws(() => buildVaultActionTx(base), /policy is hybrid/);
+  assert.throws(() => buildVaultActionTx({ ...base, hybrid: [new Uint8Array(32).fill(5)] }), /not the vault's hybrid co-signer/);
+  assert.ok(buildVaultActionTx({ ...base, hybrid: [h] }).size > 0);
+  assert.ok(buildVaultActionTx({ ...base, payer: h }).size > 0, 'payer is the co-signer');
 });

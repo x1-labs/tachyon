@@ -370,8 +370,8 @@ export function nativeAddress(parameterSet, mldsaPubkey) {
 // ------------------------------------------------------------ vault message
 
 /**
- * `b"x1-mldsa-vault-v1" || vault (32) || nonce (u64 le) || tag (u8) || payload`.
- * `action` is one of:
+ * Payload of a vault action (the part after the tag in the v2 signed message,
+ * see `vaultSignedMessage`). `action` is one of:
  *   { type: 'Transfer', destination, lamports }
  *   { type: 'TransferToken', tokenProgram, mint, source, destAta, amount }  (source = vault-owned token account, signed)
  *   { type: 'RotateKey', newParameterSet, newMldsaPubkey }
@@ -436,8 +436,11 @@ function requireSource(action) {
 /**
  * Vault v2 signed message:
  * `"x1-mldsa-vault-v2" || clusterId (32) || vault (32) || nonce (u64 le) || tag (u8) || payload`.
- * `clusterId` is the 32 bytes stored in the vault account
- * (`decodeVaultAccount(data).clusterId`), or `clusterId(name)` offline.
+ * `clusterIdBytes` must be derived locally from the cluster you mean to sign
+ * for: `signingClusterId(vaultData, name)` when you have the account (it
+ * refuses on mismatch), or `clusterId(name)` offline. Never pass the id read
+ * from the account: a hostile or misconfigured RPC could serve the vault of
+ * another cluster and obtain a signature valid there.
  */
 export function vaultSignedMessage(clusterIdBytes, vault, nonce, action) {
   if (!(clusterIdBytes instanceof Uint8Array) || clusterIdBytes.length !== 32) {
@@ -465,14 +468,17 @@ export const vaultFullLen = (pkLen) => 52 + pkLen + 68 + 64 + 4096 + 16384;
  * | 52 pubkey(N) | 52+N seed_hash(32) | 84+N cluster_id(32) | 116+N cache_flags | 117+N reserved(3) | key cache.
  */
 export function decodeVaultAccount(data) {
+  if (!(data instanceof Uint8Array)) throw new TypeError('vault account data must be a Uint8Array');
   if (data.length < 52) throw new Error('vault account too short');
   if (data[0] !== VAULT_ACCOUNT_VERSION) {
     throw new Error(`unsupported vault account version ${data[0]} (this SDK speaks vault v${VAULT_ACCOUNT_VERSION})`);
   }
-  const p = paramInfo(data[1]);
-  const n = p.publicKeySize;
-  if (data.length < 52 + n + 68) throw new Error('vault account too short for its public key, seed hash and cluster id');
-  if (data.length > vaultFullLen(n)) throw new Error(`vault account longer than a v2 vault (${data.length} > ${vaultFullLen(n)})`);
+  // Same acceptance as the program's VaultView::new: ML-DSA-44, 5592..=21976 bytes.
+  if (data[1] !== 44) throw new Error(`unsupported vault parameter set ${data[1]} (the vault program supports ML-DSA-44 only)`);
+  const n = paramInfo(44).publicKeySize;
+  if (data.length < vaultMinLen(n) || data.length > vaultFullLen(n)) {
+    throw new Error(`vault account data length ${data.length} outside ${vaultMinLen(n)}..=${vaultFullLen(n)} (not an initialized v2 vault)`);
+  }
   const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
   return {
     version: data[0],
@@ -487,6 +493,24 @@ export function decodeVaultAccount(data) {
     clusterId: data.slice(84 + n, 116 + n),
     cacheFlags: data[116 + n],
   };
+}
+
+/**
+ * The cluster id to sign with: derived locally from `clusterName` (the
+ * cluster you mean to act on) and returned only if it equals the id stored in
+ * the vault account `vaultData`. Throws otherwise. Mirrors agent C's Rust
+ * `instruction::signing_cluster_id`.
+ */
+export function signingClusterId(vaultData, name) {
+  if (typeof name !== 'string' || name === '') throw new TypeError('cluster name must be a non-empty string');
+  const expected = clusterId(name);
+  const stored = decodeVaultAccount(vaultData).clusterId;
+  if (compareBytes(stored, expected) !== 0) {
+    const known = clusterName(stored);
+    throw new Error(`refusing to sign: the vault belongs to cluster ${known ? JSON.stringify(known) : '<unknown name>'} (${toHex(stored)}), `
+      + `not the selected cluster ${JSON.stringify(name)} (${toHex(expected)})`);
+  }
+  return expected;
 }
 
 /** Encode a registered ML-DSA pubkey account (8-byte header + key). */
@@ -833,15 +857,28 @@ export function vaultInstruction({ feePayer, vault, action, signature, hybridSig
 }
 
 /**
- * Sign and build an inline-mode vault action tx. `clusterId` and `nonce`
- * come from the vault account (decodeVaultAccount(...)). `hybrid` are Ed25519
- * seeds/keypairs that co-sign (hybrid policy / SetPolicy).
+ * Sign and build an inline-mode vault action tx. `cluster` is the name of the
+ * cluster you mean to act on (e.g. 'x1-mainnet'); `vaultData` is the vault
+ * account data (`await rpc.getAccountData(vault)`). The signed cluster id is
+ * derived from `cluster`, and this throws if the account belongs to another
+ * cluster, if `keypair` is not the vault's key, or if a hybrid-policy vault
+ * lacks its co-signer. `nonce` defaults to the account's. `hybrid` are
+ * Ed25519 seeds/keypairs that co-sign (hybrid policy / SetPolicy).
  */
-export function buildVaultActionTx({ payer, keypair, clusterId: cid, vault, nonce, action, hybrid = [], recentBlockhash, config = VAULT_V1_CONFIG }) {
+export function buildVaultActionTx({ payer, keypair, cluster, vaultData, vault, nonce, action, hybrid = [], recentBlockhash, config = VAULT_V1_CONFIG, ...rest }) {
+  if ('clusterId' in rest) throw new TypeError('buildVaultActionTx takes `cluster` (a name) and `vaultData`, not `clusterId`');
   if (keypair.parameterSet !== 44) throw new Error(`the vault program supports ML-DSA-44 keys only (got ML-DSA-${keypair.parameterSet})`);
+  const cid = signingClusterId(vaultData, cluster);
+  const acct = decodeVaultAccount(vaultData);
+  if (compareBytes(acct.mldsaPubkey, keypair.publicKey) !== 0) throw new Error('keypair is not the vault\'s current ML-DSA key');
   const payerPub = ed25519.getPublicKey(payer.slice(0, 32));
-  const signature = keypair.sign(vaultSignedMessage(cid, vault, nonce, action));
   const hybridPubs = hybrid.map((h) => ed25519.getPublicKey(h.slice(0, 32)));
+  if (acct.policy === 1) {
+    const want = acct.hybridEd25519;
+    if (hybridPubs.length > 0 && bs58encode(hybridPubs[0]) !== want) throw new Error(`hybrid[0] is not the vault's hybrid co-signer ${want}`);
+    if (hybridPubs.length === 0 && bs58encode(payerPub) !== want) throw new Error(`the vault policy is hybrid: pass the co-signer ${want} in hybrid (or as payer)`);
+  }
+  const signature = keypair.sign(vaultSignedMessage(cid, vault, nonce ?? acct.nonce, action));
   const ix = vaultInstruction({ feePayer: payerPub, vault, action, signature, hybridSigners: hybridPubs });
   const msg = compileV1Message(payerPub, [ix], recentBlockhash, config);
   const byKey = new Map([[bs58encode(payerPub), payer], ...hybrid.map((h, i) => [bs58encode(hybridPubs[i]), h])]);

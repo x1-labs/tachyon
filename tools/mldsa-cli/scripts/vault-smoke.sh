@@ -5,8 +5,11 @@
 #   tools/mldsa-cli/scripts/vault-smoke.sh [RPC_URL] [OUT_DIR]
 #
 # create+fund -> transfer -> replay (stale nonce, must fail) -> tampered sig
-# (must fail) -> rotate -> transfer with the new key (old key must fail).
-# Appends JSON lines to OUT_DIR/results.jsonl. Keys: OUT_DIR/keys (0600).
+# (must fail) -> wrong --cluster (must be refused before signing) -> rotate
+# -> transfer with the new key. Appends JSON lines to OUT_DIR/results.jsonl
+# and exits 1 if any outcome differs from the expected one. Keys:
+# OUT_DIR/keys (0600). CLUSTER (default x1-localnet) is the cluster name the
+# vault program was built with.
 set -euo pipefail
 URL=${1:-http://127.0.0.1:38899}
 OUT=${2:-$(pwd)/mldsa-vault-smoke}
@@ -29,27 +32,31 @@ for _ in $(seq 60); do
   { [ "$st" = confirmed ] || [ "$st" = finalized ]; } && break; sleep 1
 done
 
+. "$HERE/lib.sh"
+CL=(--cluster "${CLUSTER:-x1-localnet}")
 run() {
   local label=$1 expect=$2; shift 2
-  local out line
+  local out
   out=$("$CLI" "$@" --url "$URL" --payer "$K/payer.json" --json --skip-preflight 2>&1) || true
-  line=$(printf '%s\n' "$out" | grep '^{' | tail -1 || true)
-  [ -n "$line" ] || line=$(python3 -c 'import json,sys; print(json.dumps({"error": sys.argv[1]}))' "$out")
-  python3 -c 'import json,sys; d=json.loads(sys.argv[2]); d["case"]=sys.argv[1]; d["expect"]=sys.argv[3]; d["url"]=sys.argv[4]; print(json.dumps(d))' "$label" "$line" "$expect" "$URL" | tee -a "$OUT/results.jsonl"
+  record "$label" "$expect" "$URL" "$out"
 }
 
 run vault-create            ok   vault create --key "$K/vault-key.json" --fund 1000000000
 prep() {  # Prepare until the key cache is complete; one results row per tx
-  local label=$1; shift
-  "$CLI" vault prepare --url "$URL" --payer "$K/payer.json" --skip-preflight --json "$@" | while read -r line; do
-    python3 -c 'import json,sys; d=json.loads(sys.argv[2]); d["case"]=sys.argv[1]; d["expect"]="ok"; d["url"]=sys.argv[3]; print(json.dumps(d))' "$label" "$line" "$URL"
-  done | tee -a "$OUT/results.jsonl" || true
+  local label=$1 line; shift
+  local outs
+  outs=$("$CLI" vault prepare --url "$URL" --payer "$K/payer.json" --skip-preflight --json "$@" 2>&1) || true
+  printf '%s\n' "$outs" | grep -v '^{' >&2 || true
+  if ! printf '%s\n' "$outs" | grep -q '^{'; then record "$label" ok "$URL" "$outs"; return; fi
+  while read -r line; do record "$label" ok "$URL" "$line"; done < <(printf '%s\n' "$outs" | grep '^{')
 }
 prep vault-prepare --key "$K/vault-key.json"
-run vault-transfer          ok   vault transfer --key "$K/vault-key.json" --to "$DEST" --lamports 100000000
-run vault-transfer-replay   fail vault transfer --key "$K/vault-key.json" --to "$DEST" --lamports 100000000 --nonce 0
-run vault-transfer-tampered fail vault transfer --key "$K/vault-key.json" --to "$DEST" --lamports 100000000 --tamper
-run vault-rotate            ok   vault rotate --key "$K/vault-key.json" --new-key "$K/vault-key2.json"
+run vault-transfer          ok      vault transfer "${CL[@]}" --key "$K/vault-key.json" --to "$DEST" --lamports 100000000
+run vault-transfer-replay   fail    vault transfer "${CL[@]}" --key "$K/vault-key.json" --to "$DEST" --lamports 100000000 --nonce 0
+run vault-transfer-tampered fail    vault transfer "${CL[@]}" --key "$K/vault-key.json" --to "$DEST" --lamports 100000000 --tamper
+run vault-wrong-cluster     refused vault transfer --cluster x1-mainnet --key "$K/vault-key.json" --to "$DEST" --lamports 100000000
+run vault-rotate            ok      vault rotate "${CL[@]}" --key "$K/vault-key.json" --new-key "$K/vault-key2.json"
 prep vault-prepare-after-rotate --key "$K/vault-key2.json" --vault "$VAULT"
-run vault-transfer-newkey   ok   vault transfer --key "$K/vault-key2.json" --vault "$VAULT" --to "$DEST" --lamports 100000000
+run vault-transfer-newkey   ok      vault transfer "${CL[@]}" --key "$K/vault-key2.json" --vault "$VAULT" --to "$DEST" --lamports 100000000
 "$CLI" vault show --url "$URL" --key "$K/vault-key2.json" --vault "$VAULT"
+finish

@@ -32,6 +32,36 @@ pub fn cluster_id(cluster_name: &str) -> [u8; 32] {
         .into()
 }
 
+/// The cluster id to sign with: derived **locally** from `cluster_name` (the
+/// cluster the user selected) and returned only if it equals the id stored in
+/// the vault account `vault_data`. Mirrors agent C's
+/// `x1_mldsa_vault::instruction::signing_cluster_id`. Never sign with the id
+/// read from the account: an RPC node that is hostile or points at another
+/// cluster would otherwise obtain a signature valid on that other cluster.
+pub fn signing_cluster_id(vault_data: &[u8], cluster_name: &str) -> Result<[u8; 32]> {
+    let expected = cluster_id(cluster_name);
+    let stored = VaultAccount::unpack(vault_data)
+        .map_err(|e| anyhow::anyhow!("not an initialized v2 vault: {e:#}"))?
+        .cluster_id;
+    ensure!(
+        stored == expected,
+        "refusing to sign: the vault belongs to cluster {} ({}), not the selected cluster \
+         {cluster_name:?} ({}); check --url / --cluster",
+        cluster_name_of(&stored),
+        hex_id(&stored),
+        hex_id(&expected),
+    );
+    Ok(expected)
+}
+
+fn hex_id(id: &[u8; 32]) -> String {
+    id.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn cluster_name_of(id: &[u8; 32]) -> String {
+    cluster_name(id).map_or_else(|| "<unknown name>".to_string(), |n| format!("{n:?}"))
+}
+
 /// The known cluster name for an id, if any.
 pub fn cluster_name(id: &[u8; 32]) -> Option<&'static str> {
     KNOWN_CLUSTERS
@@ -96,6 +126,44 @@ pub enum VaultAction {
 }
 
 impl VaultAction {
+    /// The checks the vault program applies to the action's fields (shared by
+    /// the sending path and offline `vault message`): ML-DSA-44 rotation key,
+    /// policy 0/1 with a non-zero hybrid key for policy 1, token source !=
+    /// destination.
+    pub fn validate(&self) -> Result<()> {
+        match self {
+            Self::Transfer { .. } => {}
+            Self::TransferToken {
+                source, dest_ata, ..
+            } => ensure!(
+                source != dest_ata,
+                "TransferToken source and destination token accounts must differ"
+            ),
+            Self::RotateKey {
+                new_parameter_set,
+                new_mldsa_pubkey,
+            } => crate::derive::check_44_key(
+                "the vault program",
+                *new_parameter_set,
+                new_mldsa_pubkey,
+            )?,
+            Self::SetPolicy {
+                policy,
+                hybrid_ed25519,
+            } => {
+                ensure!(
+                    Policy::from_u8(*policy).is_some(),
+                    "policy must be 0 (ML-DSA only) or 1 (hybrid), got {policy}"
+                );
+                ensure!(
+                    *policy == 0 || *hybrid_ed25519 != Pubkey::default(),
+                    "policy 1 (hybrid) needs a non-zero hybrid Ed25519 key"
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// Action tag byte.
     pub fn tag(&self) -> u8 {
         match self {
@@ -149,10 +217,9 @@ impl VaultAction {
     }
 }
 
-/// The message an ML-DSA vault signature covers (v2):
+/// The message an ML-DSA vault signature covers (v2). `cluster_id` must be
+/// derived locally from the selected cluster ([`signing_cluster_id`]):
 /// `b"x1-mldsa-vault-v2" || cluster_id (32) || vault (32) || nonce (u64 le) || tag (u8) || payload`.
-/// `cluster_id` is the one stored in the vault account
-/// ([`VaultAccount::cluster_id`]).
 pub fn vault_signed_message(
     cluster_id: &[u8; 32],
     vault: &Pubkey,
@@ -245,19 +312,20 @@ impl VaultAccount {
             "unsupported vault account version {} (this client speaks vault v{VAULT_ACCOUNT_VERSION})",
             data[0]
         );
-        let Some(p) = MlDsaParameterSet::from_u8(data[1]) else {
-            bail!("unknown parameter set {}", data[1]);
-        };
-        let n = p.public_key_size();
+        // Same acceptance as the program's `VaultView::new`: ML-DSA-44 only,
+        // data length 5592..=21976 (tr + NTT(t1) cached, Â possibly pending).
+        ensure!(
+            data[1] == 44,
+            "unsupported vault parameter set {} (the vault program supports ML-DSA-44 only)",
+            data[1]
+        );
+        let n = MlDsaParameterSet::MlDsa44.public_key_size();
         let end = VAULT_ACCOUNT_HEADER + n;
         ensure!(
-            data.len() >= end + VAULT_ACCOUNT_TRAILER,
-            "vault account too short for its public key, seed hash and cluster id"
-        );
-        ensure!(
-            data.len() <= vault_full_len(n),
-            "vault account longer than a v2 vault ({} > {})",
+            (vault_min_len(n)..=vault_full_len(n)).contains(&data.len()),
+            "vault account data length {} outside {}..={} (not an initialized v2 vault)",
             data.len(),
+            vault_min_len(n),
             vault_full_len(n)
         );
         let u64_at = |o: usize| u64::from_le_bytes(data[o..o + 8].try_into().unwrap());
@@ -605,8 +673,12 @@ mod tests {
         assert_eq!(&head[20..52], &[8u8; 32]);
         assert_eq!(vault_min_len(1312), 5592);
         assert_eq!(vault_full_len(1312), 21976);
-        // Readers accept every length from 5592 (Prepare pending) to 21976.
-        for len in [1432, 5592, 10240, 21976] {
+        // Like the program's VaultView::new: 5592 (Prepare pending) ..= 21976.
+        assert!(
+            VaultAccount::unpack(&head).is_err(),
+            "1432 bytes is not a vault"
+        );
+        for len in [5592, 10240, 21976] {
             let mut d = head.clone();
             d.resize(len, 0);
             assert_eq!(VaultAccount::unpack(&d).unwrap(), acc);
@@ -616,8 +688,17 @@ mod tests {
         long.resize(21977, 0);
         assert!(VaultAccount::unpack(&long).is_err());
         assert!(VaultAccount::unpack(&head[..1428]).is_err());
+        let mut short = head.clone();
+        short.resize(5591, 0);
+        assert!(VaultAccount::unpack(&short).is_err());
+        // Only ML-DSA-44 vaults exist.
+        let mut p65 = head.clone();
+        p65.resize(21976, 0);
+        p65[1] = 65;
+        assert!(VaultAccount::unpack(&p65).is_err());
         // v1 accounts are rejected (the v2 program does not accept them).
         let mut v1 = head.clone();
+        v1.resize(5592, 0);
         v1[0] = 1;
         let e = VaultAccount::unpack(&v1).unwrap_err().to_string();
         assert!(e.contains("version 1"), "{e}");
@@ -683,6 +764,109 @@ mod tests {
         for (nonce, action, want) in cases {
             let m = vault_signed_message(&cid, &v, nonce, &action);
             assert_eq!(hex::encode(Sha256::digest(&m)), want, "{action:?}");
+        }
+    }
+
+    fn vault_data(cluster: &[u8; 32]) -> Vec<u8> {
+        let mut d = VaultAccount {
+            version: 2,
+            parameter_set: 44,
+            policy: 0,
+            bump: 255,
+            nonce: 0,
+            rotation: 0,
+            hybrid_ed25519: Pubkey::default(),
+            mldsa_pubkey: vec![5u8; 1312],
+            seed_hash: [6u8; 32],
+            cluster_id: *cluster,
+            cache_flags: 0x1f,
+        }
+        .pack();
+        d.resize(vault_full_len(1312), 0);
+        d
+    }
+
+    #[test]
+    fn signing_cluster_id_is_local_and_checked() {
+        let local = vault_data(&cluster_id("x1-localnet"));
+        assert_eq!(
+            signing_cluster_id(&local, "x1-localnet").unwrap(),
+            cluster_id("x1-localnet")
+        );
+        // An account from another cluster (e.g. served by a hostile RPC):
+        // refuse instead of signing with the stored id.
+        let main = vault_data(&cluster_id("x1-mainnet"));
+        let e = signing_cluster_id(&main, "x1-testnet")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("refusing to sign") && e.contains("x1-mainnet"),
+            "{e}"
+        );
+        let e = signing_cluster_id(&vault_data(&[7; 32]), "x1-localnet")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("<unknown name>"), "{e}");
+        assert!(signing_cluster_id(&local[..100], "x1-localnet").is_err());
+    }
+
+    #[test]
+    fn action_validation() {
+        let ok = [
+            VaultAction::Transfer {
+                destination: pk(1),
+                lamports: 1,
+            },
+            VaultAction::SetPolicy {
+                policy: 0,
+                hybrid_ed25519: Pubkey::default(),
+            },
+            VaultAction::SetPolicy {
+                policy: 1,
+                hybrid_ed25519: pk(2),
+            },
+            VaultAction::RotateKey {
+                new_parameter_set: 44,
+                new_mldsa_pubkey: vec![1; 1312],
+            },
+            VaultAction::TransferToken {
+                token_program: pk(1),
+                mint: pk(2),
+                source: pk(3),
+                dest_ata: pk(4),
+                amount: 1,
+            },
+        ];
+        for a in ok {
+            a.validate().unwrap();
+        }
+        let bad = [
+            VaultAction::SetPolicy {
+                policy: 7,
+                hybrid_ed25519: pk(2),
+            },
+            VaultAction::SetPolicy {
+                policy: 1,
+                hybrid_ed25519: Pubkey::default(),
+            },
+            VaultAction::RotateKey {
+                new_parameter_set: 65,
+                new_mldsa_pubkey: vec![1; 1952],
+            },
+            VaultAction::RotateKey {
+                new_parameter_set: 44,
+                new_mldsa_pubkey: vec![1; 1311],
+            },
+            VaultAction::TransferToken {
+                token_program: pk(1),
+                mint: pk(2),
+                source: pk(3),
+                dest_ata: pk(3),
+                amount: 1,
+            },
+        ];
+        for a in bad {
+            assert!(a.validate().is_err(), "{a:?}");
         }
     }
 

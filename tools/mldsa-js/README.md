@@ -28,9 +28,11 @@ kp.vaultAddress();   // { address, bump }: seeds [b"mldsa-vault", sha256(44 || p
 kp.nativeAddress();  // v2: first bump 255..0 with sha256("x1-mldsa-account-v2" || 44 || pk || bump) off the Ed25519 curve
 kp.sign(msg, ctx);   // pure ML-DSA, deterministic (pass { hedged: true } for the randomized variant)
 
-// What a vault action signature covers (vault v2: bound to the cluster id stored in the vault account):
-const acct = decodeVaultAccount(await rpc.getAccountData(vault));   // { nonce, clusterId, cacheFlags, ... }
-vaultSignedMessage(acct.clusterId, vault, acct.nonce, { type: 'Transfer', destination, lamports: 1000n });
+// What a vault action signature covers (vault v2: bound to a cluster id). The id is derived
+// locally from the cluster you choose; signingClusterId throws if the account is from another cluster.
+const data = await rpc.getAccountData(vault);
+const cid = signingClusterId(data, 'x1-mainnet');                 // never decodeVaultAccount(data).clusterId
+vaultSignedMessage(cid, vault, decodeVaultAccount(data).nonce, { type: 'Transfer', destination, lamports: 1000n });
 // offline: vaultSignedMessage(clusterId('x1-localnet'), vault, nonce, action)
 
 // v1 transactions (4096-byte SIMD-0385 format)
@@ -49,8 +51,9 @@ Low-level builders: `mldsaInstruction`, `ed25519InstructionReferencing`, `compil
 `compileV1Message` orders accounts the same way as `solana_message::v1::Message::try_compile`.
 
 Vault: `vaultCreateInstruction`, `vaultInstruction` (inline or precompile mode), and `buildVaultActionTx`. The last
-one signs an inline-mode action. You pass `clusterId` and `nonce` yourself, from `decodeVaultAccount(await
-rpc.getAccountData(vault))`. A `TransferToken` action carries `source` (the vault-owned token account, which is signed
+one signs an inline-mode action. You pass `cluster` (the name of the cluster you mean to act on) and `vaultData`
+(`await rpc.getAccountData(vault)`); it refuses if the account belongs to another cluster, if the key is not the
+vault's, or if a hybrid-policy vault lacks its co-signer. `nonce` defaults to the account's. A `TransferToken` action carries `source` (the vault-owned token account, which is signed
 and must differ from `destAta`); `associatedTokenAddress` finds the vault's ATA. The vault program and these builders
 accept ML-DSA-44 keys only. 
 
