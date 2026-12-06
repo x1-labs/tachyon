@@ -68,6 +68,15 @@ const CONNECTION_CLOSE_REASON_INVALID_STREAM: &[u8] = b"invalid_stream";
 /// `STOP_SENDING` error code for a stream dropped because its connection
 /// already had `max_large_transactions_in_flight_per_connection` large
 /// transactions in flight. The connection itself stays open.
+///
+/// The limit applies to every stream larger than `PACKET_DATA_SIZE` (1232
+/// bytes), whatever its size class and independently of `enable_tx_v1_8k`: it
+/// also covers the 1233..=4096-byte v1 transactions accepted since
+/// `enable_tx_v1`. The transaction in a stopped stream is dropped, not queued.
+/// A client sees the stop as a stream write error carrying code 6 (quinn
+/// `WriteError::Stopped(6)`); it should treat it as back-pressure and resend
+/// later or on another connection. Existing clients (`tpu-client-next`,
+/// `quic-client`) only count it as a generic stopped write.
 pub const STREAM_STOP_CODE_LARGE_TRANSACTION_LIMIT: u32 = 6;
 
 /// Total new connection counts per second. Heuristically taken from
@@ -753,7 +762,9 @@ async fn handle_connection<Q, C>(
                 // The stream is still active, continue reading.
                 Ok(StreamState::Receiving) => {}
                 // Too many large transactions in flight on this connection:
-                // drop this stream only and keep the connection.
+                // drop this stream (and the transaction in it) and keep the
+                // connection. The peer gets STOP_SENDING with code 6
+                // (`STREAM_STOP_CODE_LARGE_TRANSACTION_LIMIT`) and must resend.
                 Err(StreamError::LargeTransactionLimit) => {
                     let _ = stream.stop(STREAM_STOP_CODE_LARGE_TRANSACTION_LIMIT.into());
                     break;
@@ -2236,6 +2247,16 @@ pub mod test {
         stats: &StreamerStats,
         limiter: &LargeTransactionLimiter,
     ) -> Result<StreamState, StreamError> {
+        feed_stream_with_max(len, 8192, sender, stats, limiter)
+    }
+
+    fn feed_stream_with_max(
+        len: usize,
+        max_stream_data_bytes: u32,
+        sender: &Sender<PacketBatch>,
+        stats: &StreamerStats,
+        limiter: &LargeTransactionLimiter,
+    ) -> Result<StreamState, StreamError> {
         let mut accum = PacketAccumulator::new(Meta::default());
         let data = vec![7u8; len];
         for chunk in data.chunks(1200) {
@@ -2246,7 +2267,7 @@ pub mod test {
                 sender,
                 stats,
                 ConnectionPeerType::Unstaked,
-                8192,
+                max_stream_data_bytes,
                 limiter,
             )?;
         }
@@ -2257,7 +2278,7 @@ pub mod test {
             sender,
             stats,
             ConnectionPeerType::Unstaked,
-            8192,
+            max_stream_data_bytes,
             limiter,
         )
     }
@@ -2322,6 +2343,73 @@ pub mod test {
                 .load(Ordering::Relaxed),
             3
         );
+
+        // Dropping everything downstream releases every slot.
+        drop(receiver);
+        assert_eq!(limiter.in_flight(), 0);
+    }
+
+    /// F-5: the 1233..=4096-byte v1 class (the only large class while
+    /// `enable_tx_v1_8k` is off) goes through the same in-flight limit as 8 KiB
+    /// transactions, with a 4096-byte stream limit as well as with 8192.
+    #[test]
+    fn test_large_transaction_limit_covers_1233_to_4096_bytes_max_stream_4096() {
+        run_large_transaction_limit_covers_1233_to_4096_bytes(4096);
+    }
+
+    #[test]
+    fn test_large_transaction_limit_covers_1233_to_4096_bytes_max_stream_8192() {
+        run_large_transaction_limit_covers_1233_to_4096_bytes(8192);
+    }
+
+    fn run_large_transaction_limit_covers_1233_to_4096_bytes(max_stream_data_bytes: u32) {
+        let (sender, receiver) = unbounded();
+        let stats = StreamerStats::default();
+        let limiter = LargeTransactionLimiter::new(3);
+        let feed =
+            |len| feed_stream_with_max(len, max_stream_data_bytes, &sender, &stats, &limiter);
+
+        // PACKET_DATA_SIZE + 1, a mid-size and a 4096-byte transaction each
+        // take a slot.
+        for len in [PACKET_DATA_SIZE + 1, 2048, 4096] {
+            assert_matches!(feed(len), Ok(StreamState::Finished));
+        }
+        assert_eq!(limiter.in_flight(), 3);
+        assert_eq!(
+            stats
+                .total_large_transaction_streams
+                .load(Ordering::Relaxed),
+            3
+        );
+
+        // At the limit, the next one in this class is dropped (stop code 6 on
+        // the wire) even though it is only one byte over PACKET_DATA_SIZE ...
+        assert_eq!(
+            feed(PACKET_DATA_SIZE + 1).err(),
+            Some(StreamError::LargeTransactionLimit)
+        );
+        assert_eq!(
+            stats
+                .large_transaction_in_flight_limit_exceeded
+                .load(Ordering::Relaxed),
+            1
+        );
+        // ... while PACKET_DATA_SIZE and smaller still pass.
+        assert_matches!(feed(PACKET_DATA_SIZE), Ok(StreamState::Finished));
+        assert_eq!(limiter.in_flight(), 3);
+
+        // Releasing one packet downstream frees one slot for this class.
+        drop(receiver.try_recv().unwrap());
+        assert_eq!(limiter.in_flight(), 2);
+        if max_stream_data_bytes == 4096 {
+            // With a 4096-byte stream limit a 4097-byte stream is invalid
+            // (closes the connection), not a limiter drop, and the slot it
+            // took while growing is given back.
+            assert_eq!(feed(4097).err(), Some(StreamError::Invalid));
+            assert_eq!(limiter.in_flight(), 2);
+        }
+        assert_matches!(feed(4096), Ok(StreamState::Finished));
+        assert_eq!(limiter.in_flight(), 3);
 
         // Dropping everything downstream releases every slot.
         drop(receiver);
