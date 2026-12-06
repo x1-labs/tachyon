@@ -5,14 +5,16 @@
 //!   `[b"mldsa-vault", sha256(parameter_set || initial_mldsa_pubkey)]`. It holds
 //!   XNT directly (lamports) and can own SPL token accounts.
 //! * Every spending / admin action carries an ML-DSA signature over
-//!   `b"x1-mldsa-vault-v1" || vault || nonce || tag || payload` (see
-//!   [`instruction`]). The stored nonce increments on every authorized action,
-//!   so a signature can never be replayed.
+//!   `b"x1-mldsa-vault-v2" || cluster_id || vault || nonce || tag || payload`
+//!   (see [`instruction`]). The stored nonce increments on every authorized
+//!   action, so a signature can never be replayed; `cluster_id` (fixed at
+//!   build time, see [`CLUSTER_NAME`]) stops replay on another cluster.
 //! * The transaction fee payer is any throwaway Ed25519 key or relayer; it
 //!   holds no vault funds and has no authority over the vault.
 //! * `RotateKey` replaces the ML-DSA key; the address does not change.
 //! * Optional hybrid policy: when set, the configured Ed25519 key must also
-//!   sign the transaction.
+//!   sign the transaction, and the vault instruction must be a top-level
+//!   instruction (not a CPI, which would inherit the caller's signers).
 //!
 //! See [`state`] for the account layout and [`verify`] for how signatures
 //! are checked (built-in verifier, `sol_mldsa_verify` syscall, or precompile
@@ -23,6 +25,9 @@ pub mod instruction;
 pub mod mldsa44;
 pub mod state;
 pub mod verify;
+
+#[cfg(test)]
+mod processor_tests;
 
 use {
     error::VaultError,
@@ -36,13 +41,31 @@ use {
         program_error::ProgramError,
         pubkey::Pubkey,
         rent::Rent,
-        sysvar::Sysvar,
     },
     state::*,
     verify::{MODE_INLINE, MODE_PRECOMPILE},
 };
 
 solana_program::declare_id!("BRh9YB57t4HBQtUnyd8F1B24TLXVziexFdeoMnQ88cJm");
+
+/// Cluster this build is for (e.g. `x1-mainnet`, `x1-testnet`,
+/// `x1-localnet`). `Create` stores [`instruction::cluster_id`]`(CLUSTER_NAME)`
+/// in the vault and every signed message includes it, so a signature made on
+/// one cluster cannot be replayed on another one where the same program id
+/// and vault address exist. The genesis hash is not readable on chain, so the
+/// cluster is fixed when the program is built: SBF builds must set
+/// `X1_MLDSA_VAULT_CLUSTER` (the build fails otherwise); each cluster must
+/// use a distinct name. Host builds (tests, clients) default to `x1-localnet`.
+#[cfg(target_os = "solana")]
+pub const CLUSTER_NAME: &str = env!(
+    "X1_MLDSA_VAULT_CLUSTER",
+    "set X1_MLDSA_VAULT_CLUSTER (e.g. x1-mainnet, x1-testnet, x1-localnet) when building the vault"
+);
+#[cfg(not(target_os = "solana"))]
+pub const CLUSTER_NAME: &str = match option_env!("X1_MLDSA_VAULT_CLUSTER") {
+    Some(name) => name,
+    None => "x1-localnet",
+};
 
 /// Largest account a program may allocate through a CPI (and the largest
 /// growth of an account within one instruction).
@@ -84,6 +107,17 @@ fn account<'a, 'b>(
     i: usize,
 ) -> Result<&'a AccountInfo<'b>, ProgramError> {
     accounts.get(i).ok_or(ProgramError::NotEnoughAccountKeys)
+}
+
+fn rent() -> Result<Rent, ProgramError> {
+    #[cfg(not(test))]
+    {
+        use solana_program::sysvar::Sysvar;
+        Rent::get()
+    }
+    // Host unit tests: no runtime to read the sysvar from.
+    #[cfg(test)]
+    Ok(Rent::default())
 }
 
 // ---- system program instructions (bincode, hand-encoded) ----
@@ -163,7 +197,7 @@ fn process_create(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) ->
     // instructions.
     let full = account_size(parameter_set)?;
     let size = full.min(MAX_INITIAL_ALLOCATION);
-    let rent = Rent::get()?.minimum_balance(full);
+    let rent = rent()?.minimum_balance(full);
     let signer_seeds: &[&[u8]] = &[SEED_PREFIX, &seed, &[bump]];
     let infos = [payer.clone(), vault.clone(), system_program.clone()];
     if vault.lamports() == 0 {
@@ -198,6 +232,8 @@ fn process_create(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) ->
     d[OFF_PUBKEY..OFF_PUBKEY + pubkey.len()].copy_from_slice(pubkey);
     let seed_off = OFF_PUBKEY + pubkey.len();
     d[seed_off..seed_off + 32].copy_from_slice(&seed);
+    let cluster_off = off_cluster_id(pubkey.len());
+    d[cluster_off..cluster_off + 32].copy_from_slice(&cluster_id(CLUSTER_NAME));
     refresh_key_cache(&mut d, pubkey.len());
     msg!("mldsa-vault: created {}", vault.key);
     Ok(())
@@ -221,7 +257,10 @@ fn refresh_key_cache(d: &mut [u8], pk_len: usize) {
 
 /// Compute rows of the cached matrix Â for the stored key. `data = row_mask`
 /// (bit r = row r). Anyone may call it; the result depends only on the key
-/// already stored in the vault.
+/// already stored in the vault. If `tr`/`NTT(t1)` are missing (a vault
+/// created or rotated while the program ran the `syscall` build, which keeps
+/// no cache), they are computed first, so switching back to the built-in
+/// verifier only needs the usual `Prepare` calls.
 fn process_prepare(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
     let vault = account(accounts, 0)?;
     check_vault(program_id, vault)?;
@@ -242,6 +281,12 @@ fn process_prepare(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -
     {
         let flags = off_cache_flags(pk_len);
         let (head, cache) = d.split_at_mut(off_cache(pk_len));
+        if head[flags] & 1 == 0 {
+            // Any row bits are stale without bit 0 (refresh_key_cache always
+            // clears them together); start over for the stored key.
+            mldsa44::precompute_tr_t1(&head[OFF_PUBKEY..OFF_PUBKEY + pk_len], cache);
+            head[flags] = 1;
+        }
         for r in 0..mldsa44::ROWS {
             let bit = 1u8 << (r + 1);
             let row_end = mldsa44::CACHE_A + (r + 1) * mldsa44::ROW_BYTES;
@@ -259,10 +304,23 @@ fn process_prepare(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -
 
 // ---- authorization ----
 
-fn has_signer(accounts: &[AccountInfo], key: &[u8]) -> bool {
-    accounts
+/// Is `key` an Ed25519 signer of this top-level instruction? Signer flags are
+/// forwarded into CPIs, so a program the hybrid key signed for could
+/// otherwise invoke the vault with that key's signature (confused deputy);
+/// a hybrid co-signature is therefore only accepted at the transaction level.
+fn require_top_level_signer(accounts: &[AccountInfo], key: &[u8]) -> ProgramResult {
+    if solana_program::instruction::get_stack_height()
+        != solana_program::instruction::TRANSACTION_LEVEL_STACK_HEIGHT
+    {
+        return Err(VaultError::NotTopLevel.into());
+    }
+    if !accounts
         .iter()
         .any(|a| a.is_signer && a.key.as_ref() == key)
+    {
+        return Err(VaultError::HybridSignerMissing.into());
+    }
+    Ok(())
 }
 
 /// Check the vault account and return a copy-free view guard.
@@ -285,8 +343,14 @@ fn authorize(
 ) -> Result<u64, ProgramError> {
     let data = vault.try_borrow_data()?;
     let view = VaultView::new(&data)?;
+    // Cheap check first (before ~0.7M CU of verification).
+    if view.policy() == POLICY_HYBRID {
+        require_top_level_signer(accounts, view.hybrid_ed25519())?;
+    }
     let nonce = view.nonce();
-    let message = signed_message(vault.key, nonce, tag, payload);
+    let mut cluster = [0u8; 32];
+    cluster.copy_from_slice(view.cluster_id());
+    let message = signed_message(&cluster, vault.key, nonce, tag, payload);
     match mode {
         MODE_INLINE => {
             if signature.len() != signature_size(view.parameter_set())? {
@@ -305,9 +369,6 @@ fn authorize(
             verify::verify_precompile(sysvar, view.parameter_set(), view.mldsa_pubkey(), &message)?;
         }
         _ => return Err(VaultError::InvalidInstruction.into()),
-    }
-    if view.policy() == POLICY_HYBRID && !has_signer(accounts, view.hybrid_ed25519()) {
-        return Err(VaultError::HybridSignerMissing.into());
     }
     Ok(nonce)
 }
@@ -356,7 +417,7 @@ fn process_transfer(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) 
         let d = vault.try_borrow_data()?;
         account_size(VaultView::new(&d)?.parameter_set())?
     };
-    let min = Rent::get()?.minimum_balance(full.max(vault.data_len()));
+    let min = rent()?.minimum_balance(full.max(vault.data_len()));
     let available = vault.lamports().saturating_sub(min);
     if lamports > available {
         return Err(VaultError::InsufficientFunds.into());
@@ -396,10 +457,14 @@ fn process_transfer_token(
     if mint.owner != token_program.key {
         return Err(VaultError::InvalidAccount.into());
     }
+    // A self-transfer is a no-op for SPL Token that would only burn the nonce.
+    if source.key == dest.key {
+        return Err(VaultError::InvalidAccount.into());
+    }
     let (mode, rest) = split_mode(data)?;
     let (amount, signature) = take(rest, 8)?;
     let amount = read_amount(amount);
-    let payload = transfer_token_payload(token_program.key, mint.key, dest.key, amount);
+    let payload = transfer_token_payload(token_program.key, mint.key, source.key, dest.key, amount);
     let nonce = authorize(
         vault,
         accounts,
@@ -496,9 +561,7 @@ fn process_set_policy(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]
         POLICY_MLDSA_ONLY if hybrid.iter().all(|b| *b == 0) => {}
         POLICY_HYBRID if hybrid.iter().any(|b| *b != 0) => {
             // The new Ed25519 key must co-sign, so a typo cannot lock the vault.
-            if !has_signer(accounts, hybrid) {
-                return Err(VaultError::HybridSignerMissing.into());
-            }
+            require_top_level_signer(accounts, hybrid)?;
         }
         _ => return Err(VaultError::InvalidPolicy.into()),
     }

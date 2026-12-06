@@ -131,17 +131,16 @@ pub fn verify_precompile(
         solana_instructions_sysvar::load_instruction_at_checked(index, instructions_sysvar)
     {
         if ix.program_id == MLDSA_PRECOMPILE_ID {
+            // Only called for data in *other* instructions; references to the
+            // precompile instruction itself are compared in place (the SBF
+            // heap is a 32 KiB bump allocator that never frees).
             let load = |ix_index: u16| -> Option<Vec<u8>> {
-                if ix_index == u16::MAX {
-                    Some(ix.data.clone())
-                } else {
-                    solana_instructions_sysvar::load_instruction_at_checked(
-                        ix_index as usize,
-                        instructions_sysvar,
-                    )
-                    .ok()
-                    .map(|i| i.data)
-                }
+                solana_instructions_sysvar::load_instruction_at_checked(
+                    ix_index as usize,
+                    instructions_sysvar,
+                )
+                .ok()
+                .map(|i| i.data)
             };
             if precompile_entry_matches(&ix.data, &load, parameter_set, public_key, message) {
                 return Ok(());
@@ -154,7 +153,8 @@ pub fn verify_precompile(
 
 /// True if any entry of the ML-DSA precompile instruction `data` references
 /// `public_key`, `message` and an empty context under `parameter_set`.
-/// `load(i)` returns the data of instruction `i` (`u16::MAX` = `data` itself).
+/// `u16::MAX` references `data` itself and is compared without copying;
+/// `load(i)` returns the data of another instruction `i`.
 pub fn precompile_entry_matches(
     data: &[u8],
     load: &dyn Fn(u16) -> Option<Vec<u8>>,
@@ -181,11 +181,12 @@ pub fn precompile_entry_matches(
             continue;
         }
         let slice_eq = |ix_index: u16, offset: u16, expected: &[u8]| -> bool {
+            let range = offset as usize..offset as usize + expected.len();
+            if ix_index == u16::MAX {
+                return data.get(range).is_some_and(|s| s == expected);
+            }
             load(ix_index)
-                .and_then(|d| {
-                    d.get(offset as usize..offset as usize + expected.len())
-                        .map(|s| s == expected)
-                })
+                .and_then(|d| d.get(range).map(|s| s == expected))
                 .unwrap_or(false)
         };
         if slice_eq(pk_ix, pk_off, public_key) && slice_eq(msg_ix, msg_off, message) {
@@ -234,8 +235,8 @@ mod tests {
         let sig = vec![1u8; 2420];
         let msg = b"x1-mldsa-vault-v1 message".to_vec();
         let data = inline_ix(44, &sig, &pk, &msg, &[]);
-        let d2 = data.clone();
-        let load = move |i: u16| (i == u16::MAX).then(|| d2.clone());
+        // Inline references never go through `load` (no copies on the heap).
+        let load = |i: u16| -> Option<Vec<u8>> { panic!("unexpected load of instruction {i}") };
         assert!(precompile_entry_matches(&data, &load, 44, &pk, &msg));
         // Wrong key, message, parameter set.
         let mut other_pk = pk.clone();
@@ -251,26 +252,17 @@ mod tests {
         assert!(!precompile_entry_matches(&data, &load, 65, &pk, &msg));
         // Non-empty context is not accepted.
         let with_ctx = inline_ix(44, &sig, &pk, &msg, b"c");
-        let w2 = with_ctx.clone();
-        let load_ctx = move |i: u16| (i == u16::MAX).then(|| w2.clone());
-        assert!(!precompile_entry_matches(
-            &with_ctx, &load_ctx, 44, &pk, &msg
-        ));
+        assert!(!precompile_entry_matches(&with_ctx, &load, 44, &pk, &msg));
         // Truncated data never panics.
         for n in 0..30 {
-            let t = data[..n].to_vec();
-            let t2 = t.clone();
-            let l = move |i: u16| (i == u16::MAX).then(|| t2.clone());
-            assert!(!precompile_entry_matches(&t, &l, 44, &pk, &msg));
+            assert!(!precompile_entry_matches(&data[..n], &load, 44, &pk, &msg));
         }
         // Message referenced from another instruction.
         let mut d = data.clone();
         d[2 + 10..2 + 12].copy_from_slice(&0u16.to_le_bytes()); // message offset 0
         d[2 + 14..2 + 16].copy_from_slice(&3u16.to_le_bytes()); // in instruction 3
-        let d3 = d.clone();
         let m2 = msg.clone();
         let load3 = move |i: u16| match i {
-            u16::MAX => Some(d3.clone()),
             3 => Some(m2.clone()),
             _ => None,
         };

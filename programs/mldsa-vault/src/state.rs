@@ -1,8 +1,8 @@
-//! Vault account layout (version 1).
+//! Vault account layout (version 2).
 //!
 //! ```text
 //! offset   size  field
-//! 0        1     version = 1
+//! 0        1     version = 2
 //! 1        1     parameter_set   (44)
 //! 2        1     policy          0 = ML-DSA only; 1 = hybrid (Ed25519 + ML-DSA)
 //! 3        1     bump            PDA bump seed (was "reserved" in the first draft)
@@ -12,19 +12,23 @@
 //! 52       N     mldsa_pubkey    1312 bytes for ML-DSA-44
 //! 52+N     32    seed_hash       sha256(parameter_set || initial pubkey): the
 //!                                PDA seed, kept so the address survives rotation
-//! 84+N     1     cache_flags     bit 0: tr + NTT(t1) ready; bit 1+r: row r of Â ready
-//! 85+N     3     reserved
-//! 88+N     20544 key cache       see `mldsa44` (tr, NTT(t1*2^d), Â); derived on
+//! 84+N     32    cluster_id      written by Create from the program's build-time
+//!                                cluster ([`crate::CLUSTER_ID`]); part of every
+//!                                signed message (cross-cluster replay protection)
+//! 116+N    1     cache_flags     bit 0: tr + NTT(t1) ready; bit 1+r: row r of Â ready
+//! 117+N    3     reserved
+//! 120+N    20544 key cache       see `mldsa44` (tr, NTT(t1*2^d), Â); derived on
 //!                                chain from mldsa_pubkey, never client-supplied
 //! ```
 //!
-//! Total size for ML-DSA-44: 1400 + 20544 = 21944 bytes. `Create` allocates the
+//! Version 2 (round-2 review) added `cluster_id` and moved the cache flags and
+//! cache 32 bytes up. Total size for ML-DSA-44: 1432 + 20544 = 21976 bytes. `Create` allocates the
 //! first 10240 bytes (CPI allocation limit) and funds rent for the full size;
 //! `Prepare` grows the account (<= 10 KiB per instruction) while it fills Â.
 
 use {crate::error::VaultError, solana_program::program_error::ProgramError};
 
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 pub const PARAMETER_SET_ML_DSA_44: u8 = 44;
 pub const POLICY_MLDSA_ONLY: u8 = 0;
 pub const POLICY_HYBRID: u8 = 1;
@@ -61,17 +65,22 @@ pub fn signature_size(parameter_set: u8) -> Result<usize, ProgramError> {
 pub const CACHE_READY: u8 = 0x1f;
 
 pub fn account_size(parameter_set: u8) -> Result<usize, ProgramError> {
-    Ok(HEADER_LEN + public_key_size(parameter_set)? + 32 + 4 + crate::mldsa44::CACHE_LEN)
+    Ok(off_cache(public_key_size(parameter_set)?) + crate::mldsa44::CACHE_LEN)
+}
+
+/// Offset of `cluster_id` for a public key length.
+pub const fn off_cluster_id(pk_len: usize) -> usize {
+    HEADER_LEN + pk_len + 32
 }
 
 /// Offset of `cache_flags` for a public key length.
 pub const fn off_cache_flags(pk_len: usize) -> usize {
-    HEADER_LEN + pk_len + 32
+    HEADER_LEN + pk_len + 64
 }
 
 /// Offset of the key cache for a public key length.
 pub const fn off_cache(pk_len: usize) -> usize {
-    HEADER_LEN + pk_len + 36
+    HEADER_LEN + pk_len + 68
 }
 
 /// Borrowed, validated view of a vault account's data.
@@ -117,6 +126,10 @@ impl<'a> VaultView<'a> {
     }
     pub fn seed_hash(&self) -> &'a [u8] {
         let o = OFF_PUBKEY + self.pk_len;
+        &self.data[o..o + 32]
+    }
+    pub fn cluster_id(&self) -> &'a [u8] {
+        let o = off_cluster_id(self.pk_len);
         &self.data[o..o + 32]
     }
     pub fn cache_flags(&self) -> u8 {

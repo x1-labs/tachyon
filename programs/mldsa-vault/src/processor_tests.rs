@@ -1,0 +1,614 @@
+//! Host tests of `process_instruction` (round-2 review).
+//!
+//! Accounts are serialized exactly as the SBF loader does (including the
+//! 10 KiB realloc area and the original-length slot used by `resize`) and
+//! handed to the program through `entrypoint::deserialize`, so `Create`'s
+//! allocation and `Prepare`'s growth run as on chain. Syscall stubs provide
+//! the stack height (to simulate a CPI) and a minimal system program; other
+//! CPIs (SPL Token) are recorded.
+
+use {
+    crate::{
+        CLUSTER_NAME,
+        error::VaultError,
+        instruction::{self as vix, Extra},
+        state::*,
+    },
+    ml_dsa::{KeyExport, MlDsa44, SigningKey},
+    solana_program::{
+        account_info::AccountInfo,
+        entrypoint::{MAX_PERMITTED_DATA_INCREASE, ProgramResult, deserialize},
+        instruction::Instruction,
+        program_error::ProgramError,
+        program_stubs::{SyscallStubs, set_syscall_stubs},
+        pubkey::Pubkey,
+        rent::Rent,
+    },
+    std::{cell::RefCell, sync::Once},
+};
+
+const SYSTEM: Pubkey = crate::SYSTEM_PROGRAM_ID;
+
+thread_local! {
+    static STACK_HEIGHT: RefCell<u64> = const { RefCell::new(1) };
+    static INVOKED: RefCell<Vec<Instruction>> = const { RefCell::new(Vec::new()) };
+}
+
+struct Stubs;
+
+impl SyscallStubs for Stubs {
+    fn sol_log(&self, _message: &str) {}
+    fn sol_get_stack_height(&self) -> u64 {
+        STACK_HEIGHT.with(|h| *h.borrow())
+    }
+    fn sol_invoke_signed(
+        &self,
+        ix: &Instruction,
+        infos: &[AccountInfo],
+        _seeds: &[&[&[u8]]],
+    ) -> ProgramResult {
+        INVOKED.with(|v| v.borrow_mut().push(ix.clone()));
+        if ix.program_id != SYSTEM {
+            return Ok(());
+        }
+        let find = |k: &Pubkey| infos.iter().find(|a| a.key == k).unwrap();
+        let tag = u32::from_le_bytes(ix.data[..4].try_into().unwrap());
+        let u64_at = |o: usize| u64::from_le_bytes(ix.data[o..o + 8].try_into().unwrap());
+        match tag {
+            // CreateAccount { lamports, space, owner }
+            0 => {
+                let (from, to) = (find(&ix.accounts[0].pubkey), find(&ix.accounts[1].pubkey));
+                assert_eq!(to.lamports(), 0);
+                **from.try_borrow_mut_lamports()? -= u64_at(4);
+                **to.try_borrow_mut_lamports()? += u64_at(4);
+                to.resize(u64_at(12) as usize)?;
+                to.assign(&Pubkey::new_from_array(ix.data[20..52].try_into().unwrap()));
+            }
+            // Assign { owner }
+            1 => find(&ix.accounts[0].pubkey)
+                .assign(&Pubkey::new_from_array(ix.data[4..36].try_into().unwrap())),
+            // Transfer { lamports }
+            2 => {
+                let (from, to) = (find(&ix.accounts[0].pubkey), find(&ix.accounts[1].pubkey));
+                **from.try_borrow_mut_lamports()? -= u64_at(4);
+                **to.try_borrow_mut_lamports()? += u64_at(4);
+            }
+            // Allocate { space }
+            8 => find(&ix.accounts[0].pubkey).resize(u64_at(4) as usize)?,
+            t => panic!("unexpected system instruction {t}"),
+        }
+        Ok(())
+    }
+}
+
+fn init() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        set_syscall_stubs(Box::new(Stubs));
+    });
+    STACK_HEIGHT.with(|h| *h.borrow_mut() = 1);
+    INVOKED.with(|v| v.borrow_mut().clear());
+}
+
+#[derive(Clone, Debug)]
+struct Acct {
+    key: Pubkey,
+    signer: bool,
+    writable: bool,
+    owner: Pubkey,
+    lamports: u64,
+    data: Vec<u8>,
+}
+
+impl Acct {
+    fn new(key: Pubkey, signer: bool, writable: bool, owner: Pubkey, lamports: u64) -> Self {
+        Self {
+            key,
+            signer,
+            writable,
+            owner,
+            lamports,
+            data: vec![],
+        }
+    }
+}
+
+/// Run one instruction against `accts` (in instruction order) and write the
+/// resulting lamports / owner / data back.
+fn run(accts: &mut [Acct], data: &[u8]) -> ProgramResult {
+    // Serialize (aligned loader format).
+    let mut buf: Vec<u8> = Vec::new();
+    let mut offs = Vec::new();
+    buf.extend_from_slice(&(accts.len() as u64).to_le_bytes());
+    for a in accts.iter() {
+        buf.push(0xff);
+        buf.extend_from_slice(&[a.signer as u8, a.writable as u8, 0, 0, 0, 0, 0]);
+        offs.push(buf.len());
+        buf.extend_from_slice(a.key.as_ref());
+        buf.extend_from_slice(a.owner.as_ref());
+        buf.extend_from_slice(&a.lamports.to_le_bytes());
+        buf.extend_from_slice(&(a.data.len() as u64).to_le_bytes());
+        buf.extend_from_slice(&a.data);
+        buf.resize(buf.len() + MAX_PERMITTED_DATA_INCREASE + 8, 0);
+        buf.resize(buf.len().next_multiple_of(8), 0);
+    }
+    buf.extend_from_slice(&(data.len() as u64).to_le_bytes());
+    buf.extend_from_slice(data);
+    buf.extend_from_slice(crate::ID.as_ref());
+    // 16-byte aligned backing store.
+    let mut backing = vec![0u128; buf.len().div_ceil(16)];
+    let base = backing.as_mut_ptr() as *mut u8;
+    unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), base, buf.len()) };
+
+    let result = {
+        let (program_id, infos, ix_data) = unsafe { deserialize(base) };
+        crate::process_instruction(program_id, &infos, ix_data)
+    };
+
+    for (a, &o) in accts.iter_mut().zip(&offs) {
+        let rd = |at: usize, n: usize| unsafe { std::slice::from_raw_parts(base.add(at), n) };
+        a.owner = Pubkey::new_from_array(rd(o + 32, 32).try_into().unwrap());
+        a.lamports = u64::from_le_bytes(rd(o + 64, 8).try_into().unwrap());
+        let len = u64::from_le_bytes(rd(o + 72, 8).try_into().unwrap()) as usize;
+        a.data = rd(o + 80, len).to_vec();
+    }
+    result
+}
+
+fn custom(e: VaultError) -> Result<(), ProgramError> {
+    Err(e.into())
+}
+
+struct Key {
+    sk: SigningKey<MlDsa44>,
+    pk: Vec<u8>,
+}
+
+fn key(seed: u8) -> Key {
+    let sk = SigningKey::<MlDsa44>::from_seed(&[seed; 32].into());
+    let pk = sk.as_ref().to_bytes().to_vec();
+    Key { sk, pk }
+}
+
+impl Key {
+    fn sign(&self, msg: &[u8]) -> Vec<u8> {
+        self.sk
+            .expanded_key()
+            .sign_deterministic(msg, &[])
+            .unwrap()
+            .encode()
+            .to_vec()
+    }
+}
+
+/// A created and prepared vault plus a funded fee payer.
+struct Env {
+    payer: Acct,
+    vault: Acct,
+    cluster: [u8; 32],
+}
+
+impl Env {
+    fn nonce(&self) -> u64 {
+        read_u64(&self.vault.data, OFF_NONCE)
+    }
+    #[cfg_attr(feature = "syscall", allow(dead_code))]
+    fn flags(&self) -> u8 {
+        self.vault.data[off_cache_flags(1312)]
+    }
+    fn sign(&self, k: &Key, tag: u8, payload: &[u8]) -> Vec<u8> {
+        k.sign(&vix::signed_message(
+            &self.cluster,
+            &self.vault.key,
+            self.nonce(),
+            tag,
+            payload,
+        ))
+    }
+    /// Run an instruction built by the `vix` builders; `extra` accounts are
+    /// passed in the builder's order.
+    fn exec(&mut self, ix: &Instruction, others: &mut [Acct]) -> ProgramResult {
+        let mut accts: Vec<Acct> = ix
+            .accounts
+            .iter()
+            .map(|m| {
+                let mut a = if m.pubkey == self.payer.key {
+                    self.payer.clone()
+                } else if m.pubkey == self.vault.key {
+                    self.vault.clone()
+                } else {
+                    others
+                        .iter()
+                        .find(|o| o.key == m.pubkey)
+                        .cloned()
+                        .unwrap_or_else(|| Acct::new(m.pubkey, false, false, SYSTEM, 0))
+                };
+                a.signer = m.is_signer;
+                a.writable = m.is_writable;
+                a
+            })
+            .collect();
+        let r = run(&mut accts, &ix.data);
+        for a in accts {
+            if a.key == self.payer.key {
+                self.payer = a;
+            } else if a.key == self.vault.key {
+                self.vault = a;
+            } else if let Some(o) = others.iter_mut().find(|o| o.key == a.key) {
+                *o = a;
+            }
+        }
+        r
+    }
+    fn prepare(&mut self) {
+        for mask in [0x03, 0x0c] {
+            let ix = vix::prepare(&crate::ID, &self.vault.key, mask);
+            self.exec(&ix, &mut []).unwrap();
+        }
+    }
+    fn transfer(
+        &mut self,
+        k: &Key,
+        dest: &mut Acct,
+        lamports: u64,
+        hybrid: &[Pubkey],
+    ) -> ProgramResult {
+        let sig = self.sign(
+            k,
+            vix::TAG_TRANSFER,
+            &vix::transfer_payload(&dest.key, lamports),
+        );
+        let ix = vix::transfer(
+            &crate::ID,
+            &self.payer.key,
+            &self.vault.key,
+            &dest.key,
+            lamports,
+            &Extra {
+                signature: Some(sig),
+                hybrid_signers: hybrid.to_vec(),
+            },
+        );
+        let mut others = vec![dest.clone()];
+        let r = self.exec(&ix, &mut others);
+        *dest = others.pop().unwrap();
+        r
+    }
+}
+
+fn create(k: &Key) -> Env {
+    init();
+    let payer = Acct::new(Pubkey::new_unique(), true, true, SYSTEM, 10_000_000_000);
+    let (vault_key, _) = vix::vault_address(&crate::ID, 44, &k.pk);
+    let vault = Acct::new(vault_key, false, true, SYSTEM, 0);
+    let mut env = Env {
+        payer,
+        vault,
+        cluster: vix::cluster_id(CLUSTER_NAME),
+    };
+    let ix = vix::create(&crate::ID, &env.payer.key, 44, &k.pk);
+    env.exec(&ix, &mut []).unwrap();
+    env.prepare();
+    // Fund the vault.
+    env.vault.lamports += 5_000_000_000;
+    env
+}
+
+#[test]
+fn create_stores_cluster_id_and_prepare_grows_to_full_size() {
+    let k = key(1);
+    init();
+    let payer = Acct::new(Pubkey::new_unique(), true, true, SYSTEM, 10_000_000_000);
+    let (vault_key, bump) = vix::vault_address(&crate::ID, 44, &k.pk);
+    let mut env = Env {
+        payer,
+        vault: Acct::new(vault_key, false, true, SYSTEM, 0),
+        cluster: vix::cluster_id(CLUSTER_NAME),
+    };
+    let ix = vix::create(&crate::ID, &env.payer.key, 44, &k.pk);
+    env.exec(&ix, &mut []).unwrap();
+    let full = account_size(44).unwrap();
+    assert_eq!(full, 21976);
+    assert_eq!(env.vault.owner, crate::ID);
+    assert_eq!(env.vault.data.len(), 10240);
+    assert_eq!(env.vault.lamports, Rent::default().minimum_balance(full));
+    let d = &env.vault.data;
+    assert_eq!(d[OFF_VERSION], VERSION);
+    assert_eq!(d[OFF_BUMP], bump);
+    assert_eq!(&d[OFF_PUBKEY..OFF_PUBKEY + 1312], &k.pk[..]);
+    let v = VaultView::new(d).unwrap();
+    assert_eq!(v.seed_hash(), vix::seed_hash(44, &k.pk));
+    assert_eq!(v.cluster_id(), vix::cluster_id(CLUSTER_NAME));
+    // Create again: already initialized.
+    assert_eq!(
+        env.exec(&ix, &mut []),
+        custom(VaultError::AlreadyInitialized)
+    );
+    env.prepare();
+    assert_eq!(env.vault.data.len(), full);
+    #[cfg(not(feature = "syscall"))]
+    assert_eq!(env.flags(), CACHE_READY);
+}
+
+#[test]
+fn transfer_moves_lamports_and_rejects_replay() {
+    let k = key(2);
+    let mut env = create(&k);
+    let mut dest = Acct::new(Pubkey::new_unique(), false, true, SYSTEM, 0);
+    let before = env.vault.lamports;
+    // Keep the signature for the replay.
+    let sig = env.sign(
+        &k,
+        vix::TAG_TRANSFER,
+        &vix::transfer_payload(&dest.key, 1234),
+    );
+    let ix = vix::transfer(
+        &crate::ID,
+        &env.payer.key,
+        &env.vault.key,
+        &dest.key,
+        1234,
+        &Extra {
+            signature: Some(sig),
+            ..Default::default()
+        },
+    );
+    let mut others = vec![dest.clone()];
+    env.exec(&ix, &mut others).unwrap();
+    dest = others[0].clone();
+    assert_eq!(dest.lamports, 1234);
+    assert_eq!(env.vault.lamports, before - 1234);
+    assert_eq!(env.nonce(), 1);
+    assert_eq!(
+        env.exec(&ix, &mut others),
+        custom(VaultError::SignatureInvalid)
+    );
+    assert_eq!(others[0].lamports, 1234);
+    assert_eq!(env.nonce(), 1);
+}
+
+#[test]
+fn signature_for_another_cluster_is_rejected() {
+    let k = key(3);
+    let mut env = create(&k);
+    let mut dest = Acct::new(Pubkey::new_unique(), false, true, SYSTEM, 0);
+    // Same vault address, same nonce, same action, but signed for testnet.
+    let local = env.cluster;
+    let testnet = vix::cluster_id("x1-testnet");
+    assert_ne!(local, testnet);
+    env.cluster = testnet;
+    assert_eq!(
+        env.transfer(&k, &mut dest, 10, &[]),
+        custom(VaultError::SignatureInvalid)
+    );
+    assert_eq!((dest.lamports, env.nonce()), (0, 0));
+    // The program checks against the cluster id stored at Create: a vault
+    // created by a testnet build accepts exactly the testnet signature.
+    let o = off_cluster_id(1312);
+    env.vault.data[o..o + 32].copy_from_slice(&testnet);
+    env.transfer(&k, &mut dest, 10, &[]).unwrap();
+    assert_eq!((dest.lamports, env.nonce()), (10, 1));
+    env.cluster = local;
+    assert_eq!(
+        env.transfer(&k, &mut dest, 10, &[]),
+        custom(VaultError::SignatureInvalid)
+    );
+}
+
+fn token_env(k: &Key) -> (Env, Vec<Acct>, [Pubkey; 5]) {
+    let env = create(k);
+    let token_program = crate::SPL_TOKEN_ID;
+    let mint = Acct {
+        data: {
+            let mut d = vec![0u8; 82];
+            d[44] = 6; // decimals
+            d
+        },
+        ..Acct::new(Pubkey::new_unique(), false, false, token_program, 1_000_000)
+    };
+    let s1 = Acct::new(Pubkey::new_unique(), false, true, token_program, 1);
+    let s2 = Acct::new(Pubkey::new_unique(), false, true, token_program, 1);
+    let dst = Acct::new(Pubkey::new_unique(), false, true, token_program, 1);
+    let keys = [token_program, mint.key, s1.key, s2.key, dst.key];
+    (env, vec![mint, s1, s2, dst], keys)
+}
+
+#[test]
+fn transfer_token_signs_the_source_account() {
+    let k = key(4);
+    let (mut env, mut others, [tp, mint, s1, s2, dst]) = token_env(&k);
+    let sig = env.sign(
+        &k,
+        vix::TAG_TRANSFER_TOKEN,
+        &vix::transfer_token_payload(&tp, &mint, &s1, &dst, 77),
+    );
+    let ix = |source: &Pubkey, dest: &Pubkey| {
+        vix::transfer_token(
+            &crate::ID,
+            &env.payer.key,
+            &env.vault.key,
+            &tp,
+            &mint,
+            source,
+            dest,
+            77,
+            &Extra {
+                signature: Some(sig.clone()),
+                ..Default::default()
+            },
+        )
+    };
+    let (swapped, self_transfer, good) = (ix(&s2, &dst), ix(&dst, &dst), ix(&s1, &dst));
+    // A relayer swaps in another vault-owned token account: rejected.
+    assert_eq!(
+        env.exec(&swapped, &mut others),
+        custom(VaultError::SignatureInvalid)
+    );
+    // source == destination (nonce burn): rejected before verification.
+    assert_eq!(
+        env.exec(&self_transfer, &mut others),
+        custom(VaultError::InvalidAccount)
+    );
+    assert_eq!(env.nonce(), 0);
+    INVOKED.with(|v| v.borrow_mut().clear());
+    env.exec(&good, &mut others).unwrap();
+    assert_eq!(env.nonce(), 1);
+    let cpi = INVOKED.with(|v| v.borrow().clone());
+    assert_eq!(cpi.len(), 1);
+    assert_eq!(cpi[0].program_id, tp);
+    let metas: Vec<_> = cpi[0]
+        .accounts
+        .iter()
+        .map(|m| (m.pubkey, m.is_signer))
+        .collect();
+    assert_eq!(
+        metas,
+        vec![
+            (s1, false),
+            (mint, false),
+            (dst, false),
+            (env.vault.key, true)
+        ]
+    );
+    let mut data = vec![12u8];
+    data.extend_from_slice(&77u64.to_le_bytes());
+    data.push(6);
+    assert_eq!(cpi[0].data, data);
+    // Replay of the good one fails.
+    assert_eq!(
+        env.exec(&good, &mut others),
+        custom(VaultError::SignatureInvalid)
+    );
+}
+
+fn set_hybrid(env: &mut Env, k: &Key, h: &Pubkey) -> ProgramResult {
+    let sig = env.sign(
+        k,
+        vix::TAG_SET_POLICY,
+        &vix::set_policy_payload(POLICY_HYBRID, h),
+    );
+    let ix = vix::set_policy(
+        &crate::ID,
+        &env.payer.key,
+        &env.vault.key,
+        POLICY_HYBRID,
+        h,
+        &Extra {
+            signature: Some(sig),
+            hybrid_signers: vec![*h],
+        },
+    );
+    env.exec(&ix, &mut [])
+}
+
+#[test]
+fn hybrid_cosigner_is_not_accepted_through_cpi() {
+    let k = key(5);
+    let mut env = create(&k);
+    let h = Pubkey::new_unique();
+    // Enabling hybrid from a CPI is refused (the new key's signer flag could
+    // be inherited from the caller).
+    STACK_HEIGHT.with(|s| *s.borrow_mut() = 2);
+    assert_eq!(
+        set_hybrid(&mut env, &k, &h),
+        custom(VaultError::NotTopLevel)
+    );
+    STACK_HEIGHT.with(|s| *s.borrow_mut() = 1);
+    set_hybrid(&mut env, &k, &h).unwrap();
+    assert_eq!(env.vault.data[OFF_POLICY], POLICY_HYBRID);
+    assert_eq!(env.nonce(), 1);
+
+    let mut dest = Acct::new(Pubkey::new_unique(), false, true, SYSTEM, 0);
+    // Confused deputy: another program the hybrid key signed for invokes the
+    // vault with a valid ML-DSA signature and the forwarded hybrid signer.
+    STACK_HEIGHT.with(|s| *s.borrow_mut() = 2);
+    assert_eq!(
+        env.transfer(&k, &mut dest, 5, &[h]),
+        custom(VaultError::NotTopLevel)
+    );
+    STACK_HEIGHT.with(|s| *s.borrow_mut() = 1);
+    // Top level without the hybrid signer: rejected (before verification).
+    assert_eq!(
+        env.transfer(&k, &mut dest, 5, &[]),
+        custom(VaultError::HybridSignerMissing)
+    );
+    assert_eq!((dest.lamports, env.nonce()), (0, 1));
+    env.transfer(&k, &mut dest, 5, &[h]).unwrap();
+    assert_eq!((dest.lamports, env.nonce()), (5, 2));
+}
+
+#[test]
+fn non_hybrid_vault_still_works_through_cpi() {
+    // ML-DSA-only vaults stay composable: the ML-DSA signature is the whole
+    // authorization and does not depend on forwarded signer flags.
+    let k = key(6);
+    let mut env = create(&k);
+    let mut dest = Acct::new(Pubkey::new_unique(), false, true, SYSTEM, 0);
+    STACK_HEIGHT.with(|s| *s.borrow_mut() = 2);
+    env.transfer(&k, &mut dest, 9, &[]).unwrap();
+    assert_eq!(dest.lamports, 9);
+}
+
+/// Vault state left by the `syscall` build: Create / RotateKey there clear
+/// all cache flags and compute nothing.
+#[cfg(not(feature = "syscall"))]
+fn as_left_by_syscall_build(env: &mut Env) {
+    let f = off_cache_flags(1312);
+    env.vault.data[f] = 0;
+    let c = off_cache(1312);
+    env.vault.data[c..].fill(0);
+}
+
+#[cfg(not(feature = "syscall"))]
+#[test]
+fn rollback_from_syscall_build_recovers_with_prepare() {
+    let k = key(7);
+    let mut env = create(&k);
+    let mut dest = Acct::new(Pubkey::new_unique(), false, true, SYSTEM, 0);
+    as_left_by_syscall_build(&mut env);
+    assert_eq!(
+        env.transfer(&k, &mut dest, 1, &[]),
+        custom(VaultError::CacheNotReady)
+    );
+    env.prepare();
+    assert_eq!(env.flags(), CACHE_READY);
+    env.transfer(&k, &mut dest, 1, &[]).unwrap();
+    assert_eq!(dest.lamports, 1);
+
+    // Rotation under the syscall build, then rollback: the cache is rebuilt
+    // for the *new* key and the old key is refused.
+    let k2 = key(8);
+    let sig = env.sign(&k, vix::TAG_ROTATE_KEY, &vix::rotate_payload(44, &k2.pk));
+    let ix = vix::rotate_key(
+        &crate::ID,
+        &env.payer.key,
+        &env.vault.key,
+        44,
+        &k2.pk,
+        &Extra {
+            signature: Some(sig),
+            ..Default::default()
+        },
+    );
+    env.exec(&ix, &mut []).unwrap();
+    as_left_by_syscall_build(&mut env);
+    env.prepare();
+    assert_eq!(env.flags(), CACHE_READY);
+    assert_eq!(
+        env.transfer(&k, &mut dest, 1, &[]),
+        custom(VaultError::SignatureInvalid)
+    );
+    env.transfer(&k2, &mut dest, 1, &[]).unwrap();
+    assert_eq!(dest.lamports, 2);
+}
+
+#[cfg(feature = "syscall")]
+#[test]
+fn syscall_build_ignores_cache_flags() {
+    let k = key(7);
+    let mut env = create(&k);
+    let f = off_cache_flags(1312);
+    env.vault.data[f] = 0;
+    let mut dest = Acct::new(Pubkey::new_unique(), false, true, SYSTEM, 0);
+    env.transfer(&k, &mut dest, 1, &[]).unwrap();
+}

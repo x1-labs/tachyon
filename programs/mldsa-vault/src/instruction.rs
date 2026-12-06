@@ -38,19 +38,36 @@
 //! Signed message (what the ML-DSA signature covers, empty FIPS 204 context):
 //!
 //! ```text
-//! b"x1-mldsa-vault-v1" || vault (32) || nonce (u64 le) || action_tag (u8) || payload
+//! b"x1-mldsa-vault-v2" || cluster_id (32) || vault (32) || nonce (u64 le) || action_tag (u8) || payload
 //! Transfer      payload = destination (32) || lamports (u64 le)
-//! TransferToken payload = token_program (32) || mint (32) || dest_ata (32) || amount (u64 le)
+//! TransferToken payload = token_program (32) || mint (32) || source (32) || dest (32) || amount (u64 le)
 //! RotateKey     payload = new_parameter_set (u8) || new_mldsa_pubkey (N)
 //! SetPolicy     payload = policy (u8) || hybrid_ed25519 (32)
 //! ```
+//!
+//! `cluster_id` is the value stored in the vault account (offset
+//! [`crate::state::off_cluster_id`]); `Create` copies it from the program's
+//! build-time [`crate::CLUSTER_ID`] = [`cluster_id`]`(cluster name)`. A
+//! signature made for one cluster therefore never verifies on another cluster
+//! even when the program id and the vault address are the same.
 
 use solana_program::{
     instruction::{AccountMeta, Instruction},
     pubkey::Pubkey,
 };
 
-pub const DOMAIN: &[u8] = b"x1-mldsa-vault-v1";
+/// Signed-message domain. `v2` (round-2 review) added `cluster_id` and the
+/// token `source` account; `v1` signatures are not accepted.
+pub const DOMAIN: &[u8] = b"x1-mldsa-vault-v2";
+
+/// Domain of [`cluster_id`].
+pub const CLUSTER_DOMAIN: &[u8] = b"x1-mldsa-vault-cluster";
+
+/// `sha256(b"x1-mldsa-vault-cluster" || cluster_name)`, e.g. for
+/// `"x1-mainnet"`, `"x1-testnet"` or `"x1-localnet"`.
+pub fn cluster_id(cluster_name: &str) -> [u8; 32] {
+    solana_program::hash::hashv(&[CLUSTER_DOMAIN, cluster_name.as_bytes()]).to_bytes()
+}
 
 pub const TAG_CREATE: u8 = 0x00;
 pub const TAG_TRANSFER: u8 = 0x01;
@@ -72,10 +89,18 @@ pub fn prepare(program_id: &Pubkey, vault: &Pubkey, row_mask: u8) -> Instruction
     }
 }
 
-/// Build the signed message for an action.
-pub fn signed_message(vault: &Pubkey, nonce: u64, tag: u8, payload: &[u8]) -> Vec<u8> {
-    let mut m = Vec::with_capacity(DOMAIN.len() + 32 + 8 + 1 + payload.len());
+/// Build the signed message for an action. `cluster_id` is the vault's
+/// stored cluster id (see [`cluster_id`]).
+pub fn signed_message(
+    cluster_id: &[u8; 32],
+    vault: &Pubkey,
+    nonce: u64,
+    tag: u8,
+    payload: &[u8],
+) -> Vec<u8> {
+    let mut m = Vec::with_capacity(DOMAIN.len() + 32 + 32 + 8 + 1 + payload.len());
     m.extend_from_slice(DOMAIN);
+    m.extend_from_slice(cluster_id);
     m.extend_from_slice(vault.as_ref());
     m.extend_from_slice(&nonce.to_le_bytes());
     m.push(tag);
@@ -89,16 +114,20 @@ pub fn transfer_payload(destination: &Pubkey, lamports: u64) -> Vec<u8> {
     p
 }
 
+/// The debited `source` token account is signed, so a relayer cannot point
+/// the transfer at another token account the vault owns or is delegate of.
 pub fn transfer_token_payload(
     token_program: &Pubkey,
     mint: &Pubkey,
-    dest_ata: &Pubkey,
+    source: &Pubkey,
+    dest: &Pubkey,
     amount: u64,
 ) -> Vec<u8> {
-    let mut p = Vec::with_capacity(104);
+    let mut p = Vec::with_capacity(136);
     p.extend_from_slice(token_program.as_ref());
     p.extend_from_slice(mint.as_ref());
-    p.extend_from_slice(dest_ata.as_ref());
+    p.extend_from_slice(source.as_ref());
+    p.extend_from_slice(dest.as_ref());
     p.extend_from_slice(&amount.to_le_bytes());
     p
 }
@@ -289,14 +318,44 @@ mod tests {
     fn signed_message_layout() {
         let vault = Pubkey::new_from_array([9; 32]);
         let dest = Pubkey::new_from_array([3; 32]);
-        let m = signed_message(&vault, 5, TAG_TRANSFER, &transfer_payload(&dest, 42));
-        assert_eq!(&m[..17], b"x1-mldsa-vault-v1");
-        assert_eq!(&m[17..49], &[9u8; 32]);
-        assert_eq!(&m[49..57], &5u64.to_le_bytes());
-        assert_eq!(m[57], 0x01);
-        assert_eq!(&m[58..90], &[3u8; 32]);
-        assert_eq!(&m[90..98], &42u64.to_le_bytes());
-        assert_eq!(m.len(), 98);
+        let cid = cluster_id("x1-testnet");
+        let m = signed_message(&cid, &vault, 5, TAG_TRANSFER, &transfer_payload(&dest, 42));
+        assert_eq!(&m[..17], b"x1-mldsa-vault-v2");
+        assert_eq!(&m[17..49], &cid);
+        assert_eq!(&m[49..81], &[9u8; 32]);
+        assert_eq!(&m[81..89], &5u64.to_le_bytes());
+        assert_eq!(m[89], 0x01);
+        assert_eq!(&m[90..122], &[3u8; 32]);
+        assert_eq!(&m[122..130], &42u64.to_le_bytes());
+        assert_eq!(m.len(), 130);
+    }
+
+    #[test]
+    fn cluster_ids_differ_and_are_domain_separated() {
+        let main = cluster_id("x1-mainnet");
+        let test = cluster_id("x1-testnet");
+        assert_ne!(main, test);
+        assert_eq!(
+            main,
+            solana_program::hash::hashv(&[b"x1-mldsa-vault-cluster", b"x1-mainnet"]).to_bytes()
+        );
+        let v = Pubkey::new_from_array([1; 32]);
+        let p = transfer_payload(&v, 1);
+        assert_ne!(
+            signed_message(&main, &v, 0, TAG_TRANSFER, &p),
+            signed_message(&test, &v, 0, TAG_TRANSFER, &p)
+        );
+    }
+
+    #[test]
+    fn transfer_token_payload_binds_source() {
+        let [tp, mint, s1, s2, d] = [1u8, 2, 3, 4, 5].map(|b| Pubkey::new_from_array([b; 32]));
+        let p = transfer_token_payload(&tp, &mint, &s1, &d, 9);
+        assert_eq!(p.len(), 136);
+        assert_eq!(&p[64..96], s1.as_ref());
+        assert_eq!(&p[96..128], d.as_ref());
+        assert_eq!(&p[128..], &9u64.to_le_bytes());
+        assert_ne!(p, transfer_token_payload(&tp, &mint, &s2, &d, 9));
     }
 
     #[test]

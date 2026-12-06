@@ -25,6 +25,10 @@ pub enum VaultError {
     SyscallFailed = 12,
     /// The on-chain key cache is incomplete: send `Prepare` first.
     CacheNotReady = 13,
+    /// The vault was invoked through a CPI while an Ed25519 co-signer is
+    /// required (hybrid policy, or enabling it). Signer flags are forwarded
+    /// into CPIs, so hybrid actions must be top-level instructions.
+    NotTopLevel = 14,
 }
 
 impl From<VaultError> for ProgramError {
