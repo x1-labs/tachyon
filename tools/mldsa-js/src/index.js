@@ -684,13 +684,27 @@ export const NATIVE_SIGNING_CONTEXT = utf8('x1-mldsa-account-v1');
 export const NATIVE_DEFAULT_CONFIG = Object.freeze({ computeUnitLimit: 1_000, loadedAccountsDataSizeLimit: 64 * 1024 });
 const AUTH_SIG_OFFSET = 2 + 2 + 1312; // header + signer_index/scheme + pubkey
 
-/** 64-byte slot: b"x1-mldsa-account-v1" (zero-padded to 31) || scheme 1 || sha256(sig). */
+/** Last 7 bytes of an ML-DSA signer's signature slot. */
+export const NATIVE_SLOT_MAGIC = utf8('x1mldsa');
+
+/**
+ * 64-byte slot: sha256(sig) || sha256(0x01 || sig)[0..24] || scheme 1 || b"x1mldsa".
+ * The magic is at the end so no 20-byte window of the tx id is constant
+ * (the status cache indexes signatures by a random 20-byte slice).
+ */
 export function nativeSignatureSlot(mldsaSignature) {
   const slot = new Uint8Array(64);
-  slot.set(NATIVE_ADDRESS_DOMAIN, 0);
-  slot[31] = 1;
-  slot.set(sha256(mldsaSignature), 32);
+  slot.set(sha256(mldsaSignature), 0);
+  slot.set(sha256(concatBytes(new Uint8Array([1]), mldsaSignature)).subarray(0, 24), 32);
+  slot[56] = 1;
+  slot.set(NATIVE_SLOT_MAGIC, 57);
   return slot;
+}
+
+/** Scheme tag of a 64-byte slot if it is a native ML-DSA marker, else null. */
+export function nativeSlotScheme(slot) {
+  for (let i = 0; i < 7; i++) if (slot[57 + i] !== NATIVE_SLOT_MAGIC[i]) return null;
+  return slot[56];
 }
 
 /**

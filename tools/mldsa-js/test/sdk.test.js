@@ -182,8 +182,8 @@ test('inline vault transfer tx is byte-identical to Rust mldsa-cli', async () =>
   assert.equal(ix.accounts[3].pubkey, INSTRUCTIONS_SYSVAR_ID);
 });
 
-test('native ML-DSA account transfer is byte-identical to Rust (and agent D builder)', async () => {
-  const { buildNativeTransferTx } = await import('../src/index.js');
+test('native ML-DSA account transfer is byte-identical to Rust (and agent D builder @698ce2b)', async () => {
+  const { buildNativeTransferTx, nativeSlotScheme } = await import('../src/index.js');
   const kp = new MlDsaKeypair(44, SEED);
   const tx = buildNativeTransferTx({
     keypair: kp,
@@ -192,7 +192,11 @@ test('native ML-DSA account transfer is byte-identical to Rust (and agent D buil
     recentBlockhash: bs58encode(new Uint8Array(32).fill(42)),
   });
   assert.equal(tx.size, 4000);
-  assert.equal(sha(tx.wire), 'e342a66e828596cb75accae474b93801cc038794290cfa4324e7685ea2217596');
+  assert.equal(sha(tx.wire), '57bc2c5fafa501e85f6c5dcb785867c94c8c1448e85c6baeaf4943b6461f4e6e');
+  const slot = tx.wire.subarray(tx.wire.length - 64);
+  assert.equal(nativeSlotScheme(slot), 1);
+  assert.equal(new TextDecoder().decode(slot.subarray(57)), 'x1mldsa');
+  assert.equal(nativeSlotScheme(new Uint8Array(64)), null);
 });
 
 test('vault prepare helpers', async () => {

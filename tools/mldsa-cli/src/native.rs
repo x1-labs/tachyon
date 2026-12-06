@@ -3,7 +3,12 @@
 //!
 //! * address = `sha256(b"x1-mldsa-account-v1" || 44 || pubkey)`;
 //! * the v1 framing is unchanged; the ML-DSA signer's 64-byte signature slot
-//!   holds `SLOT_MAGIC (31) || scheme (1) || sha256(mldsa_sig) (32)`;
+//!   holds `sha256(sig) (32) || sha256(0x01 || sig)[..24] (24) || scheme (1)
+//!   || SLOT_MAGIC b"x1mldsa" (7)`. The magic sits at the end so every
+//!   20-byte window of the transaction id is high-entropy (the status cache
+//!   indexes signatures by a random 20-byte slice), and its last byte puts
+//!   the Ed25519 scalar above the group order, so a marker slot is never a
+//!   valid Ed25519 signature;
 //! * one auth instruction to `MLDSAAccountAuth111…` (no accounts) carries
 //!   `num_entries | version=1 | (signer_index | scheme | pubkey | sig)*`;
 //! * the ML-DSA signature covers the serialized v1 message with every auth
@@ -11,7 +16,7 @@
 //! * Ed25519 co-signers sign the final message bytes.
 
 use {
-    crate::{MlDsaKeypair, derive::NATIVE_ADDRESS_DOMAIN, tx::TxOptions},
+    crate::{MlDsaKeypair, tx::TxOptions},
     anyhow::{Result, anyhow, bail, ensure},
     sha2::{Digest, Sha256},
     solana_hash::Hash,
@@ -44,20 +49,32 @@ pub const AUTH_ENTRY_SIZE: usize = 2 + ML_DSA_44_PUBLIC_KEY_SIZE + ML_DSA_44_SIG
 /// Offset of the signature inside an auth entry.
 pub const AUTH_ENTRY_SIGNATURE_OFFSET: usize = 2 + ML_DSA_44_PUBLIC_KEY_SIZE;
 
-/// `b"x1-mldsa-account-v1"` zero-padded to 31 bytes.
-pub fn slot_magic() -> [u8; 31] {
-    let mut m = [0u8; 31];
-    m[..NATIVE_ADDRESS_DOMAIN.len()].copy_from_slice(NATIVE_ADDRESS_DOMAIN);
-    m
-}
+/// Last 7 bytes of an ML-DSA signer's signature slot.
+pub const SLOT_MAGIC: [u8; 7] = *b"x1mldsa";
+/// Offset of the scheme tag in the signature slot.
+pub const SLOT_SCHEME_OFFSET: usize = 56;
+/// Offset of [`SLOT_MAGIC`] in the signature slot.
+pub const SLOT_MAGIC_OFFSET: usize = 57;
 
-/// 64-byte signature slot of an ML-DSA signer.
+/// 64-byte signature slot of an ML-DSA signer:
+/// `sha256(sig) || sha256(0x01 || sig)[..24] || scheme || b"x1mldsa"`.
 pub fn signature_slot(mldsa_signature: &[u8]) -> Signature {
     let mut slot = [0u8; 64];
-    slot[..31].copy_from_slice(&slot_magic());
-    slot[31] = SCHEME_MLDSA_44;
-    slot[32..].copy_from_slice(&Sha256::digest(mldsa_signature));
+    slot[..32].copy_from_slice(&Sha256::digest(mldsa_signature));
+    let h2 = Sha256::new()
+        .chain_update([1u8])
+        .chain_update(mldsa_signature)
+        .finalize();
+    slot[32..SLOT_SCHEME_OFFSET].copy_from_slice(&h2[..24]);
+    slot[SLOT_SCHEME_OFFSET] = SCHEME_MLDSA_44;
+    slot[SLOT_MAGIC_OFFSET..].copy_from_slice(&SLOT_MAGIC);
     Signature::from(slot)
+}
+
+/// Scheme tag of a signature slot if it is a native ML-DSA marker slot.
+pub fn slot_scheme(signature: &Signature) -> Option<u8> {
+    let b = signature.as_ref();
+    (b[SLOT_MAGIC_OFFSET..] == SLOT_MAGIC).then(|| b[SLOT_SCHEME_OFFSET])
 }
 
 /// Auth instruction with one entry and a zeroed signature.
@@ -258,12 +275,22 @@ mod tests {
 
     #[test]
     fn slot_layout() {
-        let s = signature_slot(&[7u8; 2420]);
+        let sig = [7u8; 2420];
+        let s = signature_slot(&sig);
         let b = s.as_ref();
-        assert_eq!(&b[..19], b"x1-mldsa-account-v1");
-        assert_eq!(&b[19..31], &[0u8; 12]);
-        assert_eq!(b[31], 1);
-        assert_eq!(&b[32..], Sha256::digest([7u8; 2420]).as_slice());
+        assert_eq!(&b[..32], Sha256::digest(sig).as_slice());
+        let mut pre = vec![1u8];
+        pre.extend_from_slice(&sig);
+        assert_eq!(&b[32..56], &Sha256::digest(&pre)[..24]);
+        assert_eq!(b[56], 1);
+        assert_eq!(&b[57..], b"x1mldsa");
+        assert_eq!(b[63], 0x61);
+        assert_eq!(slot_scheme(&s), Some(SCHEME_MLDSA_44));
+        // An ordinary signature is not a marker slot.
+        assert_eq!(slot_scheme(&Signature::from([0u8; 64])), None);
+        // No constant prefix: two different signatures share no leading 20 bytes.
+        let other = signature_slot(&[8u8; 2420]);
+        assert_ne!(&b[..20], &other.as_ref()[..20]);
     }
 
     #[test]
@@ -279,9 +306,10 @@ mod tests {
         assert_eq!(tx.message.static_account_keys()[0], address(&k).unwrap());
         verify_transaction(&tx).unwrap();
         // Pinned vector (seed 0..31, to [3;32], 1000 lamports, blockhash [42;32]).
-        // Byte-identical to agent D's `x1_mldsa_account::builder::transfer`,
-        // which also accepts it in `check_transaction_signatures` (checked
-        // against a copy of that crate during development).
+        // Byte-identical to agent D's `x1_mldsa_account::builder::transfer` at
+        // native-accounts 698ce2b (slot magic at the end), whose
+        // `check_transaction_signatures` accepts it and rejects `tamper(..)`
+        // with MlDsaFailure (checked against a copy of that crate).
         let wire = crate::tx::wire_bytes(&tx).unwrap();
         println!(
             "native transfer sha256 = {}",

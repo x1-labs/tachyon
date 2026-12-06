@@ -35,6 +35,6 @@ pub(crate) mod test_vectors {
     pub const VAULT_TRANSFER_WIRE_SHA256: &str =
         "a09154019ee192b3d0dd68883fa1995c6495860bcf317eaa7e18480320200d91";
     pub const NATIVE_TRANSFER_WIRE_SHA256: &str =
-        "e342a66e828596cb75accae474b93801cc038794290cfa4324e7685ea2217596";
+        "57bc2c5fafa501e85f6c5dcb785867c94c8c1448e85c6baeaf4943b6461f4e6e";
     pub const SEED_0_31_NATIVE_ADDRESS: &str = "34V9zBKdKLT65kXa6iRgzWTkzqegoWi4VpUbrp9Rrj2p";
 }

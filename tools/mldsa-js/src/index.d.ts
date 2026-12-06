@@ -166,7 +166,9 @@ export declare function buildVaultActionTx(o: {
 export declare const NATIVE_AUTH_PROGRAM_ID: string;
 export declare const NATIVE_SIGNING_CONTEXT: Uint8Array;
 export declare const NATIVE_DEFAULT_CONFIG: Readonly<V1Config>;
+export declare const NATIVE_SLOT_MAGIC: Uint8Array;
 export declare function nativeSignatureSlot(mldsaSignature: Uint8Array): Uint8Array;
+export declare function nativeSlotScheme(slot: Uint8Array): number | null;
 export declare function buildNativeTx(o: {
   keypair: MlDsaKeypair; instructions: Instruction[]; recentBlockhash: Address; config?: V1Config; ed25519Signers?: Uint8Array[];
 }): SignedTx;

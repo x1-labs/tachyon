@@ -123,7 +123,7 @@ where the 2420-byte signature sits inside the vault instruction.
 
 `account transfer` follows the wire format in `native-accounts/notes/native-wire.md`. The fee payer and only
 signer is the native address `sha256("x1-mldsa-account-v1" || 44 || pk)`. Signature slot 0 holds
-`magic || 0x01 || sha256(mldsa_sig)`, and an auth instruction to `MLDSAAccountAuth111…` carries the public key and
+`sha256(sig) || sha256(0x01 || sig)[..24] || 0x01 || b"x1mldsa"`, with the magic at the end so no 20-byte window of the transaction id is constant (layout from native-accounts 698ce2b), and an auth instruction to `MLDSAAccountAuth111…` carries the public key and
 the ML-DSA-44 signature. The signature covers the message with the auth signature bytes zeroed, using context
 `x1-mldsa-account-v1`.
 
