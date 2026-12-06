@@ -10,8 +10,13 @@
 //! message, leaving ~1.6 KB of headroom in a v1 transaction.
 //!
 //! The syscall is registered only once the `enable_mldsa_verify_syscall`
-//! feature is active. Before that, a program that imports it fails to load
-//! (like any program importing an unknown syscall).
+//! feature is active. Before that, deploying a program that imports it fails
+//! (the loader rejects unknown syscalls at deployment), and calling it from an
+//! already-loaded program aborts the program (`ProgramFailedToComplete`).
+//!
+//! On-chain, declare it through [`mldsa_verify`] (or with
+//! `solana_define_syscall::define_syscall!`), never as a plain `extern "C"`
+//! symbol: SBPF v3 programs resolve syscalls statically by name hash.
 //!
 //! # ABI
 //!
@@ -63,7 +68,7 @@
 //! offset  size  field
 //! 0       1     version = 1
 //! 1       1     parameter_set  (44 | 65 | 87)
-//! 2       2     flags          (bit 0 reserved, must be 0)
+//! 2       2     flags          (all bits reserved, must be 0)
 //! 4       4     reserved       (0)
 //! 8       N     public_key     (1312 for ML-DSA-44)
 //! ```
@@ -218,8 +223,9 @@ pub fn registered_public_key_data(parameter_set: MlDsaParameterSet, public_key: 
 }
 
 #[cfg(target_os = "solana")]
-unsafe extern "C" {
-    fn sol_mldsa_verify(params: *const SolMlDsaVerifyParams) -> u64;
+mod sys {
+    use super::SolMlDsaVerifyParams;
+    solana_define_syscall::define_syscall!(fn sol_mldsa_verify(params: *const SolMlDsaVerifyParams) -> u64);
 }
 
 /// Verifies `signature` over `message` (with `context`, usually empty) against
@@ -248,10 +254,15 @@ pub fn mldsa_verify(
         parameter_set: parameter_set as u64,
     };
     #[cfg(target_os = "solana")]
-    let result = unsafe { sol_mldsa_verify(&params) };
+    let result = unsafe { sys::sol_mldsa_verify(&params) };
     #[cfg(not(target_os = "solana"))]
     let result = match check_lengths(
         params.parameter_set,
+// `define_syscall!` emits a static (murmur3-hashed) syscall when the target
+// has static syscalls (SBPF v3+) and a dynamically relocated `extern "C"`
+// symbol on older SBPF versions. A plain `extern "C"` declaration does not
+// resolve under SBPF v3: the call fails with "exceeded max BPF to BPF call
+// depth" instead of reaching the runtime.
         params.signature_len,
         params.pubkey_len,
         params.context_len,

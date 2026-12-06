@@ -12290,11 +12290,24 @@ fn test_mldsa_fee_model_gate(fee_model: bool, expected_fee: u64) {
 /// The example program in `mldsa-program/verify-example` (built with
 /// `cargo-build-sbf`): registers an ML-DSA key in an account and verifies
 /// signatures against it with `sol_mldsa_verify`.
+/// Built for the default SBPF target (v0); loaded under loader v2.
 const MLDSA_VERIFY_EXAMPLE_ELF: &[u8] =
     include_bytes!("../../../mldsa-program/verify-example/x1_mldsa_verify_example.so");
+/// The same program built with `cargo-build-sbf --arch v3` (static syscalls);
+/// loaded under loader v3 (upgradeable).
+const MLDSA_VERIFY_EXAMPLE_V3_ELF: &[u8] =
+    include_bytes!("../../../mldsa-program/verify-example/x1_mldsa_verify_example_v3.so");
 
 fn mldsa_syscall_bank(
     deactivate: &[Pubkey],
+) -> (Arc<Bank>, Arc<RwLock<BankForks>>, Keypair, Pubkey) {
+    mldsa_syscall_bank_with_elf(deactivate, MLDSA_VERIFY_EXAMPLE_ELF, false)
+}
+
+fn mldsa_syscall_bank_with_elf(
+    deactivate: &[Pubkey],
+    elf: &[u8],
+    upgradeable: bool,
 ) -> (Arc<Bank>, Arc<RwLock<BankForks>>, Keypair, Pubkey) {
     let GenesisConfigInfo {
         mut genesis_config,
@@ -12307,16 +12320,44 @@ fn mldsa_syscall_bank(
     bank.activate_feature(&feature_set::enable_tx_v1::id());
     let (bank, bank_forks) = bank.wrap_with_bank_forks_for_tests();
     let program_id = Pubkey::new_unique();
-    bank.store_account(
-        &program_id,
-        &AccountSharedData::from(Account {
-            lamports: Rent::default().minimum_balance(MLDSA_VERIFY_EXAMPLE_ELF.len()),
-            data: MLDSA_VERIFY_EXAMPLE_ELF.to_vec(),
-            owner: bpf_loader::id(),
-            executable: true,
-            rent_epoch: 0,
-        }),
-    );
+    if upgradeable {
+        let programdata_id = Pubkey::new_unique();
+        let mut program_account = AccountSharedData::new_data(
+            Rent::default().minimum_balance(UpgradeableLoaderState::size_of_program()),
+            &UpgradeableLoaderState::Program {
+                programdata_address: programdata_id,
+            },
+            &bpf_loader_upgradeable::id(),
+        )
+        .unwrap();
+        program_account.set_executable(true);
+        let offset = UpgradeableLoaderState::size_of_programdata_metadata();
+        let mut programdata_account = AccountSharedData::new(
+            Rent::default().minimum_balance(offset + elf.len()),
+            offset + elf.len(),
+            &bpf_loader_upgradeable::id(),
+        );
+        programdata_account
+            .set_state(&UpgradeableLoaderState::ProgramData {
+                slot: 0,
+                upgrade_authority_address: None,
+            })
+            .unwrap();
+        programdata_account.data_as_mut_slice()[offset..].copy_from_slice(elf);
+        bank.store_account(&program_id, &program_account);
+        bank.store_account(&programdata_id, &programdata_account);
+    } else {
+        bank.store_account(
+            &program_id,
+            &AccountSharedData::from(Account {
+                lamports: Rent::default().minimum_balance(elf.len()),
+                data: elf.to_vec(),
+                owner: bpf_loader::id(),
+                executable: true,
+                rent_epoch: 0,
+            }),
+        );
+    }
     goto_end_of_slot(bank.clone());
     let bank = new_from_parent_with_fork_next_slot(bank, bank_forks.as_ref());
     (bank, bank_forks, mint_keypair, program_id)
@@ -12571,9 +12612,121 @@ fn test_mldsa_verify_syscall_feature_gate() {
     let tx = mldsa_syscall_v1_tx(&payer, &[verify], &[], bank.last_blockhash());
     let results = bank.try_process_entry_transactions(vec![tx]).unwrap();
     println!("syscall gate off, verify: {results:?}");
-    assert_matches!(
-        results[0],
-        Err(TransactionError::InstructionError(0, ref error))
-            if *error != InstructionError::Custom(5)
+    assert_eq!(
+        results,
+        vec![Err(TransactionError::InstructionError(
+            0,
+            InstructionError::ProgramFailedToComplete
+        ))]
+    );
+}
+
+/// Murmur3 hash under which SBPF v3 programs call `sol_mldsa_verify`.
+fn mldsa_verify_syscall_hash() -> u32 {
+    solana_program_runtime::solana_sbpf::ebpf::hash_symbol_name(
+        x1_mldsa_program::syscall::SOL_MLDSA_VERIFY.as_bytes(),
+    )
+}
+
+/// `.text` of a 64-bit little-endian ELF.
+fn mldsa_elf_text(elf: &[u8]) -> &[u8] {
+    let u16_at = |o: usize| u16::from_le_bytes(elf[o..o + 2].try_into().unwrap()) as usize;
+    let u32_at = |o: usize| u32::from_le_bytes(elf[o..o + 4].try_into().unwrap()) as usize;
+    let u64_at = |o: usize| u64::from_le_bytes(elf[o..o + 8].try_into().unwrap()) as usize;
+    let (shoff, shentsize, shnum, shstrndx) = (u64_at(0x28), u16_at(0x3a), u16_at(0x3c), u16_at(0x3e));
+    let section = |i: usize| shoff + i * shentsize;
+    let names = u64_at(section(shstrndx) + 0x18);
+    (0..shnum)
+        .map(section)
+        .find(|&sh| elf[names + u32_at(sh)..].starts_with(b".text\0"))
+        .map(|sh| &elf[u64_at(sh + 0x18)..u64_at(sh + 0x18) + u64_at(sh + 0x20)])
+        .expect(".text")
+}
+
+/// Fails if `x1_mldsa_program::syscall::mldsa_verify` declares the syscall as
+/// a plain `extern "C"` symbol: under SBPF v3 that compiles to a call to an
+/// unresolved function instead of the static syscall `call <hash>`.
+#[test]
+fn test_mldsa_verify_example_elfs_declare_syscall() {
+    // v0: dynamically relocated import.
+    assert_eq!(MLDSA_VERIFY_EXAMPLE_ELF[0x30..0x34], [0, 0, 0, 0]); // e_flags
+    assert!(
+        MLDSA_VERIFY_EXAMPLE_ELF
+            .windows(b"sol_mldsa_verify\0".len())
+            .any(|w| w == b"sol_mldsa_verify\0")
+    );
+    // v3: static syscall, encoded as `call imm` (opcode 0x85, src 0) with the
+    // murmur3 hash of the name, and no dynamic import.
+    assert_eq!(MLDSA_VERIFY_EXAMPLE_V3_ELF[0x30..0x34], [3, 0, 0, 0]); // e_flags
+    let hash = mldsa_verify_syscall_hash();
+    let static_calls = mldsa_elf_text(MLDSA_VERIFY_EXAMPLE_V3_ELF)
+        .chunks_exact(8)
+        .filter(|insn| {
+            insn[0] == 0x85
+                && insn[1] >> 4 == 0
+                && u32::from_le_bytes(insn[4..8].try_into().unwrap()) == hash
+        })
+        .count();
+    assert_eq!(static_calls, 1, "expected one static sol_mldsa_verify call");
+}
+
+/// The SBPF v3 build, deployed under loader v3, verifies through the syscall.
+#[test]
+fn test_mldsa_verify_syscall_sbpf_v3() {
+    use ml_dsa::{KeyExport, MlDsa44, SigningKey};
+    let (bank, _bank_forks, payer, program_id) =
+        mldsa_syscall_bank_with_elf(&[], MLDSA_VERIFY_EXAMPLE_V3_ELF, true);
+    assert!(
+        bank.feature_set
+            .is_active(&feature_set::enable_sbpf_v3_deployment_and_execution::id())
+    );
+
+    let signing_key = SigningKey::<MlDsa44>::from_seed(&[42u8; 32].into());
+    let key_account = Pubkey::new_unique();
+    bank.store_account(
+        &key_account,
+        &AccountSharedData::from(Account {
+            lamports: bank.get_minimum_balance_for_rent_exemption(1320),
+            data: x1_mldsa_program::syscall::registered_public_key_data(
+                x1_mldsa_program::MlDsaParameterSet::MlDsa44,
+                &signing_key.as_ref().to_bytes(),
+            ),
+            owner: program_id,
+            executable: false,
+            rent_epoch: 0,
+        }),
+    );
+    let message = [7u8; 32];
+    let signature = signing_key
+        .expanded_key()
+        .sign_deterministic(&message, b"")
+        .unwrap()
+        .encode()
+        .to_vec();
+    let verify = |signature: &[u8]| {
+        let mut data = vec![1u8];
+        data.extend_from_slice(signature);
+        data.extend_from_slice(&message);
+        let ix = Instruction::new_with_bytes(
+            program_id,
+            &data,
+            vec![AccountMeta::new_readonly(key_account, false)],
+        );
+        mldsa_syscall_v1_tx(&payer, &[ix], &[], bank.last_blockhash())
+    };
+    assert_eq!(
+        bank.try_process_entry_transactions(vec![verify(&signature)])
+            .unwrap(),
+        vec![Ok(())]
+    );
+    let mut tampered = signature.clone();
+    tampered[10] ^= 1;
+    assert_eq!(
+        bank.try_process_entry_transactions(vec![verify(&tampered)])
+            .unwrap(),
+        vec![Err(TransactionError::InstructionError(
+            0,
+            InstructionError::Custom(5)
+        ))]
     );
 }
