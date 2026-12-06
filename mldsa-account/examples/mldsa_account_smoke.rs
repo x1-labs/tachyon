@@ -6,7 +6,7 @@
 //! mldsa_account_smoke airdrop  --url URL --key KEY.json --lamports N
 //! mldsa_account_smoke balance  --url URL --key KEY.json
 //! mldsa_account_smoke transfer --url URL --key KEY.json --to PUBKEY --lamports N
-//!                              [--tamper] [--skip-preflight] [--no-confirm]
+//!                              [--tamper] [--skip-preflight] [--no-confirm] [--simulate-unsigned]
 //! ```
 //!
 //! The key file is JSON: `{"scheme":"ml-dsa-44","parameter_set":44,
@@ -25,7 +25,10 @@ use {
     solana_commitment_config::CommitmentConfig,
     solana_pubkey::Pubkey,
     solana_rpc_client::rpc_client::RpcClient,
-    solana_rpc_client_api::{config::RpcSendTransactionConfig, request::RpcRequest},
+    solana_rpc_client_api::{
+        config::{RpcSendTransactionConfig, RpcSimulateTransactionConfig},
+        request::RpcRequest,
+    },
     std::{collections::HashMap, process::exit, str::FromStr, thread::sleep, time::Duration},
     x1_mldsa_account::builder::{MlDsaAccountKeypair, transfer},
 };
@@ -77,7 +80,10 @@ fn main() {
     let mut i = 1;
     while i < args.len() {
         let k = args[i].trim_start_matches("--").to_string();
-        if matches!(k.as_str(), "tamper" | "skip-preflight" | "no-confirm") {
+        if matches!(
+            k.as_str(),
+            "tamper" | "skip-preflight" | "no-confirm" | "simulate-unsigned"
+        ) {
             opts.insert(k, "1".into());
             i += 1;
         } else {
@@ -163,6 +169,29 @@ fn main() {
                 if let solana_message::VersionedMessage::V1(m) = &mut tx.message {
                     m.instructions[0].data[4] ^= 1;
                 }
+            }
+            if opts.contains_key("simulate-unsigned") {
+                // Preview before signing: all-zero signature slot,
+                // simulateTransaction with sigVerify=false.
+                tx.signatures[0] = solana_signature::Signature::default();
+                let config = RpcSimulateTransactionConfig {
+                    sig_verify: false,
+                    commitment: Some(CommitmentConfig::confirmed()),
+                    ..RpcSimulateTransactionConfig::default()
+                };
+                let row = match client.simulate_transaction_with_config(&tx, config) {
+                    Ok(r) => json!({
+                        "kind": "simulate-unsigned",
+                        "status": if r.value.err.is_none() { "ok" } else { "err" },
+                        "err": r.value.err.map(|e| format!("{e:?}")),
+                        "fee": r.value.fee,
+                        "compute_units": r.value.units_consumed,
+                    }),
+                    Err(err) => json!({"kind": "simulate-unsigned", "status": "rejected",
+                                       "error": err.to_string()}),
+                };
+                println!("{row}");
+                return;
             }
             let size = wincode::serialized_size(&tx).unwrap();
             let before = client.get_balance(&key.address()).unwrap_or(0);
