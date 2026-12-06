@@ -14,12 +14,17 @@
 //! 2. transfer XNT out with a valid ML-DSA signature
 //! 3. bad signature / other key / swapped destination / signature for another
 //!    cluster id -> rejected
-//! 4. replay of the step-2 instruction (new tx, same ML-DSA sig) -> rejected
-//! 5. rotate A -> B; old key rejected, new key accepted
+//! 4. replay of the step-2 instruction (new tx, same ML-DSA sig) -> rejected;
+//!    expired action, replay of a failed action after expiry -> rejected;
+//!    Cancel consumes the nonce and voids an outstanding signature
+//! 5. rotate A -> B (pending); revert too early rejected; old key rejected,
+//!    new key accepted (confirms); revert after confirmation rejected
 //! 6. hybrid policy (Ed25519 H + ML-DSA): without H rejected, with H accepted
 //! 7. SPL token transfer out of a vault-owned token account; swapped source
 //!    token account and source == destination rejected; replay rejected
 //! 8. precompile-introspection mode: measured; does not fit in 4096 bytes
+//! 9. rotation to a corrupted public key: cannot be confirmed, stays
+//!    revertible (RevertRotate before the window rejected)
 //!
 //! Messages are signed with `cluster_id(--cluster)` derived locally; the
 //! driver refuses to sign (exit 1) if the vault's stored cluster id differs.
@@ -183,7 +188,11 @@ const E_ALREADY_INITIALIZED: u32 = 3;
 const E_SIGNATURE_INVALID: u32 = 5;
 const E_HYBRID_SIGNER_MISSING: u32 = 7;
 const E_INVALID_ACCOUNT: u32 = 10;
+const E_INSUFFICIENT_FUNDS: u32 = 8;
 const E_CACHE_NOT_READY: u32 = 13;
+const E_EXPIRED: u32 = 15;
+const E_REVERT_TOO_EARLY: u32 = 16;
+const E_NO_PENDING_ROTATION: u32 = 17;
 
 struct Ctx {
     rpc: Rpc,
@@ -194,7 +203,12 @@ struct Ctx {
     cluster_name: String,
     payer: Keypair,
     results: Vec<Value>,
+    /// `valid_until_slot` of the most recent [`Ctx::until`] call.
+    vu: u64,
 }
+
+/// Validity window of signed actions (slots after the current slot).
+const VALID_SLOTS: u64 = 600;
 
 impl Ctx {
     /// Build, sign and send a v1 transaction; record the outcome.
@@ -354,10 +368,94 @@ impl Ctx {
         );
     }
 
+    fn slot(&self) -> u64 {
+        self.rpc
+            .call("getSlot", json!([{"commitment": "processed"}]))
+            .expect("getSlot")
+            .as_u64()
+            .unwrap()
+    }
+
+    /// Fresh `valid_until_slot` (current slot + [`VALID_SLOTS`]); also kept
+    /// in `self.vu` for the instruction data.
+    fn until(&mut self) -> u64 {
+        self.vu = self.slot() + VALID_SLOTS;
+        self.vu
+    }
+
+    /// Wait until the cluster is past `slot`.
+    fn wait_past(&self, slot: u64) {
+        while self.slot() <= slot + 1 {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
+
     fn vault_nonce(&self, vault: &Pubkey) -> u64 {
         let d = self.rpc.account_data(vault).expect("vault missing");
         state::read_u64(&d, state::OFF_NONCE)
     }
+}
+
+/// A Transfer signed by `key` at the vault's current nonce, valid until
+/// `valid_until_slot`.
+#[allow(clippy::too_many_arguments)]
+fn signed_transfer(
+    cx: &Ctx,
+    cluster: &[u8; 32],
+    vault: &Pubkey,
+    key: &MlDsaKey,
+    dest: &Pubkey,
+    lamports: u64,
+    valid_until_slot: u64,
+) -> Instruction {
+    let msg = vix::signed_message(
+        cluster,
+        vault,
+        cx.vault_nonce(vault),
+        valid_until_slot,
+        vix::TAG_TRANSFER,
+        &vix::transfer_payload(dest, lamports),
+    );
+    vix::transfer(
+        &cx.program,
+        &cx.payer.pubkey(),
+        vault,
+        dest,
+        lamports,
+        &vix::Extra {
+            valid_until_slot,
+            signature: Some(key.sign(&msg)),
+            ..Default::default()
+        },
+    )
+}
+
+/// A Cancel signed by `key` at the vault's current nonce.
+fn signed_cancel(cx: &mut Ctx, cluster: &[u8; 32], vault: &Pubkey, key: &MlDsaKey) -> Instruction {
+    let vu = cx.until();
+    let msg = vix::signed_message(
+        cluster,
+        vault,
+        cx.vault_nonce(vault),
+        vu,
+        vix::TAG_CANCEL,
+        &[],
+    );
+    vix::cancel(
+        &cx.program,
+        &cx.payer.pubkey(),
+        vault,
+        &vix::Extra {
+            valid_until_slot: vu,
+            signature: Some(key.sign(&msg)),
+            ..Default::default()
+        },
+    )
+}
+
+/// `rotation_pending` flag of the vault.
+fn rotation_pending(cx: &Ctx, vault: &Pubkey) -> bool {
+    cx.rpc.account_data(vault).unwrap()[state::off_rotation_pending(1312)] != 0
 }
 
 fn system_transfer(from: &Pubkey, to: &Pubkey, lamports: u64) -> Instruction {
@@ -466,6 +564,7 @@ fn main() {
         cluster_name,
         payer,
         results: vec![],
+        vu: 0,
     };
     let fp = cx.payer.pubkey();
     if let Some(phase) = rollback {
@@ -506,6 +605,7 @@ fn main() {
         &cluster,
         &vault,
         n,
+        cx.until(),
         vix::TAG_TRANSFER,
         &vix::transfer_payload(&dest, amount),
     );
@@ -517,6 +617,7 @@ fn main() {
         &dest,
         amount,
         &vix::Extra {
+            valid_until_slot: cx.vu,
             signature: Some(good_sig.clone()),
             ..Default::default()
         },
@@ -540,6 +641,7 @@ fn main() {
         &cluster,
         &vault,
         n,
+        cx.until(),
         vix::TAG_TRANSFER,
         &vix::transfer_payload(&dest, amount),
     );
@@ -555,6 +657,7 @@ fn main() {
             &dest,
             amount,
             &vix::Extra {
+                valid_until_slot: cx.vu,
                 signature: Some(bad),
                 ..Default::default()
             },
@@ -573,6 +676,7 @@ fn main() {
             &dest,
             amount,
             &vix::Extra {
+                valid_until_slot: cx.vu,
                 signature: Some(key_x.sign(&msg)),
                 ..Default::default()
             },
@@ -591,6 +695,7 @@ fn main() {
             &other_dest,
             amount,
             &vix::Extra {
+                valid_until_slot: cx.vu,
                 signature: Some(key_a.sign(&msg)),
                 ..Default::default()
             },
@@ -604,6 +709,7 @@ fn main() {
         &vix::cluster_id("x1-testnet"),
         &vault,
         n,
+        cx.until(),
         vix::TAG_TRANSFER,
         &vix::transfer_payload(&dest, amount),
     );
@@ -617,6 +723,7 @@ fn main() {
             &dest,
             amount,
             &vix::Extra {
+                valid_until_slot: cx.vu,
                 signature: Some(key_a.sign(&testnet_msg)),
                 ..Default::default()
             },
@@ -660,6 +767,7 @@ fn main() {
         &cluster,
         &vault,
         n,
+        cx.until(),
         vix::TAG_TRANSFER,
         &vix::transfer_payload(&dest, amount),
     );
@@ -670,6 +778,7 @@ fn main() {
         &dest,
         amount,
         &vix::Extra {
+            valid_until_slot: cx.vu,
             signature: Some(key_a.sign(&msg)),
             ..Default::default()
         },
@@ -683,6 +792,55 @@ fn main() {
     );
     cx.payer = main_payer;
 
+    // ---- 4b. expiry and Cancel (round 4) ----
+    // Expired: signed with a short window, submitted after it.
+    let short = cx.slot() + 3;
+    let ix = signed_transfer(&cx, &cluster, &vault, &key_a, &dest, amount, short);
+    cx.wait_past(short);
+    cx.send(
+        "transfer submitted after valid_until_slot",
+        Expect::Custom(E_EXPIRED),
+        &[ix],
+        &[],
+    );
+    // A failed action stays valid only until it expires: it cannot be
+    // replayed later once it would succeed.
+    let too_much = 1_000 * LAMPORTS_PER_XNT;
+    let short = cx.slot() + 10;
+    let failed_ix = signed_transfer(&cx, &cluster, &vault, &key_a, &dest, too_much, short);
+    cx.send(
+        "transfer 1000 XNT (more than the vault holds)",
+        Expect::Custom(E_INSUFFICIENT_FUNDS),
+        std::slice::from_ref(&failed_ix),
+        &[],
+    );
+    let n_before = cx.vault_nonce(&vault);
+    cx.wait_past(short);
+    cx.send(
+        "replay of the failed transfer after expiry",
+        Expect::Custom(E_EXPIRED),
+        &[failed_ix],
+        &[],
+    );
+    // Cancel voids an outstanding signature at the current nonce.
+    let vu = cx.until();
+    let outstanding = signed_transfer(&cx, &cluster, &vault, &key_a, &dest, amount, vu);
+    let vault_bal = cx.rpc.balance(&vault);
+    let ix = signed_cancel(&mut cx, &cluster, &vault, &key_a);
+    cx.send("cancel nonce (signed by A)", Expect::Ok, &[ix], &[]);
+    let (n_after, vault_bal_after) = (cx.vault_nonce(&vault), cx.rpc.balance(&vault));
+    cx.check(
+        "cancel consumed the nonce and moved nothing",
+        n_before == n_after - 1 && vault_bal_after == vault_bal,
+        format!("nonce {n_before} -> {n_after}, vault balance {vault_bal} -> {vault_bal_after}"),
+    );
+    cx.send(
+        "outstanding transfer after cancel",
+        Expect::Custom(E_SIGNATURE_INVALID),
+        &[outstanding],
+        &[],
+    );
+
     // ---- 5. rotate ----
     let key_b = MlDsaKey::random();
     let n = cx.vault_nonce(&vault);
@@ -690,6 +848,7 @@ fn main() {
         &cluster,
         &vault,
         n,
+        cx.until(),
         vix::TAG_ROTATE_KEY,
         &vix::rotate_payload(44, &key_b.pk),
     );
@@ -703,6 +862,7 @@ fn main() {
             44,
             &key_b.pk,
             &vix::Extra {
+                valid_until_slot: cx.vu,
                 signature: Some(key_a.sign(&msg)),
                 ..Default::default()
             },
@@ -710,6 +870,18 @@ fn main() {
         &[],
     );
     cx.prepare(&vault, "after rotation");
+    let pending = rotation_pending(&cx, &vault);
+    cx.check(
+        "rotation pending until B confirms",
+        pending,
+        format!("rotation_pending {pending}"),
+    );
+    cx.send(
+        "revert rotation before the window",
+        Expect::Custom(E_REVERT_TOO_EARLY),
+        &[vix::revert_rotate(&program, &vault)],
+        &[],
+    );
     let d = cx.rpc.account_data(&vault).unwrap();
     assert!(
         d[state::OFF_PUBKEY..state::OFF_PUBKEY + 1312] == key_b.pk[..],
@@ -725,6 +897,7 @@ fn main() {
         &cluster,
         &vault,
         n,
+        cx.until(),
         vix::TAG_TRANSFER,
         &vix::transfer_payload(&dest, amount),
     );
@@ -738,6 +911,7 @@ fn main() {
             &dest,
             amount,
             &vix::Extra {
+                valid_until_slot: cx.vu,
                 signature: Some(key_a.sign(&msg)),
                 ..Default::default()
             },
@@ -745,7 +919,7 @@ fn main() {
         &[],
     );
     cx.send(
-        "transfer signed by NEW key B",
+        "transfer signed by NEW key B (confirms rotation)",
         Expect::Ok,
         &[vix::transfer(
             &program,
@@ -754,10 +928,24 @@ fn main() {
             &dest,
             amount,
             &vix::Extra {
+                valid_until_slot: cx.vu,
                 signature: Some(key_b.sign(&msg)),
                 ..Default::default()
             },
         )],
+        &[],
+    );
+
+    let pending = rotation_pending(&cx, &vault);
+    cx.check(
+        "rotation confirmed by B's signature",
+        !pending,
+        format!("rotation_pending {pending}"),
+    );
+    cx.send(
+        "revert rotation after confirmation",
+        Expect::Custom(E_NO_PENDING_ROTATION),
+        &[vix::revert_rotate(&program, &vault)],
         &[],
     );
 
@@ -768,6 +956,7 @@ fn main() {
         &cluster,
         &vault,
         n,
+        cx.until(),
         vix::TAG_SET_POLICY,
         &vix::set_policy_payload(1, &hybrid.pubkey()),
     );
@@ -781,6 +970,7 @@ fn main() {
             1,
             &hybrid.pubkey(),
             &vix::Extra {
+                valid_until_slot: cx.vu,
                 signature: Some(key_b.sign(&msg)),
                 hybrid_signers: vec![hybrid.pubkey()],
             },
@@ -792,6 +982,7 @@ fn main() {
         &cluster,
         &vault,
         n,
+        cx.until(),
         vix::TAG_TRANSFER,
         &vix::transfer_payload(&dest, amount),
     );
@@ -806,6 +997,7 @@ fn main() {
             &dest,
             amount,
             &vix::Extra {
+                valid_until_slot: cx.vu,
                 signature: Some(sig_b.clone()),
                 ..Default::default()
             },
@@ -822,6 +1014,7 @@ fn main() {
             &dest,
             amount,
             &vix::Extra {
+                valid_until_slot: cx.vu,
                 signature: Some(sig_b),
                 hybrid_signers: vec![hybrid.pubkey()],
             },
@@ -833,6 +1026,7 @@ fn main() {
         &cluster,
         &vault,
         n,
+        cx.until(),
         vix::TAG_SET_POLICY,
         &vix::set_policy_payload(0, &Pubkey::default()),
     );
@@ -846,6 +1040,7 @@ fn main() {
             0,
             &Pubkey::default(),
             &vix::Extra {
+                valid_until_slot: cx.vu,
                 signature: Some(key_b.sign(&msg)),
                 hybrid_signers: vec![hybrid.pubkey()],
             },
@@ -930,7 +1125,15 @@ fn main() {
             &dest_token.pubkey(),
             amount,
         );
-        let msg = vix::signed_message(&cluster, &vault, n, vix::TAG_TRANSFER_TOKEN, &payload);
+        let msg = vix::signed_message(
+            &cluster,
+            &vault,
+            n,
+            cx.until(),
+            vix::TAG_TRANSFER_TOKEN,
+            &payload,
+        );
+        let vu = cx.vu;
         let sig = key_b.sign(&msg);
         let token_ix = |source: &Pubkey, dest: &Pubkey| {
             vix::transfer_token(
@@ -943,6 +1146,7 @@ fn main() {
                 dest,
                 amount,
                 &vix::Extra {
+                    valid_until_slot: vu,
                     signature: Some(sig.clone()),
                     ..Default::default()
                 },
@@ -1005,6 +1209,7 @@ fn main() {
         &cluster,
         &vault,
         n,
+        cx.until(),
         vix::TAG_TRANSFER,
         &vix::transfer_payload(&dest, amount),
     );
@@ -1014,8 +1219,83 @@ fn main() {
         Expect::RpcRejected,
         &[
             mldsa_precompile_ix(&key_b.pk, &sig_b, &msg),
-            vix::transfer(&program, &fp, &vault, &dest, amount, &vix::Extra::default()),
+            vix::transfer(
+                &program,
+                &fp,
+                &vault,
+                &dest,
+                amount,
+                &vix::Extra {
+                    valid_until_slot: cx.vu,
+                    ..Default::default()
+                },
+            ),
         ],
+        &[],
+    );
+
+    // ---- 9. rotation to a corrupted key (round 4) ----
+    // A key whose public key was corrupted on the way to the vault: its
+    // holder cannot confirm the rotation, and the vault does not lose its key
+    // (RevertRotate after the confirmation window; the window itself,
+    // 216,000 slots, is covered by the host tests).
+    let key_c = MlDsaKey::random();
+    let (vault_c, _) = vix::vault_address(&program, 44, &key_c.pk);
+    cx.send(
+        "corrupted rotation: create vault (key C)",
+        Expect::Ok,
+        &[vix::create(&program, &fp, 44, &key_c.pk)],
+        &[],
+    );
+    cx.prepare(&vault_c, "vault C");
+    let cluster_c = cx.signing_cluster(&vault_c);
+    let key_d = MlDsaKey::random();
+    let mut corrupted = key_d.pk.clone();
+    corrupted[100] ^= 0x40;
+    let n = cx.vault_nonce(&vault_c);
+    let msg = vix::signed_message(
+        &cluster_c,
+        &vault_c,
+        n,
+        cx.until(),
+        vix::TAG_ROTATE_KEY,
+        &vix::rotate_payload(44, &corrupted),
+    );
+    cx.send(
+        "corrupted rotation: rotate C -> corrupted D",
+        Expect::Ok,
+        &[vix::rotate_key(
+            &program,
+            &fp,
+            &vault_c,
+            44,
+            &corrupted,
+            &vix::Extra {
+                valid_until_slot: cx.vu,
+                signature: Some(key_c.sign(&msg)),
+                ..Default::default()
+            },
+        )],
+        &[],
+    );
+    cx.prepare(&vault_c, "corrupted key");
+    let ix = signed_cancel(&mut cx, &cluster_c, &vault_c, &key_d);
+    cx.send(
+        "corrupted rotation: D cannot confirm",
+        Expect::Custom(E_SIGNATURE_INVALID),
+        &[ix],
+        &[],
+    );
+    let pending = rotation_pending(&cx, &vault_c);
+    cx.check(
+        "corrupted rotation: still pending (revertible)",
+        pending,
+        format!("rotation_pending {pending}"),
+    );
+    cx.send(
+        "corrupted rotation: revert before the window",
+        Expect::Custom(E_REVERT_TOO_EARLY),
+        &[vix::revert_rotate(&program, &vault_c)],
         &[],
     );
 
@@ -1147,12 +1427,13 @@ fn rollback_check(cx: &mut Ctx, phase: &str, out_dir: &str) {
             let vault = Pubkey::from_str(st["vault"].as_str().unwrap()).unwrap();
             let cluster = cx.signing_cluster(&vault);
             let dest = Keypair::new().pubkey();
-            let transfer = |cx: &Ctx| {
+            let transfer = |cx: &mut Ctx| {
                 let n = cx.vault_nonce(&vault);
                 let msg = vix::signed_message(
                     &cluster,
                     &vault,
                     n,
+                    cx.until(),
                     vix::TAG_TRANSFER,
                     &vix::transfer_payload(&dest, LAMPORTS_PER_XNT),
                 );
@@ -1163,6 +1444,7 @@ fn rollback_check(cx: &mut Ctx, phase: &str, out_dir: &str) {
                     &dest,
                     LAMPORTS_PER_XNT,
                     &vix::Extra {
+                        valid_until_slot: cx.vu,
                         signature: Some(key.sign(&msg)),
                         ..Default::default()
                     },
