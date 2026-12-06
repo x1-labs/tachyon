@@ -683,6 +683,20 @@ pub fn add_args<'a>(app: App<'a, 'a>, default_args: &'a DefaultArgs) -> App<'a, 
             .help("Controls the rate of the clients connections per IpAddr per minute."),
     )
     .arg(
+        Arg::with_name("tpu_max_large_transactions_in_flight_per_connection")
+            .long("tpu-max-large-transactions-in-flight-per-connection")
+            .takes_value(true)
+            .default_value(&default_args.tpu_max_large_transactions_in_flight_per_connection)
+            .validator(is_parsable::<usize>)
+            .hidden(hidden_unless_forced())
+            .help(
+                "Maximum number of transactions larger than 1232 bytes (v1 transactions) that a \
+                 single TPU / TPU-forward QUIC connection may have in flight at once. Further \
+                 large streams on that connection are stopped and dropped until earlier ones have \
+                 been processed.",
+            ),
+    )
+    .arg(
         Arg::with_name("vote_use_quic")
             .long("vote-use-quic")
             .takes_value(true)
