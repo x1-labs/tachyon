@@ -15,8 +15,16 @@ pub const VERIFY_PACKET_CHUNK_SIZE: usize = 128;
 
 /// Returns true if the signature on the packet verifies.
 /// Caller must do packet.set_discard(true) if this returns false.
+///
+/// `max_v1_transaction_size` is `None` while v1 transactions are disabled
+/// (`enable_tx_v1` inactive) and otherwise the largest v1 transaction accepted:
+/// 4096 bytes, or 8192 bytes once `enable_tx_v1_8k` is active.
 #[must_use]
-fn verify_packet(packet: &mut PacketRefMut, reject_non_vote: bool, enable_tx_v1: bool) -> bool {
+fn verify_packet(
+    packet: &mut PacketRefMut,
+    reject_non_vote: bool,
+    max_v1_transaction_size: Option<usize>,
+) -> bool {
     // If this packet was already marked as discard, drop it
     if packet.meta().discard() {
         return false;
@@ -27,11 +35,17 @@ fn verify_packet(packet: &mut PacketRefMut, reject_non_vote: bool, enable_tx_v1:
     };
 
     let (is_simple_vote_tx, verified) = {
-        let Ok(view) = SanitizedTransactionView::try_new_sanitized(data, true) else {
+        // v1 transactions are sanitized against the largest size the current
+        // features allow; with v1 disabled they are dropped right after parsing.
+        let Ok(view) = SanitizedTransactionView::try_new_sanitized_with_max_v1_size(
+            data,
+            true,
+            max_v1_transaction_size.unwrap_or(solana_message::v1::MAX_TRANSACTION_SIZE),
+        ) else {
             return false;
         };
 
-        if !enable_tx_v1 && matches!(view.version(), TransactionVersion::V1) {
+        if max_v1_transaction_size.is_none() && matches!(view.version(), TransactionVersion::V1) {
             return false;
         }
 
@@ -109,13 +123,13 @@ pub fn ed25519_verify(
     batches: &mut [PacketBatch],
     reject_non_vote: bool,
     packet_count: usize,
-    enable_tx_v1: bool,
+    max_v1_transaction_size: Option<usize>,
 ) {
     debug!("CPU ECDSA for {packet_count}");
     thread_pool.install(|| {
         batches.par_iter_mut().flatten().for_each(|mut packet| {
             if !packet.meta().discard()
-                && !verify_packet(&mut packet, reject_non_vote, enable_tx_v1)
+                && !verify_packet(&mut packet, reject_non_vote, max_v1_transaction_size)
             {
                 packet.meta_mut().set_discard(true);
             }
@@ -123,9 +137,15 @@ pub fn ed25519_verify(
     });
 }
 
-pub fn ed25519_verify_serial(batch: &mut PacketBatch, reject_non_vote: bool, enable_tx_v1: bool) {
+pub fn ed25519_verify_serial(
+    batch: &mut PacketBatch,
+    reject_non_vote: bool,
+    max_v1_transaction_size: Option<usize>,
+) {
     for mut packet in batch.iter_mut() {
-        if !packet.meta().discard() && !verify_packet(&mut packet, reject_non_vote, enable_tx_v1) {
+        if !packet.meta().discard()
+            && !verify_packet(&mut packet, reject_non_vote, max_v1_transaction_size)
+        {
             packet.meta_mut().set_discard(true);
         }
     }
@@ -254,11 +274,7 @@ mod tests {
         let actual_num_sigs = 5;
 
         let mut packet = packet_from_num_sigs(required_num_sigs, actual_num_sigs);
-        assert!(!sigverify::verify_packet(
-            &mut packet.as_mut(),
-            false,
-            false
-        ));
+        assert!(!sigverify::verify_packet(&mut packet.as_mut(), false, None));
     }
 
     #[test]
@@ -271,11 +287,7 @@ mod tests {
         data.truncate(2);
 
         let mut packet = BytesPacket::from_bytes(None, Bytes::from(data));
-        assert!(!sigverify::verify_packet(
-            &mut packet.as_mut(),
-            false,
-            false
-        ));
+        assert!(!sigverify::verify_packet(&mut packet.as_mut(), false, None));
     }
 
     #[test]
@@ -289,7 +301,7 @@ mod tests {
         tx.message.header.num_required_signatures = NUM_SIG as u8;
         let mut packet = BytesPacket::from_data(None, tx).unwrap();
 
-        assert!(!verify_packet(&mut packet.as_mut(), false, false));
+        assert!(!verify_packet(&mut packet.as_mut(), false, None));
 
         packet.meta_mut().set_discard(false);
         let mut batches = generate_packet_batches(&packet, 1, 1);
@@ -320,7 +332,7 @@ mod tests {
 
         let mut packet = BytesPacket::from_data(None, tx).unwrap();
 
-        assert!(!verify_packet(&mut packet.as_mut(), false, false));
+        assert!(!verify_packet(&mut packet.as_mut(), false, None));
 
         packet.meta_mut().set_discard(false);
         let mut batches = generate_packet_batches(&packet, 1, 1);
@@ -337,11 +349,7 @@ mod tests {
         data[0] = 0x7f;
 
         let mut packet = BytesPacket::from_bytes(None, Bytes::from(data));
-        assert!(!sigverify::verify_packet(
-            &mut packet.as_mut(),
-            false,
-            false
-        ));
+        assert!(!sigverify::verify_packet(&mut packet.as_mut(), false, None));
     }
 
     #[test]
@@ -356,11 +364,7 @@ mod tests {
         data[3] = 0xff;
 
         let mut packet = BytesPacket::from_bytes(None, Bytes::from(data));
-        assert!(!sigverify::verify_packet(
-            &mut packet.as_mut(),
-            false,
-            false
-        ));
+        assert!(!sigverify::verify_packet(&mut packet.as_mut(), false, None));
     }
 
     #[test]
@@ -374,11 +378,7 @@ mod tests {
         data[PUBKEY_OFFSET] = 0x7f;
 
         let mut packet = BytesPacket::from_bytes(None, Bytes::from(data));
-        assert!(!sigverify::verify_packet(
-            &mut packet.as_mut(),
-            false,
-            false
-        ));
+        assert!(!sigverify::verify_packet(&mut packet.as_mut(), false, None));
     }
 
     #[test]
@@ -396,11 +396,7 @@ mod tests {
         let mut tx = Transaction::new_unsigned(message);
         tx.signatures = vec![Signature::default()];
         let mut packet = BytesPacket::from_data(None, tx).unwrap();
-        assert!(!sigverify::verify_packet(
-            &mut packet.as_mut(),
-            false,
-            false
-        ));
+        assert!(!sigverify::verify_packet(&mut packet.as_mut(), false, None));
     }
 
     #[test]
@@ -414,11 +410,7 @@ mod tests {
         data[MESSAGE_OFFSET] = MESSAGE_VERSION_PREFIX + 2;
 
         let mut packet = BytesPacket::from_bytes(None, Bytes::from(data));
-        assert!(!sigverify::verify_packet(
-            &mut packet.as_mut(),
-            false,
-            false
-        ));
+        assert!(!sigverify::verify_packet(&mut packet.as_mut(), false, None));
     }
 
     fn generate_bytes_packet_batches(
@@ -490,7 +482,7 @@ mod tests {
     fn ed25519_verify(batches: &mut [PacketBatch]) {
         let threadpool = threadpool_for_tests();
         let packet_count = sigverify::count_packets_in_batches(batches);
-        sigverify::ed25519_verify(&threadpool, batches, false, packet_count, false);
+        sigverify::ed25519_verify(&threadpool, batches, false, packet_count, None);
     }
 
     #[test]
@@ -696,9 +688,68 @@ mod tests {
         };
 
         assert_eq!(
-            sigverify::verify_packet(&mut packet.as_mut(), false, false),
+            sigverify::verify_packet(&mut packet.as_mut(), false, None),
             !too_many_ixs
         );
+    }
+
+    /// A signed v1 transaction of exactly `size` serialized bytes.
+    fn signed_v1_tx_of_size(size: usize) -> Vec<u8> {
+        let payer = Keypair::new();
+        let program_id = Pubkey::new_unique();
+        let build = |data_len: usize| {
+            let instruction = Instruction::new_with_bytes(program_id, &vec![7u8; data_len], vec![]);
+            let message = solana_message::v1::Message::try_compile(
+                &payer.pubkey(),
+                &[instruction],
+                Hash::default(),
+            )
+            .unwrap();
+            let tx =
+                VersionedTransaction::try_new(VersionedMessage::V1(message), &[&payer]).unwrap();
+            wincode::serialize(&tx).unwrap()
+        };
+        let overhead = build(512).len() - 512;
+        let data = build(size - overhead);
+        assert_eq!(data.len(), size);
+        data
+    }
+
+    // (size, max_v1_transaction_size, expected)
+    #[test_case(4096, None, false; "v1_disabled")]
+    #[test_case(4096, Some(4096), true; "4096_gate_off")]
+    #[test_case(4097, Some(4096), false; "4097_gate_off")]
+    #[test_case(4097, Some(8192), true; "4097_gate_on")]
+    #[test_case(8192, Some(8192), true; "8192_gate_on")]
+    #[test_case(8193, Some(8192), false; "8193_gate_on")]
+    fn test_verify_packet_tx_v1_size(
+        size: usize,
+        max_v1_transaction_size: Option<usize>,
+        expected: bool,
+    ) {
+        let mut packet = BytesPacket::from_bytes(None, signed_v1_tx_of_size(size));
+        assert_eq!(
+            verify_packet(&mut packet.as_mut(), false, max_v1_transaction_size),
+            expected,
+        );
+    }
+
+    #[test]
+    fn test_verify_packet_legacy_size_unchanged_by_8k_gate() {
+        // A legacy transaction over PACKET_DATA_SIZE is rejected even with
+        // the 8K v1 limit in effect.
+        let payer = Keypair::new();
+        let ix = Instruction::new_with_bytes(Pubkey::new_unique(), &[7u8; 1200], vec![]);
+        let tx = Transaction::new_signed_with_payer(
+            &[ix],
+            Some(&payer.pubkey()),
+            &[&payer],
+            Hash::default(),
+        );
+        let data = bincode::serialize(&tx).unwrap();
+        assert!(data.len() > solana_packet::PACKET_DATA_SIZE);
+        let mut packet = BytesPacket::from_bytes(None, data);
+        assert!(!verify_packet(&mut packet.as_mut(), false, Some(8192)));
     }
 
     #[test_case(false, false; "tx_v1_disabled")]
@@ -708,7 +759,11 @@ mod tests {
         let mut packet = BytesPacket::from_bytes(None, wincode::serialize(&tx).unwrap());
 
         assert_eq!(
-            verify_packet(&mut packet.as_mut(), false, enable_tx_v1),
+            verify_packet(
+                &mut packet.as_mut(),
+                false,
+                enable_tx_v1.then_some(solana_message::v1::MAX_TRANSACTION_SIZE)
+            ),
             expected,
         );
     }

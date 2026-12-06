@@ -126,7 +126,6 @@ use {
     solana_message::{
         AccountKeys, SanitizedMessage, VersionedMessage, inner_instruction::InnerInstructions,
     },
-    solana_packet::PACKET_DATA_SIZE,
     solana_precompile_error::PrecompileError,
     solana_program_runtime::{
         invoke_context::BuiltinFunctionRegisterer,
@@ -5059,12 +5058,13 @@ impl Bank {
         if !enable_tx_v1 && tx.version() == TransactionVersion::Number(1) {
             return Err(TransactionError::UnsupportedVersion);
         }
-        let max_transaction_size = match tx.version() {
-            TransactionVersion::Number(1) if enable_tx_v1 => {
-                solana_message::v1::MAX_TRANSACTION_SIZE
-            }
-            _ => PACKET_DATA_SIZE,
-        } as u64;
+        // legacy / v0: PACKET_DATA_SIZE; v1: 4096, or 8192 once
+        // `enable_tx_v1_8k` is active (v1 with `enable_tx_v1` inactive was
+        // rejected above).
+        let max_transaction_size = agave_feature_set::max_transaction_size(
+            tx.version() == TransactionVersion::Number(1),
+            self.feature_set.snapshot().enable_tx_v1_8k,
+        ) as u64;
 
         let enable_instruction_account_limit =
             self.feature_set.snapshot().limit_instruction_accounts;
