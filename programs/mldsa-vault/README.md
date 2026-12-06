@@ -1,0 +1,81 @@
+# x1-mldsa-vault
+
+An on-chain wallet whose funds are controlled by an **ML-DSA-44** (FIPS 204, post-quantum) key, with
+**no change to the base account model**. This is the *no-fork* path: it runs on any validator with
+SIMD-0385 v1 transactions (`enable_tx_v1`). Native ML-DSA accounts (`enable_mldsa_accounts`) are a separate,
+later prototype and do not replace this program.
+
+Program id: `BRh9YB57t4HBQtUnyd8F1B24TLXVziexFdeoMnQ88cJm` (placeholder keypair generated for this
+effort; maintainers must deploy under a key they control).
+
+## Model
+
+* **Vault = PDA** of this program, seeds `[b"mldsa-vault", sha256(44 || initial_mldsa_pubkey)]`.
+  It holds XNT as lamports and can be the owner/authority of SPL token accounts.
+* **Every action is authorized by an ML-DSA signature** over
+  `b"x1-mldsa-vault-v1" || vault || nonce || tag || payload` (empty FIPS 204 context, pure ML-DSA).
+  The public key is **stored in the vault account**, so transactions carry only the 2420-byte signature,
+  never the 1312-byte key.
+* **Replay protection:** the account stores a `nonce` that is part of the signed message and increments on
+  every authorized action. A reused signature fails (`SignatureInvalid`).
+* **Key rotation:** `RotateKey` (signed by the current key) stores a new key and increments `rotation`.
+  The vault address does not change.
+* **Optional hybrid policy:** `SetPolicy` can require that an Ed25519 key also signs every transaction that
+  acts on the vault (ML-DSA **and** Ed25519). Enabling it requires the new Ed25519 key to co-sign.
+* **The fee payer is a throwaway Ed25519 key or a relayer.** It holds no vault funds and has no authority over
+  the vault: anyone may submit a correctly ML-DSA-signed action and pay its fee. Loss or compromise of the fee
+  payer key cannot move vault funds; a quantum attacker who recovers the fee payer's Ed25519 secret only gains
+  that key's (small) fee balance.
+
+## Instructions
+
+| tag | instruction | signed payload | accounts |
+|---|---|---|---|
+| 0 | `Create` | – (anyone may create; always policy 0) | payer (s,w), vault (w), system program |
+| 1 | `Transfer` | destination ‖ lamports | fee payer (s), vault (w), destination (w) |
+| 2 | `TransferToken` | token program ‖ mint ‖ destination token account ‖ amount | fee payer (s), vault (w), token program, mint, source token account (w), destination token account (w) |
+| 3 | `RotateKey` | new parameter set ‖ new public key | fee payer (s), vault (w) |
+| 4 | `SetPolicy` | policy ‖ hybrid Ed25519 key | fee payer (s), vault (w) |
+
+Instruction data is `tag | mode | fields | signature`; see `src/instruction.rs` for the exact layout, the
+account layout in `src/state.rs`, and client builders (`instruction::transfer`, `instruction::signed_message`,
+`instruction::vault_address`, ...). Add the hybrid Ed25519 key as an extra signer account when the policy is hybrid.
+
+## Signature verification
+
+`mode` selects how the ML-DSA signature is checked (see `src/verify.rs`):
+
+* **mode 0, inline (default).** The signature is in the vault instruction and is verified against the key in the
+  vault account. The default build verifies it with a small built-in ML-DSA-44 verifier (`src/mldsa44.rs`,
+  cross-checked against the `ml-dsa` crate that the precompile uses). Build with `--features syscall` to call the
+  `sol_mldsa_verify` syscall instead (much cheaper; requires a validator that provides it). Only that one function
+  differs; instruction format, accounts and signed message are identical.
+* **mode 1, precompile introspection.** The transaction includes an instruction to the ML-DSA precompile
+  (`MLDSASigVerify1111…`); the vault reads the instructions sysvar and requires an entry with the vault's key,
+  the exact expected message and an empty context. The precompile needs the 1312-byte key inline, so with a
+  4096-byte v1 transaction **no vault action fits** (precompile data alone is 3854 bytes for a Transfer). It is
+  kept for future larger transaction limits.
+
+Transaction sizes in mode 0 (ML-DSA-only, measured on a local validator): `Transfer` ≈ 2.7 KB, `RotateKey`
+≈ 4.0 KB. Set `compute_unit_limit` to 1,400,000 in the v1 transaction config when using the built-in verifier.
+
+## Build and test
+
+```sh
+cd programs/mldsa-vault
+cargo test                          # host unit tests (verifier vs. ml-dsa crate, layouts, introspection)
+cargo build-sbf                     # target/deploy/x1_mldsa_vault.so (platform-tools v1.54)
+cargo build-sbf --features syscall  # use sol_mldsa_verify instead of the built-in verifier
+
+# local validator with enable_tx_v1 + enable_mldsa_precompile active (test-validator activates all features)
+tachyon-test-validator --bind-address 127.0.0.1 --rpc-port 38899 --faucet-port 39900 \
+  --limit-ledger-size 2000000 \
+  --upgradeable-program BRh9YB57t4HBQtUnyd8F1B24TLXVziexFdeoMnQ88cJm target/deploy/x1_mldsa_vault.so none
+# end-to-end scenario with real v1 transactions (writes results.json / results-table.md)
+cd ../mldsa-vault-cli && cargo run --release -- --url http://127.0.0.1:38899 --out-dir /tmp
+```
+
+The `mldsa-vault-cli` crate (`mldsa-vault-e2e`) creates a vault, funds it, transfers out with a valid signature,
+checks rejection of a tampered signature, a different key, a swapped destination and a replay, rotates the key,
+exercises the hybrid policy, moves SPL tokens out of a vault-owned token account, and measures a
+precompile-mode transaction.

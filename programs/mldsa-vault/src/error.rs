@@ -1,0 +1,32 @@
+use solana_program::program_error::ProgramError;
+
+/// Custom program errors (`ProgramError::Custom(code)`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum VaultError {
+    InvalidInstruction = 0,
+    UnsupportedParameterSet = 1,
+    InvalidVaultAddress = 2,
+    AlreadyInitialized = 3,
+    NotInitialized = 4,
+    /// ML-DSA signature did not verify (wrong key, wrong message, wrong
+    /// nonce / replay, or tampered signature).
+    SignatureInvalid = 5,
+    /// Precompile mode: no matching ML-DSA precompile entry for this vault's
+    /// key and the expected message.
+    PrecompileEntryMissing = 6,
+    /// Hybrid policy: the hybrid Ed25519 key did not sign the transaction.
+    HybridSignerMissing = 7,
+    InsufficientFunds = 8,
+    InvalidPolicy = 9,
+    InvalidAccount = 10,
+    NonceOverflow = 11,
+    /// `syscall` build: `sol_mldsa_verify` returned a non-zero code.
+    SyscallFailed = 12,
+}
+
+impl From<VaultError> for ProgramError {
+    fn from(e: VaultError) -> Self {
+        ProgramError::Custom(e as u32)
+    }
+}

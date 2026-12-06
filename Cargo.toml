@@ -133,6 +133,8 @@ exclude = [
     "ci/xtask",
     "dev-bins",
     "programs/sbf",
+    "programs/mldsa-vault",
+    "programs/mldsa-vault-cli",
     "svm/tests/example-programs",
 ]
 

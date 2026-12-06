@@ -1,0 +1,272 @@
+//! ML-DSA signature checks.
+//!
+//! Two ways to authorize an action, selected per instruction by the `mode`
+//! byte (see [`crate::instruction`]):
+//!
+//! * [`MODE_INLINE`] — the signature travels in the vault instruction and is
+//!   verified against the public key **stored in the vault account**, so the
+//!   1312-byte key is never part of the transaction. The default build uses a
+//!   built-in pure-Rust ML-DSA-44 verifier ([`crate::mldsa44`]); the `syscall`
+//!   cargo feature swaps it for the `sol_mldsa_verify` syscall (agent A,
+//!   `enable_mldsa_verify_syscall`). That swap is the only difference: same
+//!   instruction format, same accounts, same signed message.
+//! * [`MODE_PRECOMPILE`] — the transaction carries an instruction to the ML-DSA
+//!   precompile (`MLDSASigVerify1111…`); the vault reads it from the
+//!   instructions sysvar and checks that one of its entries uses the vault's
+//!   stored key, the expected message and an empty context. The runtime has
+//!   already verified the signature. This needs the public key inline, which
+//!   does not fit in a 4096-byte v1 transaction next to a vault instruction
+//!   (see the README); it is kept for larger transaction limits.
+
+use {
+    crate::error::VaultError,
+    solana_program::{account_info::AccountInfo, program_error::ProgramError, pubkey::Pubkey},
+};
+
+/// Signature inline in the vault instruction, key from the vault account.
+pub const MODE_INLINE: u8 = 0;
+/// Signature verified by the ML-DSA precompile; checked by introspection.
+pub const MODE_PRECOMPILE: u8 = 1;
+
+/// The ML-DSA precompile program id.
+pub const MLDSA_PRECOMPILE_ID: Pubkey =
+    solana_program::pubkey!("MLDSASigVerify11111111111111111111111111111");
+
+/// Verify `signature` over `message` (empty context) with `public_key`.
+#[cfg(not(feature = "syscall"))]
+pub fn verify_inline(
+    parameter_set: u8,
+    public_key: &[u8],
+    message: &[u8],
+    signature: &[u8],
+) -> Result<(), ProgramError> {
+    if parameter_set != crate::state::PARAMETER_SET_ML_DSA_44 {
+        return Err(VaultError::UnsupportedParameterSet.into());
+    }
+    crate::mldsa44::verify(public_key, message, signature, &[])
+        .map_err(|_| VaultError::SignatureInvalid.into())
+}
+
+/// Arguments of `sol_mldsa_verify` (mirrors `x1_mldsa_program::syscall::
+/// SolMlDsaVerifyParams`; SBF syscalls take at most five arguments).
+#[cfg(feature = "syscall")]
+#[repr(C)]
+struct SolMlDsaVerifyParams {
+    signature_addr: u64,
+    signature_len: u64,
+    pubkey_addr: u64,
+    pubkey_len: u64,
+    message_addr: u64,
+    message_len: u64,
+    context_addr: u64,
+    context_len: u64,
+    parameter_set: u64,
+}
+
+#[cfg(all(feature = "syscall", target_os = "solana"))]
+extern "C" {
+    fn sol_mldsa_verify(params: *const SolMlDsaVerifyParams) -> u64;
+}
+
+#[cfg(feature = "syscall")]
+pub fn verify_inline(
+    parameter_set: u8,
+    public_key: &[u8],
+    message: &[u8],
+    signature: &[u8],
+) -> Result<(), ProgramError> {
+    let params = SolMlDsaVerifyParams {
+        signature_addr: signature.as_ptr() as u64,
+        signature_len: signature.len() as u64,
+        pubkey_addr: public_key.as_ptr() as u64,
+        pubkey_len: public_key.len() as u64,
+        message_addr: message.as_ptr() as u64,
+        message_len: message.len() as u64,
+        context_addr: 0,
+        context_len: 0,
+        parameter_set: parameter_set as u64,
+    };
+    #[cfg(target_os = "solana")]
+    let rc = unsafe { sol_mldsa_verify(&params) };
+    #[cfg(not(target_os = "solana"))]
+    let rc = {
+        let _ = &params;
+        if parameter_set == crate::state::PARAMETER_SET_ML_DSA_44
+            && crate::mldsa44::verify(public_key, message, signature, &[]).is_ok()
+        {
+            0
+        } else {
+            5
+        }
+    };
+    match rc {
+        0 => Ok(()),
+        5 => Err(VaultError::SignatureInvalid.into()),
+        _ => Err(VaultError::SyscallFailed.into()),
+    }
+}
+
+/// Precompile mode: find an ML-DSA precompile instruction in this transaction
+/// with an entry over (`parameter_set`, `public_key`, `message`, empty
+/// context).
+pub fn verify_precompile(
+    instructions_sysvar: &AccountInfo,
+    parameter_set: u8,
+    public_key: &[u8],
+    message: &[u8],
+) -> Result<(), ProgramError> {
+    use solana_program::sysvar::instructions as ix_sysvar;
+    if *instructions_sysvar.key != ix_sysvar::ID {
+        return Err(VaultError::InvalidAccount.into());
+    }
+    let mut index: usize = 0;
+    while let Ok(ix) =
+        solana_instructions_sysvar::load_instruction_at_checked(index, instructions_sysvar)
+    {
+        if ix.program_id == MLDSA_PRECOMPILE_ID {
+            let load = |ix_index: u16| -> Option<Vec<u8>> {
+                if ix_index == u16::MAX {
+                    Some(ix.data.clone())
+                } else {
+                    solana_instructions_sysvar::load_instruction_at_checked(
+                        ix_index as usize,
+                        instructions_sysvar,
+                    )
+                    .ok()
+                    .map(|i| i.data)
+                }
+            };
+            if precompile_entry_matches(&ix.data, &load, parameter_set, public_key, message) {
+                return Ok(());
+            }
+        }
+        index += 1;
+    }
+    Err(VaultError::PrecompileEntryMissing.into())
+}
+
+/// True if any entry of the ML-DSA precompile instruction `data` references
+/// `public_key`, `message` and an empty context under `parameter_set`.
+/// `load(i)` returns the data of instruction `i` (`u16::MAX` = `data` itself).
+pub fn precompile_entry_matches(
+    data: &[u8],
+    load: &dyn Fn(u16) -> Option<Vec<u8>>,
+    parameter_set: u8,
+    public_key: &[u8],
+    message: &[u8],
+) -> bool {
+    const START: usize = 2;
+    const ENTRY: usize = 22;
+    if data.len() < START {
+        return false;
+    }
+    let n = data[0] as usize;
+    for e in 0..n {
+        let off = START + e * ENTRY;
+        let Some(entry) = data.get(off..off + ENTRY) else {
+            return false;
+        };
+        let f = |i: usize| u16::from_le_bytes([entry[2 + 2 * i], entry[3 + 2 * i]]);
+        let (pk_off, pk_ix) = (f(2), f(3));
+        let (msg_off, msg_len, msg_ix) = (f(4), f(5), f(6));
+        let ctx_len = f(8);
+        if entry[0] != parameter_set || ctx_len != 0 || msg_len as usize != message.len() {
+            continue;
+        }
+        let slice_eq = |ix_index: u16, offset: u16, expected: &[u8]| -> bool {
+            load(ix_index)
+                .and_then(|d| {
+                    d.get(offset as usize..offset as usize + expected.len())
+                        .map(|s| s == expected)
+                })
+                .unwrap_or(false)
+        };
+        if slice_eq(pk_ix, pk_off, public_key) && slice_eq(msg_ix, msg_off, message) {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Single-entry precompile instruction with everything inline
+    /// (`new_mldsa_instruction_with_signature` layout).
+    fn inline_ix(set: u8, sig: &[u8], pk: &[u8], msg: &[u8], ctx: &[u8]) -> Vec<u8> {
+        let sig_off = 24usize;
+        let pk_off = sig_off + sig.len();
+        let msg_off = pk_off + pk.len();
+        let ctx_off = msg_off + msg.len();
+        let mut d = vec![1u8, 0, set, 0];
+        for v in [
+            sig_off as u16,
+            u16::MAX,
+            pk_off as u16,
+            u16::MAX,
+            msg_off as u16,
+            msg.len() as u16,
+            u16::MAX,
+            ctx_off as u16,
+            ctx.len() as u16,
+            u16::MAX,
+        ] {
+            d.extend_from_slice(&v.to_le_bytes());
+        }
+        d.extend_from_slice(sig);
+        d.extend_from_slice(pk);
+        d.extend_from_slice(msg);
+        d.extend_from_slice(ctx);
+        d
+    }
+
+    #[test]
+    fn precompile_entry_matching() {
+        let pk = vec![7u8; 1312];
+        let sig = vec![1u8; 2420];
+        let msg = b"x1-mldsa-vault-v1 message".to_vec();
+        let data = inline_ix(44, &sig, &pk, &msg, &[]);
+        let d2 = data.clone();
+        let load = move |i: u16| (i == u16::MAX).then(|| d2.clone());
+        assert!(precompile_entry_matches(&data, &load, 44, &pk, &msg));
+        // Wrong key, message, parameter set.
+        let mut other_pk = pk.clone();
+        other_pk[0] ^= 1;
+        assert!(!precompile_entry_matches(&data, &load, 44, &other_pk, &msg));
+        assert!(!precompile_entry_matches(
+            &data,
+            &load,
+            44,
+            &pk,
+            b"x1-mldsa-vault-v1 messagf"
+        ));
+        assert!(!precompile_entry_matches(&data, &load, 65, &pk, &msg));
+        // Non-empty context is not accepted.
+        let with_ctx = inline_ix(44, &sig, &pk, &msg, b"c");
+        let w2 = with_ctx.clone();
+        let load_ctx = move |i: u16| (i == u16::MAX).then(|| w2.clone());
+        assert!(!precompile_entry_matches(
+            &with_ctx, &load_ctx, 44, &pk, &msg
+        ));
+        // Truncated data never panics.
+        for n in 0..30 {
+            let t = data[..n].to_vec();
+            let t2 = t.clone();
+            let l = move |i: u16| (i == u16::MAX).then(|| t2.clone());
+            assert!(!precompile_entry_matches(&t, &l, 44, &pk, &msg));
+        }
+        // Message referenced from another instruction.
+        let mut d = data.clone();
+        d[2 + 10..2 + 12].copy_from_slice(&0u16.to_le_bytes()); // message offset 0
+        d[2 + 14..2 + 16].copy_from_slice(&3u16.to_le_bytes()); // in instruction 3
+        let d3 = d.clone();
+        let m2 = msg.clone();
+        let load3 = move |i: u16| match i {
+            u16::MAX => Some(d3.clone()),
+            3 => Some(m2.clone()),
+            _ => None,
+        };
+        assert!(precompile_entry_matches(&d, &load3, 44, &pk, &msg));
+    }
+}
