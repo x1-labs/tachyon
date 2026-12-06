@@ -13644,6 +13644,7 @@ name = "x1-mldsa-program"
 version = "4.1.3"
 dependencies = [
  "ml-dsa",
+ "solana-define-syscall 5.1.0",
  "solana-instruction",
  "solana-pubkey 4.2.0",
 ]
