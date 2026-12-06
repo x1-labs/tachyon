@@ -22,7 +22,6 @@ agave-feature-set = { workspace = true }
 bincode = { workspace = true }
 ed25519-dalek = { workspace = true }
 libsecp256k1 = { workspace = true, features = ["hmac"] }
-ml-dsa = { workspace = true, features = ["alloc"] }
 openssl = { workspace = true }
 solana-ed25519-program = { workspace = true }
 solana-keccak-hasher = { workspace = true, features = ["sha3"] }
@@ -34,12 +33,14 @@ solana-secp256k1-program = { workspace = true, features = ["serde"] }
 solana-secp256r1-program = { workspace = true, features = ["openssl-vendored"] }
 x1-mldsa-account = { workspace = true }
 x1-mldsa-program = { workspace = true }
+x1-mldsa-verify = { workspace = true }
 
 [dev-dependencies]
 agave-logger = { path = "../logger", features = ["agave-unstable-api"] }
 agave-precompiles = { path = ".", features = ["agave-unstable-api"] }
 bytemuck = { workspace = true }
 hex = { workspace = true }
+ml-dsa = { workspace = true, features = ["alloc"] }
 rand = { workspace = true }
 solana-instruction = { workspace = true }
 solana-secp256k1-program = { workspace = true, features = ["bincode"] }

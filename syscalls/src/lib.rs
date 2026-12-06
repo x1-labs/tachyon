@@ -979,27 +979,6 @@ declare_builtin_function!(
     }
 );
 
-/// Verifies one ML-DSA signature with already-length-checked inputs.
-fn mldsa_verify_one<P: ml_dsa::MlDsaParams>(
-    signature: &[u8],
-    public_key: &[u8],
-    message: &[u8],
-    context: &[u8],
-) -> bool {
-    // Lengths were checked against the parameter set, so both conversions
-    // succeed; pkDecode cannot fail, sigDecode rejects malformed hints and
-    // out-of-range `z`.
-    let Ok(public_key) = ml_dsa::EncodedVerifyingKey::<P>::try_from(public_key) else {
-        return false;
-    };
-    let Ok(signature) = ml_dsa::EncodedSignature::<P>::try_from(signature) else {
-        return false;
-    };
-    let Some(signature) = ml_dsa::Signature::<P>::decode(&signature) else {
-        return false;
-    };
-    ml_dsa::VerifyingKey::<P>::decode(&public_key).verify_with_context(message, context, &signature)
-}
 
 declare_builtin_function!(
     /// X1 `sol_mldsa_verify`: verify an ML-DSA (FIPS 204) signature. Unlike the
@@ -1078,17 +1057,16 @@ declare_builtin_function!(
             )?
         };
 
-        let verified = match parameter_set {
-            MlDsaParameterSet::MlDsa44 => {
-                mldsa_verify_one::<ml_dsa::MlDsa44>(signature, public_key, message, context)
-            }
-            MlDsaParameterSet::MlDsa65 => {
-                mldsa_verify_one::<ml_dsa::MlDsa65>(signature, public_key, message, context)
-            }
-            MlDsaParameterSet::MlDsa87 => {
-                mldsa_verify_one::<ml_dsa::MlDsa87>(signature, public_key, message, context)
-            }
+        // Lengths were checked against the parameter set by `check_lengths`;
+        // `x1-mldsa-verify` re-checks them and rejects malformed hints and
+        // out-of-range `z` as an invalid signature.
+        let level = match parameter_set {
+            MlDsaParameterSet::MlDsa44 => x1_mldsa_verify::Level::MlDsa44,
+            MlDsaParameterSet::MlDsa65 => x1_mldsa_verify::Level::MlDsa65,
+            MlDsaParameterSet::MlDsa87 => x1_mldsa_verify::Level::MlDsa87,
         };
+        let verified =
+            x1_mldsa_verify::verify(level, public_key, message, context, signature).is_ok();
         Ok(if verified {
             MLDSA_SUCCESS
         } else {

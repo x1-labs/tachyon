@@ -15,6 +15,7 @@ targets = ["x86_64-unknown-linux-gnu"]
 [features]
 # Transaction builder / ML-DSA key handling for clients (wallets, CLIs, tests).
 builder = [
+    "dep:ml-dsa",
     "dep:solana-hash",
     "dep:solana-instruction",
     "dep:solana-message",
@@ -23,7 +24,7 @@ builder = [
 ]
 
 [dependencies]
-ml-dsa = { workspace = true, features = ["alloc"] }
+ml-dsa = { workspace = true, optional = true, features = ["alloc"] }
 solana-hash = { workspace = true, optional = true }
 solana-instruction = { workspace = true, optional = true, features = ["std"] }
 solana-message = { workspace = true, optional = true }
@@ -32,6 +33,7 @@ solana-sha256-hasher = { workspace = true, features = ["sha2"] }
 solana-signature = { workspace = true, features = ["verify"] }
 solana-signer = { workspace = true, optional = true }
 solana-transaction = { workspace = true, optional = true, features = ["verify"] }
+x1-mldsa-verify = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
