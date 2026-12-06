@@ -202,7 +202,7 @@ pub fn parse_registered_public_key(data: &[u8]) -> Option<(MlDsaParameterSet, &[
 
 /// Serializes a [registered public-key account](self#registered-public-key-account-layout).
 pub fn registered_public_key_data(parameter_set: MlDsaParameterSet, public_key: &[u8]) -> Vec<u8> {
-    let mut data = Vec::with_capacity(REGISTERED_PUBLIC_KEY_HEADER_LEN + public_key.len());
+    let mut data = Vec::with_capacity(REGISTERED_PUBLIC_KEY_HEADER_LEN.saturating_add(public_key.len()));
     data.extend_from_slice(&[
         REGISTERED_PUBLIC_KEY_VERSION,
         parameter_set as u8,
