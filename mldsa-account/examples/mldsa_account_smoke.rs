@@ -1,7 +1,7 @@
 //! Smoke client for X1 native ML-DSA accounts (`enable_mldsa_accounts`).
 //!
 //! ```text
-//! mldsa_account_smoke keygen   --out KEY.json [--seed-hex HEX32]
+//! mldsa_account_smoke keygen   --out KEY.json [--seed-hex HEX32]   (refuses to overwrite KEY.json)
 //! mldsa_account_smoke address  --key KEY.json
 //! mldsa_account_smoke airdrop  --url URL --key KEY.json --lamports N
 //! mldsa_account_smoke balance  --url URL --key KEY.json
@@ -110,12 +110,23 @@ fn main() {
                 "address_version": 2,
                 "bump": key.address_and_bump().unwrap().1,
             });
-            std::fs::write(&out, serde_json::to_string_pretty(&body).unwrap()).unwrap();
+            // Create the file owner-only (0600) before any secret is written, and
+            // never overwrite an existing key file.
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
             #[cfg(unix)]
             {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o600)).unwrap();
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
             }
+            let mut file = options
+                .open(&out)
+                .unwrap_or_else(|e| panic!("create key file {out}: {e}"));
+            std::io::Write::write_all(
+                &mut file,
+                serde_json::to_string_pretty(&body).unwrap().as_bytes(),
+            )
+            .unwrap();
             println!("{}", key.address());
         }
         "address" => println!("{}", load_key(&opt("key")).address()),
