@@ -16,7 +16,7 @@ sign and pay fees with no Ed25519 key anywhere in the transaction.
 | | |
 |---|---|
 | Address | v2, off-curve: first `sha256("x1-mldsa-account-v2" \|\| 44 \|\| ml_dsa_44_public_key \|\| [bump])` for bump 255, 254, ... that is **not** a valid Ed25519 point |
-| Algorithm | ML-DSA-44 (FIPS 204), pure, context `"x1-mldsa-account-v1"` |
+| Algorithm | ML-DSA-44 (FIPS 204), pure, context `"x1-mldsa-account-v1"` (unchanged; only the address domain moved to `-v2`) |
 | Transaction | v1 (SIMD-0385, 4096 bytes) only; layout unchanged |
 | Scheme tag | in the signer's 64-byte signature slot (`commitment(sig) \|\| tag \|\| "x1mldsa"`) |
 | Key + signature | one auth instruction to `MLDSAAccountAuth111111111111111111111111111` |
@@ -72,7 +72,7 @@ because the status cache indexes signatures by a 20-byte slice at a random
 offset: a constant prefix made all ML-DSA transaction ids collide in
 `getSignatureStatuses` (found on localnet with an earlier layout).
 
-Auth instruction data (no accounts):
+Auth instruction data (no accounts; exactly one entry, see Risks):
 
 ```
 0   1     num_entries
@@ -113,6 +113,12 @@ signatures, and only then the ML-DSA signatures (the expensive step).
   TPU sigverify on one fork and are executed on another where the gate is
   not active. Gate on, a transaction that invokes the auth program but has
   no ML-DSA slot is rejected the same way.
+* **Simulation** with `sigVerify: false`: an unsigned transaction (all-zero
+  signature slot) is simulated normally (the bank does not reject it for
+  carrying an auth instruction without a marker slot, because an all-zero
+  slot can never pass signature verification on a real path). Wallets can
+  preview fees and effects before signing. The gate still applies: with the
+  feature off the auth program does not exist.
 * **Execution**: the auth instruction is a precompile registered with the
   feature; it only re-checks structure and uses no compute units. It can only
   succeed in a transaction whose ML-DSA signatures were verified (above), so
@@ -123,7 +129,12 @@ signatures, and only then the ML-DSA signatures (the expensive step).
 
 ## Costs and fees
 
-ML-DSA-44 verification measures ~96 us per signature (ML-DSA-87 ~237 us). The
+Verifying the account signer (ML-DSA-44 over a ~3.8 KB message with the
+context, RustCrypto `ml-dsa` as used here) measures ~132 us, about 2.9x an
+Ed25519 transaction signature (~46 us) and ~6,900 CU at the Ed25519 anchor;
+14,400 CU is the ML-DSA-87 precompile rate, so the native signer is
+over-priced by ~2x (safe for DoS; to be re-priced before activation, see the
+pricing discussion in #68). The
 cost model charges the same flat `MLDSA_VERIFY_COST` (480 x 30 = 14,400 CU) as
 the ML-DSA precompile per auth entry, **only while `enable_mldsa_accounts` is
 active**. Auth entries have their own counter
@@ -157,12 +168,15 @@ native ML-DSA signer *and* an ML-DSA precompile instruction pays both.
   shreds with Ed25519. A PQ migration there is a separate protocol change.
 * **GPU / SIMD sigverify.** Any accelerated sigverify must detect ML-DSA slots
   and either verify ML-DSA itself or pass them to the CPU. Packet
-  prioritization must account for ~2.5x verify cost relative to Ed25519 per
-  byte of bandwidth.
+  prioritization must account for ~2.9x verify cost per packet relative to an
+  Ed25519 signature (per byte it is cheaper: ~132 us for a ~4,000-byte
+  transaction versus ~46 us for a ~215-byte one).
 * **Hardware wallets.** Ledger-class devices need ML-DSA-44 signing (~2.5 KB
   signature, larger stack/RAM), a display flow for v1 messages, and the
   zero-the-signature signing payload. Hedged (randomized) signing should be
-  the default on devices; the reference builder is deterministic.
+  the default on devices; the reference builder is deterministic. Either way
+  a wallet must resend the same signed bytes on retry, never re-sign (see
+  "Signature malleability" below).
 * **Wallets, SDKs, explorers.** Explorers should decode the auth instruction,
   show the scheme tag, and display the ML-DSA address derivation. Wallet SDKs
   need the builder (web3.js / Rust). Transaction ids still come from slot 0.
@@ -183,17 +197,33 @@ native ML-DSA signer *and* an ML-DSA precompile instruction pays both.
   ML-DSA verifier run on every packet that carries the magic. Both are
   bounds-checked and fuzzable, but they are new attack surface; the RustCrypto
   `ml-dsa` crate is pinned (`=0.1.2`) and has not had an independent audit.
-* **DoS.** ML-DSA-44 verify is ~2.4x Ed25519. Sigverify cost per packet rises;
+* **DoS.** The account-signer verify is ~2.9x an Ed25519 signature
+  verify (~132 us vs ~46 us). Sigverify cost per packet rises;
   the magic lets the leader deprioritize or rate-limit such packets.
 * **Signature-derived indexes.** Anything that indexes transactions by a
   partial signature (status cache: 20-byte slice) needs the slot to be
   high-entropy everywhere; the layout guarantees that, and a unit test checks
   every window.
-* **Signature malleability / transaction id.** The id commits to the ML-DSA
-  signature. ML-DSA is believed strongly unforgeable, so a
-  third party cannot produce a second valid signature for the same message;
-  the key holder can (hedged signing), which yields a different id but the
-  same message hash, and the status cache dedups by message hash.
+* **Signature malleability / transaction id / replay.** The id commits to
+  the ML-DSA signature. ML-DSA is believed strongly unforgeable, so a third
+  party cannot produce a second valid signature for the same message. The
+  key holder can (hedged signing). Because the ML-DSA signature is
+  instruction data, a second signature gives a **different message hash**,
+  and the message hash is the status-cache replay key: the re-signed
+  transaction is a new transaction and executes again. Consequences:
+  * **Exactly one ML-DSA signer per transaction** is enforced
+    (`MAX_AUTH_ENTRIES = 1`). With two ML-DSA signers, either one could
+    re-sign and replay the transaction while the other's signature stays
+    valid (each signs the message with all auth signatures zeroed). One
+    ML-DSA signer plus Ed25519 co-signers is safe: the Ed25519 signers sign
+    the full message, including the ML-DSA signature.
+  * The sole ML-DSA signer can create several valid transactions from one
+    intent, against itself only. Clients must resend the same signed bytes
+    on retry and never re-sign an unexpired transaction.
+  * Multiple ML-DSA signers need a signature-independent dedup key (for
+    example the message hash over the signing payload, gated), which
+    changes a consensus value at every message-hash call site; left for a
+    later design.
 * **Cross-scheme confusion.** A marker slot is a non-canonical Ed25519
   signature (S >= L), so it can never be confused with a valid one.
   Addresses are domain separated from vault PDAs and are **off the Ed25519
@@ -201,6 +231,6 @@ native ML-DSA signer *and* an ML-DSA precompile instruction pays both.
   for them, even for an attacker who can compute discrete logs. A raw hash
   output is not enough: about half of all 32-byte strings decode to curve
   points, which is why v1 addresses were replaced.
-* **Prototype limits.** One signer per transaction; v1 only; RPC still
+* **Prototype limits.** One ML-DSA signer per transaction (enforced); v1 only; RPC still
   limits non-v1 transactions to 1232 bytes; no hardware-wallet support; no
   registered-key path; feature keypair is a development key.

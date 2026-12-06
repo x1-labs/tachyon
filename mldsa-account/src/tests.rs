@@ -229,6 +229,66 @@ fn test_on_curve_address_rejected_as_signer() {
     assert_eq!(check(&tx, true), Err(SignerVerifyError::AddressMismatch(0)));
 }
 
+/// Review F-1: with two ML-DSA signers a co-signer could re-sign (new
+/// signature, new message hash, other signature still valid) and replay the
+/// transaction. Two entries are therefore rejected outright.
+#[test]
+fn test_two_mldsa_signers_rejected() {
+    let a = MlDsaAccountKeypair::from_seed(&seed_for(1));
+    let b = MlDsaAccountKeypair::from_seed(&seed_for(2));
+    let mut data = vec![2u8, AUTH_VERSION];
+    for (index, key) in [(0u8, &a), (1u8, &b)] {
+        data.extend_from_slice(&[index, SCHEME_MLDSA_44]);
+        data.extend_from_slice(key.public_key());
+        data.resize(data.len() + MLDSA_44_SIGNATURE_SIZE, 0);
+    }
+    assert_eq!(
+        parse_auth_data(&data),
+        Err(SignerVerifyError::MalformedAuthData)
+    );
+    let ix = Instruction::new_with_bytes(
+        Pubkey::new_unique(),
+        &[],
+        vec![AccountMeta::new_readonly(b.address(), true)],
+    );
+    let auth = Instruction::new_with_bytes(id(), &data, vec![]);
+    let mut message =
+        v1::Message::try_compile_with_config(&a.address(), &[ix, auth], bh(), default_config())
+            .unwrap();
+    let auth_index = message.instructions.len() - 1;
+    let unsigned = VersionedMessage::V1(message.clone()).serialize();
+    // Build the payload by hand (signing_payload itself now rejects 2 entries).
+    let payload = unsigned.clone();
+    let sig_a = a.sign(&payload);
+    let sig_b = b.sign(&payload);
+    let entry_sig = |i: usize| {
+        let start = AUTH_HEADER_SIZE + i * AUTH_ENTRY_SIZE + AUTH_ENTRY_SIGNATURE_OFFSET;
+        start..start + MLDSA_44_SIGNATURE_SIZE
+    };
+    message.instructions[auth_index].data[entry_sig(0)].copy_from_slice(&sig_a);
+    message.instructions[auth_index].data[entry_sig(1)].copy_from_slice(&sig_b);
+    let tx = VersionedTransaction {
+        signatures: vec![
+            signature_slot(SCHEME_MLDSA_44, &sig_a),
+            signature_slot(SCHEME_MLDSA_44, &sig_b),
+        ],
+        message: VersionedMessage::V1(message.clone()),
+    };
+    assert_eq!(check(&tx, true), Err(SignerVerifyError::MalformedAuthData));
+
+    // Why: B's signature is part of the hashed message. Any other valid B
+    // signature (hedged re-sign) changes the message hash while A's slot and
+    // signature stay the same.
+    let mut resigned = message;
+    resigned.instructions[auth_index].data[entry_sig(1)][0] ^= 1;
+    let resigned = VersionedMessage::V1(resigned);
+    assert_ne!(resigned.serialize(), tx.message.serialize());
+    assert_ne!(
+        VersionedMessage::hash_raw_message(&resigned.serialize()),
+        VersionedMessage::hash_raw_message(&tx.message.serialize())
+    );
+}
+
 #[test]
 fn test_auth_instruction_with_accounts_rejected() {
     let (_, mut tx) = transfer_tx();

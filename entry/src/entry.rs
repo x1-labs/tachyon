@@ -188,9 +188,9 @@ struct TxVerificationData {
     message_hash: Hash,
     serialized_message: Vec<u8>,
     /// X1: at least one signature slot is a native ML-DSA signer marker
-    /// (`enable_mldsa_accounts`). The feature gate itself is enforced by the
-    /// bank when the transaction is validated
-    /// (`Bank::verify_transaction_with_serialized_message`).
+    /// (`enable_mldsa_accounts`). The feature gate is passed to
+    /// [`UnverifiedSignatures::verify`] by the caller (and also enforced by
+    /// the bank when the transaction is validated and executed).
     has_mldsa_signers: bool,
 }
 
@@ -216,7 +216,10 @@ impl UnverifiedSignatures {
         }
     }
 
-    pub fn verify(&self) -> Result<()> {
+    /// Verify all collected signatures. `mldsa_accounts_enabled` is the
+    /// state of `enable_mldsa_accounts` in the bank being replayed: with it
+    /// off, any transaction with a native ML-DSA signer slot fails.
+    pub fn verify(&self, mldsa_accounts_enabled: bool) -> Result<()> {
         let verification_items = self
             .signatures
             .par_iter()
@@ -238,7 +241,7 @@ impl UnverifiedSignatures {
                         &tx.serialized_message,
                         &tx.signatures,
                         &tx.signer_pubkeys,
-                        true,
+                        mldsa_accounts_enabled,
                     )
                 })
         };
@@ -450,7 +453,7 @@ where
 /// Validates and hashes the transactions included in the given entries.
 ///
 /// The function does NOT verify transaction signatures. The caller is expected to call
-/// `UnverifiedSignatures::verify()` on the returned `unverified_signatures`.
+/// `UnverifiedSignatures::verify(mldsa_accounts_enabled)` on the returned `unverified_signatures`.
 pub fn validate_and_hash_transactions<Tx: TransactionWithMeta + Send + Sync, F>(
     entries: Vec<Entry>,
     num_txs: usize,
@@ -835,7 +838,7 @@ mod tests {
         let Ok(txs) = txs else {
             return false;
         };
-        skip_verification || txs.unverified_signatures.verify().is_ok()
+        skip_verification || txs.unverified_signatures.verify(true).is_ok()
     }
 
     #[test]
@@ -919,7 +922,25 @@ mod tests {
         let ed_tx = system_transaction::transfer(&keypair, &keypair.pubkey(), 1, zero);
         let entries = vec![entry_with(tx.clone()), Entry::new(&zero, 0, vec![ed_tx])];
         let txs = validate_and_hash_transactions(entries, 2, &thread_pool, validate).unwrap();
-        assert!(txs.unverified_signatures.verify().is_ok());
+        assert!(txs.unverified_signatures.verify(true).is_ok());
+        // gate off: the same (valid) entries fail verification
+        assert_eq!(
+            txs.unverified_signatures.verify(false),
+            Err(TransactionError::SignatureFailure)
+        );
+        // Ed25519-only entries are unaffected by the gate
+        let ed_only = vec![Entry::new(
+            &zero,
+            0,
+            vec![system_transaction::transfer(
+                &keypair,
+                &keypair.pubkey(),
+                2,
+                zero,
+            )],
+        )];
+        let txs = validate_and_hash_transactions(ed_only, 1, &thread_pool, validate).unwrap();
+        assert!(txs.unverified_signatures.verify(false).is_ok());
 
         let mut bad = tx;
         if let solana_message::VersionedMessage::V1(message) = &mut bad.message {
@@ -928,7 +949,7 @@ mod tests {
         let txs = validate_and_hash_transactions(vec![entry_with(bad)], 1, &thread_pool, validate)
             .unwrap();
         assert_eq!(
-            txs.unverified_signatures.verify(),
+            txs.unverified_signatures.verify(true),
             Err(TransactionError::SignatureFailure)
         );
     }
@@ -960,7 +981,7 @@ mod tests {
             validate_and_hash_transactions(entries, 1, &thread_pool, validate_and_hash_transaction)
                 .expect("transaction validation and hashing must not verify signatures");
         assert_eq!(txs.entries.len(), 1);
-        assert!(txs.unverified_signatures.verify().is_ok());
+        assert!(txs.unverified_signatures.verify(true).is_ok());
 
         let mut tx = system_transaction::transfer(&keypair, &keypair.pubkey(), 1, zero);
         tx.signatures[0] = solana_signature::Signature::default();
@@ -970,7 +991,7 @@ mod tests {
                 .expect("transaction validation and hashing must not verify signatures");
         assert_eq!(txs.entries.len(), 1);
         assert!(matches!(
-            txs.unverified_signatures.verify(),
+            txs.unverified_signatures.verify(true),
             Err(solana_transaction_error::TransactionError::SignatureFailure)
         ));
     }

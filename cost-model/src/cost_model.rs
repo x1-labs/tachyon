@@ -134,7 +134,11 @@ impl CostModel {
 
         let usage_cost_details = UsageCostDetails {
             transaction,
-            signature_cost,
+            // X1 native ML-DSA account signers, gated (see the helper).
+            signature_cost: signature_cost.saturating_add(Self::get_mldsa_account_signature_cost(
+                transaction,
+                feature_set,
+            )),
             write_lock_cost,
             data_bytes_cost,
             programs_execution_cost,
@@ -165,17 +169,6 @@ impl CostModel {
         } else {
             0
         };
-        // Native ML-DSA account signers (`MLDSAAccountAuth` entries) are only
-        // priced once `enable_mldsa_accounts` is active. Before that the
-        // program id is unknown and must cost exactly what it did before the
-        // feature existed, or replay of blocks produced by older leaders
-        // would diverge (block cost limits are a consensus check).
-        let num_mldsa_account_signatures =
-            if feature_set.is_active(&agave_feature_set::enable_mldsa_accounts::id()) {
-                transaction.num_mldsa_account_signatures()
-            } else {
-                0
-            };
 
         signatures_count_detail
             .num_transaction_signatures()
@@ -196,12 +189,30 @@ impl CostModel {
                     .saturating_mul(SECP256R1_VERIFY_COST),
             )
             .saturating_add(num_mldsa_signatures.saturating_mul(MLDSA_VERIFY_COST))
-            .saturating_add(num_mldsa_account_signatures.saturating_mul(MLDSA_VERIFY_COST))
     }
 
     /// Returns the total write-lock cost.
     fn get_write_lock_cost(num_write_locks: u64) -> u64 {
         WRITE_LOCK_UNITS.saturating_mul(num_write_locks)
+    }
+
+    /// Signature cost of native ML-DSA account signers (`MLDSAAccountAuth`
+    /// entries), kept separate from the ML-DSA precompile counter. Priced only
+    /// once `enable_mldsa_accounts` is active: before that the program id is
+    /// unknown and must cost exactly what it did before the feature existed,
+    /// or replay of blocks produced by older leaders would diverge (block
+    /// cost limits are a consensus check).
+    fn get_mldsa_account_signature_cost(
+        transaction: &impl TransactionMeta,
+        feature_set: &FeatureSet,
+    ) -> u64 {
+        if feature_set.is_active(&agave_feature_set::enable_mldsa_accounts::id()) {
+            transaction
+                .num_mldsa_account_signatures()
+                .saturating_mul(MLDSA_VERIFY_COST)
+        } else {
+            0
+        }
     }
 
     /// Return (programs_execution_cost, loaded_accounts_data_size_cost)
@@ -898,52 +909,6 @@ mod tests {
     }
 
     #[test]
-    fn test_cost_model_mldsa_account_auth_gated() {
-        // An Ed25519 transaction with auth instructions declaring 255 entries
-        // each (the replay-split scenario from review finding N-2).
-        let (mint_keypair, start_hash) = test_setup();
-        let tx_with = |program_id: Pubkey| {
-            let instructions: Vec<_> = (0..7)
-                .map(|_| Instruction::new_with_bytes(program_id, &[255], vec![]))
-                .collect();
-            RuntimeTransaction::from_transaction_for_tests(Transaction::new_signed_with_payer(
-                &instructions,
-                Some(&mint_keypair.pubkey()),
-                &[&mint_keypair],
-                start_hash,
-            ))
-        };
-        let auth_tx = tx_with(x1_mldsa_account::id());
-        let unknown_tx = tx_with(Pubkey::new_unique());
-
-        let mut gate_off = FeatureSet::all_enabled();
-        gate_off.deactivate(&agave_feature_set::enable_mldsa_accounts::id());
-        for feature_set in [FeatureSet::default(), gate_off] {
-            // Gate off: priced exactly like an unknown program (pre-change cost).
-            let auth_cost = CostModel::calculate_cost(&auth_tx, &feature_set);
-            let unknown_cost = CostModel::calculate_cost(&unknown_tx, &feature_set);
-            assert_eq!(auth_cost.signature_cost(), SIGNATURE_COST);
-            assert_eq!(auth_cost.sum(), unknown_cost.sum());
-            assert_eq!(auth_cost.num_mldsa_instruction_signatures(), 0);
-        }
-
-        // Gate on: each declared entry costs one ML-DSA verify.
-        let feature_set = FeatureSet::all_enabled();
-        let auth_cost = CostModel::calculate_cost(&auth_tx, &feature_set);
-        let unknown_cost = CostModel::calculate_cost(&unknown_tx, &feature_set);
-        assert_eq!(
-            auth_cost.signature_cost(),
-            SIGNATURE_COST + 7 * 255 * MLDSA_VERIFY_COST
-        );
-        assert_eq!(
-            auth_cost.sum(),
-            unknown_cost.sum() + 7 * 255 * MLDSA_VERIFY_COST
-        );
-        // The precompile counter is unaffected.
-        assert_eq!(auth_cost.num_mldsa_instruction_signatures(), 0);
-    }
-
-    #[test]
     fn test_cost_model_calculate_cost_all_default() {
         let (mint_keypair, start_hash) = test_setup();
         let tx = RuntimeTransaction::from_transaction_for_tests(system_transaction::transfer(
@@ -1104,5 +1069,51 @@ mod tests {
             CostModel::calculate_loaded_accounts_data_size_cost(bytes, &FeatureSet::default()),
             CostModel::calculate_pages_cost(3)
         );
+    }
+
+    #[test]
+    fn test_cost_model_mldsa_account_auth_gated() {
+        // An Ed25519 transaction with auth instructions declaring 255 entries
+        // each (the replay-split scenario from review finding N-2).
+        let (mint_keypair, start_hash) = test_setup();
+        let tx_with = |program_id: Pubkey| {
+            let instructions: Vec<_> = (0..7)
+                .map(|_| Instruction::new_with_bytes(program_id, &[255], vec![]))
+                .collect();
+            RuntimeTransaction::from_transaction_for_tests(Transaction::new_signed_with_payer(
+                &instructions,
+                Some(&mint_keypair.pubkey()),
+                &[&mint_keypair],
+                start_hash,
+            ))
+        };
+        let auth_tx = tx_with(x1_mldsa_account::id());
+        let unknown_tx = tx_with(Pubkey::new_unique());
+
+        let mut gate_off = FeatureSet::all_enabled();
+        gate_off.deactivate(&agave_feature_set::enable_mldsa_accounts::id());
+        for feature_set in [FeatureSet::default(), gate_off] {
+            // Gate off: priced exactly like an unknown program (pre-change cost).
+            let auth_cost = CostModel::calculate_cost(&auth_tx, &feature_set);
+            let unknown_cost = CostModel::calculate_cost(&unknown_tx, &feature_set);
+            assert_eq!(auth_cost.signature_cost(), SIGNATURE_COST);
+            assert_eq!(auth_cost.sum(), unknown_cost.sum());
+            assert_eq!(auth_cost.num_mldsa_instruction_signatures(), 0);
+        }
+
+        // Gate on: each declared entry costs one ML-DSA verify.
+        let feature_set = FeatureSet::all_enabled();
+        let auth_cost = CostModel::calculate_cost(&auth_tx, &feature_set);
+        let unknown_cost = CostModel::calculate_cost(&unknown_tx, &feature_set);
+        assert_eq!(
+            auth_cost.signature_cost(),
+            SIGNATURE_COST + 7 * 255 * MLDSA_VERIFY_COST
+        );
+        assert_eq!(
+            auth_cost.sum(),
+            unknown_cost.sum() + 7 * 255 * MLDSA_VERIFY_COST
+        );
+        // The precompile counter is unaffected.
+        assert_eq!(auth_cost.num_mldsa_instruction_signatures(), 0);
     }
 }

@@ -1744,8 +1744,10 @@ pub mod enable_mldsa_precompile {
 
 pub mod enable_mldsa_accounts {
     //! X1 (prototype): native ML-DSA-44 accounts. A v1 transaction signer may
-    //! be an ML-DSA address (`sha256("x1-mldsa-account-v1" || 44 || pubkey)`)
-    //! authorized by an ML-DSA signature carried in an auth instruction to
+    //! be an ML-DSA address (off the Ed25519 curve: first
+    //! `sha256("x1-mldsa-account-v2" || 44 || pubkey || [bump])`, bump 255..0,
+    //! that is not a curve point) authorized by an ML-DSA signature carried
+    //! in an auth instruction (exactly one ML-DSA signer per transaction) to
     //! `MLDSAAccountAuth111111111111111111111111111` (see `x1-mldsa-account`).
     solana_pubkey::declare_id!("A27ygqEhsViuDE3TA6QzCsudfxawNsjTfoRuJpn8Pjmo");
 }

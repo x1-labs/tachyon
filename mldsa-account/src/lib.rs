@@ -50,7 +50,7 @@
 //!
 //!    ```text
 //!    offset  size   field
-//!    0       1      num_entries (1..=MAX_AUTH_ENTRIES)
+//!    0       1      num_entries (must be 1 = MAX_AUTH_ENTRIES, see below)
 //!    1       1      version = 1
 //!    2       3734*n entries, each:
 //!                     0     1     signer_index (index of the signer's slot / key)
@@ -59,8 +59,24 @@
 //!                     1314  2420  ML-DSA-44 signature
 //!    ```
 //!
-//!    `num_entries` is the first byte so the runtime's precompile signature
-//!    counter prices each entry like one ML-DSA precompile signature.
+//!    `num_entries` is the first byte so the runtime can count the entries
+//!    cheaply (`num_mldsa_account_signatures`, priced by the cost model and
+//!    the fee model only while `enable_mldsa_accounts` is active).
+//!
+//!    **One ML-DSA signer per transaction.** The ML-DSA signatures are
+//!    instruction data, so they are part of the message hash, which is the
+//!    status-cache replay key. Each signer signs the message with *all* auth
+//!    signatures zeroed, so with two ML-DSA signers one of them could re-sign
+//!    (hedged signing gives a new valid signature), producing a new message
+//!    hash while the other signer's signature stays valid, and replay the
+//!    transaction. With one ML-DSA signer this cannot be done by anyone else:
+//!    Ed25519 co-signers sign the full message, including the ML-DSA
+//!    signature, and a third party cannot forge a second ML-DSA signature.
+//!    The sole ML-DSA signer can still create several distinct valid
+//!    transactions for one intent (against itself), so clients must not
+//!    re-sign on retry: resend the same signed bytes, or sign
+//!    deterministically. Multiple ML-DSA signers need a signature-independent
+//!    dedup key first (future work).
 //!
 //! 3. **Signed bytes.** Each ML-DSA signature is a pure ML-DSA signature
 //!    (FIPS 204 Alg. 2/3) with context string [`SIGNING_CONTEXT`] over the
@@ -72,10 +88,15 @@
 //! Verification of a signer `i` whose slot carries the magic:
 //! the feature must be active, the message must be v1 with exactly one auth
 //! instruction, it must contain exactly one entry with `signer_index == i`,
-//! the entry scheme must equal the slot tag, `sha256(signature)` must equal
-//! the slot tail, `derive_address(44, public_key)` (off-curve) must equal
-//! account key `i`, and the ML-DSA signature must verify. Every entry must point at such
-//! a slot. All other slots are verified as Ed25519 signatures as before.
+//! the entry scheme must equal the slot tag, the slot's first 56 bytes must
+//! equal the commitment to the entry's signature, `derive_address(44,
+//! public_key)` (off-curve) must equal account key `i`, and the ML-DSA
+//! signature must verify. Every entry must point at such a slot. All other
+//! slots are verified as Ed25519 signatures as before.
+//!
+//! Naming: the address domain is `x1-mldsa-account-v2` (off-curve address
+//! derivation, round 2) while the signing context stays
+//! `x1-mldsa-account-v1` (the signed-bytes format did not change).
 //!
 //! [FIPS 204]: https://csrc.nist.gov/pubs/fips/204/final
 
@@ -115,8 +136,9 @@ pub const MLDSA_44_SIGNATURE_SIZE: usize = 2420;
 pub const AUTH_ENTRY_SIZE: usize = 2 + MLDSA_44_PUBLIC_KEY_SIZE + MLDSA_44_SIGNATURE_SIZE;
 /// Offset of the signature inside an auth entry.
 pub const AUTH_ENTRY_SIGNATURE_OFFSET: usize = 2 + MLDSA_44_PUBLIC_KEY_SIZE;
-/// Upper bound on entries (v1 `MAX_SIGNATURES`); only one fits in 4096 bytes.
-pub const MAX_AUTH_ENTRIES: u8 = 12;
+/// Number of auth entries allowed per transaction: exactly one ML-DSA signer
+/// (see the module docs: with two, a co-signer could re-sign and replay).
+pub const MAX_AUTH_ENTRIES: u8 = 1;
 
 /// Compute units charged per ML-DSA signer signature (cost model and, with
 /// the feature active, the X1 fee model). Equal to the cost model's
