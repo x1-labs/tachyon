@@ -11,6 +11,7 @@ use {
     solana_program_runtime::execution_budget::SVMTransactionExecutionAndFeeBudgetLimits,
     solana_pubkey::Pubkey,
     solana_runtime_transaction::transaction_with_meta::TransactionWithMeta,
+    solana_signature::Signature,
     solana_svm::{
         account_loader::{CheckedTransactionDetails, TransactionCheckResult},
         transaction_error_metrics::TransactionErrorMetrics,
@@ -129,6 +130,15 @@ impl Bank {
     ///   transaction could carry a successful auth instruction whose ML-DSA
     ///   signature was never verified.
     ///
+    ///   Exception: a transaction with an unsigned (all-zero) signature slot.
+    ///   An all-zero slot is neither a marker nor a valid Ed25519 signature
+    ///   (its `R` is a small-order point, which strict Ed25519 verification
+    ///   rejects), so such a transaction can never pass
+    ///   signature verification and never reaches this check on the banking
+    ///   or replay path. It only gets here through simulation with
+    ///   `sigVerify: false`, where wallets preview a native ML-DSA
+    ///   transaction before it is signed; nothing is committed there.
+    ///
     /// Both are reported as `SignatureFailure`, like a failed sigverify: the
     /// transaction is not processed and pays no fee.
     fn filter_mldsa_account_transactions<Tx: TransactionWithMeta>(
@@ -148,6 +158,7 @@ impl Bank {
                 let has_mldsa_signer = x1_mldsa_account::has_mldsa_slots(tx.signatures());
                 let invalid = if enabled {
                     !has_mldsa_signer
+                        && !tx.signatures().iter().any(|s| *s == Signature::default())
                         && tx
                             .program_instructions_iter()
                             .any(|(program_id, _)| x1_mldsa_account::check_id(program_id))
@@ -740,6 +751,35 @@ mod tests {
             filtered,
             vec![Ok(()), Ok(()), Err(TransactionError::SignatureFailure)]
         );
+    }
+
+    #[test]
+    fn test_filter_mldsa_account_transactions_unsigned_simulation() {
+        // Review F-3: an unsigned native ML-DSA transaction (all-zero slot,
+        // as sent to simulateTransaction with sigVerify=false) is not
+        // rejected just for being unsigned.
+        use x1_mldsa_account::builder::{MlDsaAccountKeypair, transfer};
+        let key = MlDsaAccountKeypair::from_seed(&[6u8; 32]);
+        let mut unsigned = transfer(&key, &Pubkey::new_unique(), 1, Hash::new_unique()).unwrap();
+        unsigned.signatures[0] = Signature::default();
+        let unsigned = runtime_tx(unsigned);
+        for enabled in [true, false] {
+            let mut bank = Bank::default_for_tests();
+            if enabled {
+                bank.activate_feature(&agave_feature_set::enable_mldsa_accounts::id());
+            }
+            let filtered = bank
+                .filter_mldsa_account_transactions::<RuntimeTransaction<SanitizedTransaction>>(
+                    &[&unsigned],
+                    &[Ok(())],
+                );
+            assert_eq!(filtered, vec![Ok(())], "enabled={enabled}");
+        }
+        // An all-zero signature never verifies as Ed25519, so this exception
+        // cannot let a transaction through sigverify.
+        assert!(!Signature::default().verify(key.address().as_ref(), b"any message"));
+        let ed = Keypair::new();
+        assert!(!Signature::default().verify(ed.pubkey().as_ref(), b"any message"));
     }
 
     #[test]

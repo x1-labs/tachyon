@@ -12331,6 +12331,18 @@ fn test_mldsa_native_account_fee_payer_and_transfer() {
     assert_eq!(bank.get_balance(&destination), 1_234_567);
     assert_eq!(bank.get_balance(&address), 10_000_000 - 1_234_567 - fee);
 
+    // Review F-3: simulation (sigVerify=false) of the unsigned transaction
+    // works: same fee, no SignatureFailure, nothing committed.
+    let mut unsigned = transfer(&key, &destination, 1_000, bank.last_blockhash()).unwrap();
+    unsigned.signatures[0] = Signature::default();
+    let unsigned = bank
+        .verify_transaction(unsigned, TransactionVerificationMode::HashOnly)
+        .unwrap();
+    let simulation = bank.simulate_transaction_unchecked(&unsigned, false);
+    assert_eq!(simulation.result, Ok(()));
+    assert_eq!(simulation.fee, Some(fee));
+    assert_eq!(bank.get_balance(&destination), 1_234_567);
+
     // An Ed25519-only transaction carrying an auth instruction with an
     // unverified (all-zero) ML-DSA signature for the ML-DSA address must not
     // succeed: the auth precompile would otherwise "succeed" without any
