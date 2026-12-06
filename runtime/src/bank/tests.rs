@@ -12373,8 +12373,61 @@ fn test_mldsa_native_account_fee_payer_and_transfer() {
     );
     // ... but the bank refuses to process it (no fee, no success).
     assert_eq!(
-        bank.try_process_entry_transactions(vec![bogus]).unwrap(),
+        bank.try_process_entry_transactions(vec![bogus.clone()])
+            .unwrap(),
         vec![Err(TransactionError::SignatureFailure)]
     );
     assert_eq!(bank.get_balance(&mint.pubkey()), 10_000_000);
+
+    // Review F-3 (simulation exception): the same transaction with an
+    // all-zero signature slot is let through check_transactions, but it can
+    // never pass signature verification, so no verifying path executes it.
+    let mut zeroed = bogus;
+    zeroed.signatures[0] = Signature::default();
+    for tx in [
+        zeroed.clone(),
+        unsigned_native_tx(&key, &destination, &bank),
+    ] {
+        assert_eq!(
+            bank.verify_transaction(tx, TransactionVerificationMode::FullVerification)
+                .err(),
+            Some(TransactionError::SignatureFailure)
+        );
+    }
+    // Replay: entry signature verification rejects it too.
+    let hashed = solana_entry::entry::validate_and_hash_transactions(
+        vec![solana_entry::entry::Entry {
+            num_hashes: 1,
+            hash: Hash::default(),
+            transactions: vec![zeroed],
+        }],
+        1,
+        &rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap(),
+        |tx, message: &[u8]| {
+            bank.verify_transaction_with_serialized_message(
+                tx,
+                message,
+                TransactionVerificationMode::HashOnly,
+            )
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        hashed.unverified_signatures.verify(true),
+        Err(TransactionError::SignatureFailure)
+    );
+}
+
+fn unsigned_native_tx(
+    key: &x1_mldsa_account::builder::MlDsaAccountKeypair,
+    destination: &Pubkey,
+    bank: &Bank,
+) -> VersionedTransaction {
+    let mut tx =
+        x1_mldsa_account::builder::transfer(key, destination, 7, bank.last_blockhash()).unwrap();
+    tx.signatures[0] = Signature::default();
+    tx
 }

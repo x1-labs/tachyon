@@ -138,6 +138,12 @@ impl Bank {
     ///   or replay path. It only gets here through simulation with
     ///   `sigVerify: false`, where wallets preview a native ML-DSA
     ///   transaction before it is signed; nothing is committed there.
+    ///   The exception is decided by transaction content, so it also applies
+    ///   on paths that skip signature verification entirely (replay with
+    ///   verification disabled, test helpers): those trust their input for
+    ///   Ed25519 signatures too. Its safety rests on strict Ed25519
+    ///   verification on every verifying path (all of them end in
+    ///   `Signature::verify`, i.e. `verify_strict`).
     ///
     /// Both are reported as `SignatureFailure`, like a failed sigverify: the
     /// transaction is not processed and pays no fee.

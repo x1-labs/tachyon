@@ -19,7 +19,18 @@
 //!   or
 //! * it has no ML-DSA signer slot: then `Bank::check_transactions` rejects it
 //!   with `SignatureFailure` if it invokes this program at all (no fee, not
-//!   committed), on every path (banking stage, replay, simulation).
+//!   committed), on every path (banking stage, replay, simulation), with one
+//!   exception: a transaction with an all-zero signature slot is not rejected
+//!   there. An all-zero slot is neither a marker nor a valid Ed25519
+//!   signature (its `R` is a small-order point, which the strict Ed25519
+//!   verification used everywhere rejects), so such a transaction can never
+//!   pass signature verification and never reaches execution on the banking
+//!   stage or on replay with signature verification. It only executes in
+//!   simulation with `sigVerify: false` (nothing is committed) and on paths
+//!   that skip signature verification altogether (replay with verification
+//!   disabled, test helpers such as `Bank::process_transaction`), exactly as
+//!   an unsigned Ed25519 transaction would. A successful auth instruction in
+//!   a simulation result is therefore not evidence of an ML-DSA signature.
 //!
 //! Precompile verification only runs for top-level instructions. Programs
 //! should rely on the signer flag of the ML-DSA address

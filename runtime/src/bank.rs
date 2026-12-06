@@ -5087,8 +5087,10 @@ impl Bank {
 
             // X1 native ML-DSA signers (`enable_mldsa_accounts`): rejected
             // outright while the feature is inactive, in every verification
-            // mode (replay validates with `HashOnly` and verifies signatures
-            // later without access to the feature set).
+            // mode. Replay validates with `HashOnly` here and verifies the
+            // signatures later in `UnverifiedSignatures::verify`, which also
+            // receives the gate; rejecting early fails the block before any
+            // signature work.
             let mldsa_accounts_enabled = self
                 .feature_set
                 .is_active(&agave_feature_set::enable_mldsa_accounts::id());
