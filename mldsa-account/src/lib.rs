@@ -1,0 +1,454 @@
+//! X1 native ML-DSA accounts (prototype, feature `enable_mldsa_accounts`).
+//!
+//! A native ML-DSA account is an ordinary 32-byte address whose authority is
+//! an ML-DSA-44 ([FIPS 204]) public key instead of an Ed25519 key:
+//!
+//! ```text
+//! address = sha256(b"x1-mldsa-account-v1" || parameter_set || mldsa_public_key)
+//! ```
+//!
+//! with `parameter_set = 44`. The address fits the existing accounts DB, can
+//! receive lamports like any other system account, and, once the feature is
+//! active, can be a transaction signer and fee payer with no Ed25519 key in
+//! the transaction.
+//!
+//! # Wire format (v1 transactions only)
+//!
+//! The v1 (SIMD-0385) transaction layout is **unchanged**; ML-DSA signers are
+//! expressed inside it, so every existing serializer, the ledger, replay and
+//! RPC round-trip such transactions byte-for-byte.
+//!
+//! 1. **Signature slot.** Each signer still owns one 64-byte signature slot.
+//!    For an ML-DSA signer the slot is a *scheme marker*:
+//!
+//!    ```text
+//!    0   31  SLOT_MAGIC  = b"x1-mldsa-account-v1" followed by 12 zero bytes
+//!    31  1   scheme tag  (1 = ML-DSA-44; 0 = Ed25519 is implicit: any slot
+//!                         without the magic is an Ed25519 signature)
+//!    32  32  sha256(mldsa_signature)
+//!    ```
+//!
+//!    The slot binds the transaction id (first signature) to the ML-DSA
+//!    signature that authorizes it.
+//!
+//! 2. **Auth instruction.** Exactly one instruction to [`id()`]
+//!    (`MLDSAAccountAuth111111111111111111111111111`, no accounts) carries the
+//!    public keys and signatures:
+//!
+//!    ```text
+//!    offset  size   field
+//!    0       1      num_entries (1..=MAX_AUTH_ENTRIES)
+//!    1       1      version = 1
+//!    2       3734*n entries, each:
+//!                     0     1     signer_index (index of the signer's slot / key)
+//!                     1     1     scheme       (1 = ML-DSA-44)
+//!                     2     1312  ML-DSA-44 public key
+//!                     1314  2420  ML-DSA-44 signature
+//!    ```
+//!
+//!    `num_entries` is the first byte so the runtime's precompile signature
+//!    counter prices each entry like one ML-DSA precompile signature.
+//!
+//! 3. **Signed bytes.** Each ML-DSA signature is a pure ML-DSA signature
+//!    (FIPS 204 Alg. 2/3) with context string [`SIGNING_CONTEXT`] over the
+//!    serialized v1 message (`VersionedMessage::serialize()`, version byte
+//!    included) in which the 2420 signature bytes of **every** auth entry are
+//!    replaced by zeros. Everything else (fee payer, header, blockhash, all
+//!    other instructions, the entry's index / scheme / public key) is covered.
+//!
+//! Verification of a signer `i` whose slot carries the magic:
+//! the feature must be active, the message must be v1 with exactly one auth
+//! instruction, it must contain exactly one entry with `signer_index == i`,
+//! the entry scheme must equal the slot tag, `sha256(signature)` must equal
+//! the slot tail, `derive_address(44, public_key)` must equal account key
+//! `i`, and the ML-DSA signature must verify. Every entry must point at such
+//! a slot. All other slots are verified as Ed25519 signatures as before.
+//!
+//! [FIPS 204]: https://csrc.nist.gov/pubs/fips/204/final
+
+use {
+    ml_dsa::{
+        EncodedSignature, EncodedVerifyingKey, MlDsa44, Signature as MlDsaSignature, VerifyingKey,
+    },
+    solana_pubkey::Pubkey,
+    solana_signature::Signature,
+    std::fmt,
+};
+
+#[cfg(feature = "builder")]
+pub mod builder;
+
+solana_pubkey::declare_id!("MLDSAAccountAuth111111111111111111111111111");
+
+/// Domain separator for address derivation (and the signature-slot magic).
+pub const ADDRESS_DOMAIN: &[u8] = b"x1-mldsa-account-v1";
+/// FIPS 204 context string used for every native-account ML-DSA signature.
+pub const SIGNING_CONTEXT: &[u8] = b"x1-mldsa-account-v1";
+/// Parameter-set byte for ML-DSA-44 (same naming as the ML-DSA precompile).
+pub const PARAMETER_SET_MLDSA_44: u8 = 44;
+
+/// Scheme tag for an Ed25519 signer (implicit: a slot without [`SLOT_MAGIC`]).
+pub const SCHEME_ED25519: u8 = 0;
+/// Scheme tag for an ML-DSA-44 signer.
+pub const SCHEME_MLDSA_44: u8 = 1;
+
+/// First 31 bytes of an ML-DSA signer's signature slot.
+pub const SLOT_MAGIC: [u8; 31] = {
+    let mut magic = [0u8; 31];
+    let mut i = 0;
+    while i < ADDRESS_DOMAIN.len() {
+        magic[i] = ADDRESS_DOMAIN[i];
+        i += 1;
+    }
+    magic
+};
+
+/// Auth instruction layout version.
+pub const AUTH_VERSION: u8 = 1;
+/// Size of the auth instruction header (`num_entries`, `version`).
+pub const AUTH_HEADER_SIZE: usize = 2;
+pub const MLDSA_44_PUBLIC_KEY_SIZE: usize = 1312;
+pub const MLDSA_44_SIGNATURE_SIZE: usize = 2420;
+/// Size of one auth entry.
+pub const AUTH_ENTRY_SIZE: usize = 2 + MLDSA_44_PUBLIC_KEY_SIZE + MLDSA_44_SIGNATURE_SIZE;
+/// Offset of the signature inside an auth entry.
+pub const AUTH_ENTRY_SIGNATURE_OFFSET: usize = 2 + MLDSA_44_PUBLIC_KEY_SIZE;
+/// Upper bound on entries (v1 `MAX_SIGNATURES`); only one fits in 4096 bytes.
+pub const MAX_AUTH_ENTRIES: u8 = 12;
+
+/// Compute units charged per ML-DSA signer signature (cost model and, with
+/// the feature active, the X1 fee model). Equal to the cost model's
+/// `MLDSA_VERIFY_COST` (480 us x 30 CU/us).
+pub const MLDSA_SIGNER_VERIFY_COMPUTE_UNITS: u64 = 14_400;
+
+/// Derive the native account address of an ML-DSA public key.
+pub fn derive_address(parameter_set: u8, public_key: &[u8]) -> Pubkey {
+    let hash = solana_sha256_hasher::hashv(&[ADDRESS_DOMAIN, &[parameter_set], public_key]);
+    Pubkey::new_from_array(hash.to_bytes())
+}
+
+/// Build the 64-byte signature slot for an ML-DSA signer.
+pub fn signature_slot(scheme: u8, mldsa_signature: &[u8]) -> Signature {
+    let mut slot = [0u8; 64];
+    slot[..31].copy_from_slice(&SLOT_MAGIC);
+    slot[31] = scheme;
+    slot[32..].copy_from_slice(&solana_sha256_hasher::hash(mldsa_signature).to_bytes());
+    Signature::from(slot)
+}
+
+/// The scheme tag of a signature slot: `Some(tag)` for a native ML-DSA marker
+/// slot, `None` for an ordinary (Ed25519) signature.
+#[inline]
+pub fn slot_scheme(signature: &Signature) -> Option<u8> {
+    let bytes = signature.as_ref();
+    (bytes[..31] == SLOT_MAGIC).then(|| bytes[31])
+}
+
+/// True if any signature slot is a native ML-DSA marker.
+#[inline]
+pub fn has_mldsa_slots(signatures: &[Signature]) -> bool {
+    signatures.iter().any(|s| slot_scheme(s).is_some())
+}
+
+/// Why a transaction's signer signatures were rejected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignerVerifyError {
+    /// The transaction has an ML-DSA signer but `enable_mldsa_accounts` is
+    /// not active.
+    MlDsaAccountsDisabled,
+    /// More signatures than account keys.
+    MissingSignerKey,
+    /// Ed25519 signature `i` did not verify.
+    Ed25519Failure(u8),
+    /// ML-DSA signers are only supported in v1 messages (or the message did
+    /// not parse).
+    NotV1Message,
+    /// No auth instruction, or more than one.
+    AuthInstructionCount,
+    /// The auth instruction data is malformed.
+    MalformedAuthData,
+    /// Signer `i` has a marker slot but no (or a duplicate) auth entry, or an
+    /// entry points at a non-marker slot.
+    AuthEntryMismatch(u8),
+    /// Unsupported scheme tag, or entry scheme differs from the slot tag.
+    UnsupportedScheme(u8),
+    /// sha256(signature) does not match the slot.
+    SlotHashMismatch(u8),
+    /// derive_address(public_key) does not match account key `i`.
+    AddressMismatch(u8),
+    /// ML-DSA signature for signer `i` did not verify.
+    MlDsaFailure(u8),
+}
+
+impl fmt::Display for SignerVerifyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MlDsaAccountsDisabled => write!(
+                f,
+                "transaction has a native ML-DSA signer but feature enable_mldsa_accounts \
+                 (A27ygqEhsViuDE3TA6QzCsudfxawNsjTfoRuJpn8Pjmo) is not active"
+            ),
+            Self::MissingSignerKey => write!(f, "more signatures than account keys"),
+            Self::Ed25519Failure(i) => write!(f, "Ed25519 signature {i} failed to verify"),
+            Self::NotV1Message => write!(f, "native ML-DSA signers require a v1 message"),
+            Self::AuthInstructionCount => {
+                write!(f, "expected exactly one ML-DSA account auth instruction")
+            }
+            Self::MalformedAuthData => write!(f, "malformed ML-DSA account auth instruction"),
+            Self::AuthEntryMismatch(i) => {
+                write!(f, "ML-DSA auth entries do not match signature slot {i}")
+            }
+            Self::UnsupportedScheme(i) => write!(f, "unsupported signature scheme for signer {i}"),
+            Self::SlotHashMismatch(i) => {
+                write!(
+                    f,
+                    "signature slot {i} does not commit to the ML-DSA signature"
+                )
+            }
+            Self::AddressMismatch(i) => {
+                write!(f, "ML-DSA public key does not derive signer address {i}")
+            }
+            Self::MlDsaFailure(i) => write!(f, "ML-DSA signature {i} failed to verify"),
+        }
+    }
+}
+
+impl std::error::Error for SignerVerifyError {}
+
+/// One instruction of a serialized v1 message.
+#[derive(Clone, Copy, Debug)]
+pub struct V1Instruction<'a> {
+    pub program_id: Pubkey,
+    pub data: &'a [u8],
+    /// Offset of `data` within the serialized message.
+    pub data_offset: usize,
+}
+
+/// Minimal bounds-checked scanner over a serialized v1 message
+/// (`VersionedMessage::serialize()`, i.e. starting with the version byte).
+/// Returns `None` if `message` is not a well-formed v1 message.
+pub fn scan_v1_instructions(message: &[u8]) -> Option<Vec<V1Instruction<'_>>> {
+    // version(1) header(3) config_mask(4) lifetime(32) num_ix(1) num_addr(1)
+    const PREFIX: usize = 1 + 3 + 4 + 32 + 1 + 1;
+    if message.len() < PREFIX || message[0] != 0x81 {
+        return None;
+    }
+    let mask = u32::from_le_bytes(message[4..8].try_into().ok()?);
+    let num_instructions = usize::from(message[40]);
+    let num_addresses = usize::from(message[41]);
+    let addresses_offset = PREFIX;
+    let config_offset = addresses_offset.checked_add(num_addresses.checked_mul(32)?)?;
+    let config_len = (mask.count_ones() as usize).checked_mul(4)?;
+    let headers_offset = config_offset.checked_add(config_len)?;
+    let mut payload_offset = headers_offset.checked_add(num_instructions.checked_mul(4)?)?;
+    if payload_offset > message.len() {
+        return None;
+    }
+    let mut instructions = Vec::with_capacity(num_instructions);
+    for i in 0..num_instructions {
+        let h = headers_offset + i * 4;
+        let program_id_index = usize::from(message[h]);
+        let num_accounts = usize::from(message[h + 1]);
+        let data_len = usize::from(u16::from_le_bytes([message[h + 2], message[h + 3]]));
+        if program_id_index >= num_addresses {
+            return None;
+        }
+        let key_offset = addresses_offset + program_id_index * 32;
+        let program_id =
+            Pubkey::new_from_array(message[key_offset..key_offset + 32].try_into().ok()?);
+        let data_offset = payload_offset.checked_add(num_accounts)?;
+        let end = data_offset.checked_add(data_len)?;
+        let data = message.get(data_offset..end)?;
+        instructions.push(V1Instruction {
+            program_id,
+            data,
+            data_offset,
+        });
+        payload_offset = end;
+    }
+    (payload_offset == message.len()).then_some(instructions)
+}
+
+/// A parsed auth entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuthEntry<'a> {
+    pub signer_index: u8,
+    pub scheme: u8,
+    pub public_key: &'a [u8],
+    pub signature: &'a [u8],
+}
+
+/// Parse auth instruction data (structure only; no cryptography).
+pub fn parse_auth_data(data: &[u8]) -> Result<Vec<AuthEntry<'_>>, SignerVerifyError> {
+    let (&num_entries, rest) = data
+        .split_first()
+        .ok_or(SignerVerifyError::MalformedAuthData)?;
+    let (&version, entries) = rest
+        .split_first()
+        .ok_or(SignerVerifyError::MalformedAuthData)?;
+    if version != AUTH_VERSION || num_entries == 0 || num_entries > MAX_AUTH_ENTRIES {
+        return Err(SignerVerifyError::MalformedAuthData);
+    }
+    if entries.len() != usize::from(num_entries) * AUTH_ENTRY_SIZE {
+        return Err(SignerVerifyError::MalformedAuthData);
+    }
+    entries
+        .chunks_exact(AUTH_ENTRY_SIZE)
+        .map(|entry| {
+            let scheme = entry[1];
+            if scheme != SCHEME_MLDSA_44 {
+                return Err(SignerVerifyError::UnsupportedScheme(entry[0]));
+            }
+            Ok(AuthEntry {
+                signer_index: entry[0],
+                scheme,
+                public_key: &entry[2..AUTH_ENTRY_SIGNATURE_OFFSET],
+                signature: &entry[AUTH_ENTRY_SIGNATURE_OFFSET..],
+            })
+        })
+        .collect()
+}
+
+/// Locate the single auth instruction in a serialized v1 message.
+fn find_auth_instruction(message: &[u8]) -> Result<V1Instruction<'_>, SignerVerifyError> {
+    let instructions = scan_v1_instructions(message).ok_or(SignerVerifyError::NotV1Message)?;
+    let mut auth = instructions
+        .into_iter()
+        .filter(|ix| check_id(&ix.program_id));
+    let first = auth.next().ok_or(SignerVerifyError::AuthInstructionCount)?;
+    if auth.next().is_some() {
+        return Err(SignerVerifyError::AuthInstructionCount);
+    }
+    Ok(first)
+}
+
+/// The bytes an ML-DSA signer signs: the serialized v1 message with every
+/// auth entry's signature zeroed.
+pub fn signing_payload(message: &[u8]) -> Result<Vec<u8>, SignerVerifyError> {
+    let auth = find_auth_instruction(message)?;
+    let entries = parse_auth_data(auth.data)?;
+    let mut payload = message.to_vec();
+    for i in 0..entries.len() {
+        let start =
+            auth.data_offset + AUTH_HEADER_SIZE + i * AUTH_ENTRY_SIZE + AUTH_ENTRY_SIGNATURE_OFFSET;
+        payload[start..start + MLDSA_44_SIGNATURE_SIZE].fill(0);
+    }
+    Ok(payload)
+}
+
+/// Verify one ML-DSA-44 signature with the native-account context.
+pub fn verify_mldsa_44(public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {
+    let Ok(public_key) = EncodedVerifyingKey::<MlDsa44>::try_from(public_key) else {
+        return false;
+    };
+    let verifying_key = VerifyingKey::<MlDsa44>::decode(&public_key);
+    let Ok(signature) = EncodedSignature::<MlDsa44>::try_from(signature) else {
+        return false;
+    };
+    let Some(signature) = MlDsaSignature::<MlDsa44>::decode(&signature) else {
+        return false;
+    };
+    verifying_key.verify_with_context(message, SIGNING_CONTEXT, &signature)
+}
+
+/// Verify every signer signature of a transaction.
+///
+/// `message` is the serialized message (`VersionedMessage::serialize()`),
+/// `signatures` the transaction's signature slots and `account_keys` its
+/// static account keys (signers first). Transactions without ML-DSA marker
+/// slots take the unchanged Ed25519 path.
+pub fn check_transaction_signatures(
+    message: &[u8],
+    signatures: &[Signature],
+    account_keys: &[Pubkey],
+    mldsa_accounts_enabled: bool,
+) -> Result<(), SignerVerifyError> {
+    if signatures.len() > account_keys.len() {
+        return Err(SignerVerifyError::MissingSignerKey);
+    }
+    if !has_mldsa_slots(signatures) {
+        return signatures
+            .iter()
+            .zip(account_keys)
+            .enumerate()
+            .try_for_each(|(i, (signature, key))| {
+                if signature.verify(key.as_ref(), message) {
+                    Ok(())
+                } else {
+                    Err(SignerVerifyError::Ed25519Failure(i as u8))
+                }
+            });
+    }
+    if !mldsa_accounts_enabled {
+        return Err(SignerVerifyError::MlDsaAccountsDisabled);
+    }
+
+    let auth = find_auth_instruction(message)?;
+    let entries = parse_auth_data(auth.data)?;
+
+    // Match entries to marker slots one-to-one.
+    let mut entry_for_slot: Vec<Option<usize>> = vec![None; signatures.len()];
+    for (entry_index, entry) in entries.iter().enumerate() {
+        let i = usize::from(entry.signer_index);
+        let slot = signatures
+            .get(i)
+            .ok_or(SignerVerifyError::AuthEntryMismatch(entry.signer_index))?;
+        match slot_scheme(slot) {
+            Some(tag) if tag == entry.scheme => {}
+            Some(_) => return Err(SignerVerifyError::UnsupportedScheme(entry.signer_index)),
+            None => return Err(SignerVerifyError::AuthEntryMismatch(entry.signer_index)),
+        }
+        if entry_for_slot[i].replace(entry_index).is_some() {
+            return Err(SignerVerifyError::AuthEntryMismatch(entry.signer_index));
+        }
+    }
+
+    let mut payload: Option<Vec<u8>> = None;
+    for (i, (signature, key)) in signatures.iter().zip(account_keys).enumerate() {
+        let index = i as u8;
+        match (slot_scheme(signature), entry_for_slot[i]) {
+            (None, None) => {
+                if !signature.verify(key.as_ref(), message) {
+                    return Err(SignerVerifyError::Ed25519Failure(index));
+                }
+            }
+            (Some(_), Some(entry_index)) => {
+                let entry = &entries[entry_index];
+                if *signature != signature_slot(entry.scheme, entry.signature) {
+                    return Err(SignerVerifyError::SlotHashMismatch(index));
+                }
+                if derive_address(PARAMETER_SET_MLDSA_44, entry.public_key) != *key {
+                    return Err(SignerVerifyError::AddressMismatch(index));
+                }
+                let payload = match &payload {
+                    Some(p) => p,
+                    None => payload.insert(signing_payload(message)?),
+                };
+                if !verify_mldsa_44(entry.public_key, payload, entry.signature) {
+                    return Err(SignerVerifyError::MlDsaFailure(index));
+                }
+            }
+            _ => return Err(SignerVerifyError::AuthEntryMismatch(index)),
+        }
+    }
+    Ok(())
+}
+
+/// Boolean form of [`check_transaction_signatures`].
+pub fn verify_transaction_signatures(
+    message: &[u8],
+    signatures: &[Signature],
+    account_keys: &[Pubkey],
+    mldsa_accounts_enabled: bool,
+) -> bool {
+    check_transaction_signatures(message, signatures, account_keys, mldsa_accounts_enabled).is_ok()
+}
+
+/// Number of ML-DSA signer signatures declared by an auth instruction's data
+/// (its first byte), as counted by the cost and fee models.
+pub fn num_signatures_in_auth_data(data: &[u8]) -> u64 {
+    u64::from(data.first().copied().unwrap_or(0))
+}
+
+#[cfg(test)]
+mod tests;

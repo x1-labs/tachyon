@@ -1,0 +1,47 @@
+[package]
+name = "x1-mldsa-account"
+description = "X1 native ML-DSA (FIPS 204) accounts: address derivation, transaction wire layout, signature verification and a transaction builder."
+documentation = "https://docs.rs/x1-mldsa-account"
+version = { workspace = true }
+authors = { workspace = true }
+repository = { workspace = true }
+homepage = { workspace = true }
+license = { workspace = true }
+edition = { workspace = true }
+
+[package.metadata.docs.rs]
+targets = ["x86_64-unknown-linux-gnu"]
+
+[features]
+# Transaction builder / ML-DSA key handling for clients (wallets, CLIs, tests).
+builder = [
+    "dep:solana-hash",
+    "dep:solana-instruction",
+    "dep:solana-message",
+    "dep:solana-signer",
+    "dep:solana-transaction",
+]
+
+[dependencies]
+ml-dsa = { workspace = true, features = ["alloc"] }
+solana-hash = { workspace = true, optional = true }
+solana-instruction = { workspace = true, optional = true, features = ["std"] }
+solana-message = { workspace = true, optional = true }
+solana-pubkey = { workspace = true }
+solana-sha256-hasher = { workspace = true, features = ["sha2"] }
+solana-signature = { workspace = true, features = ["verify"] }
+solana-signer = { workspace = true, optional = true }
+solana-transaction = { workspace = true, optional = true, features = ["verify"] }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+solana-commitment-config = { workspace = true }
+solana-keypair = { workspace = true }
+solana-rpc-client = { workspace = true }
+solana-rpc-client-api = { workspace = true }
+solana-system-interface = { workspace = true, features = ["bincode"] }
+wincode = { workspace = true }
+x1-mldsa-account = { path = ".", features = ["builder"] }
+
+[lints]
+workspace = true
