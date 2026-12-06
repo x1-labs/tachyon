@@ -8223,6 +8223,7 @@ dependencies = [
  "solana-vote-program",
  "static_assertions",
  "test-case",
+ "x1-mldsa-account",
  "x1-mldsa-program",
 ]
 

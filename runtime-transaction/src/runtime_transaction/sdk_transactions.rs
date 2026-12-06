@@ -89,6 +89,8 @@ impl RuntimeTransaction<SanitizedVersionedTransaction> {
                 instruction_data_len,
                 num_mldsa_instruction_signatures: precompile_signature_details
                     .num_mldsa_instruction_signatures,
+                num_mldsa_account_signatures: precompile_signature_details
+                    .num_mldsa_account_signatures,
             },
         })
     }
