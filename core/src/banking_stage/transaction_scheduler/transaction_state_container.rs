@@ -253,7 +253,9 @@ pub type SharedBytes = Arc<Vec<u8>>;
 /// Buffer slots whose capacity grew past this (a v1 transaction over 4096
 /// bytes, `enable_tx_v1_8k`) are shrunk back to `PACKET_DATA_SIZE` when the
 /// slot is released or reused for a small packet, so ~100k slots do not each
-/// keep 8 KiB forever after a burst of large transactions.
+/// keep 8 KiB forever after a burst of large transactions. Slots grow with
+/// `reserve_exact` (no doubling), so 1233..=4096-byte traffic never crosses
+/// this threshold and is never shrunk or reallocated by it.
 const MAX_RETAINED_SLOT_CAPACITY: usize = 4096;
 
 /// Shrink a uniquely owned buffer slot back to `PACKET_DATA_SIZE` if a large
@@ -315,6 +317,11 @@ impl TransactionViewStateContainer {
             {
                 bytes.shrink_to(PACKET_DATA_SIZE);
             }
+            // Grow to exactly the packet size (no-op when it already fits):
+            // with amortized doubling a slot that only ever held 2000- and
+            // 3000-byte packets would reach 4928 bytes and cross the shrink
+            // threshold.
+            bytes.reserve_exact(data.len());
             bytes.extend_from_slice(data);
         }
 
@@ -682,6 +689,102 @@ mod tests {
         // Small and default-size slots are never touched.
         container.remove_by_id(id);
         assert_eq!(container.bytes_buffer[id].capacity(), capacity);
+    }
+
+    /// R2-1: the processed path. The scheduler takes the transaction (and its
+    /// clone of the slot) out of the state; `try_receive_completed` drops it
+    /// before `remove_by_id`, so the slot can be shrunk.
+    #[test]
+    fn test_view_container_releases_scheduled_large_slot_buffer() {
+        let mut container = TransactionViewStateContainer::with_capacity(4);
+        let reserved_addresses = HashSet::default();
+        let parse = |data| {
+            let view =
+                SanitizedTransactionView::try_new_sanitized_with_max_v1_size(data, true, 8192)
+                    .map_err(|_| ())?;
+            let view = RuntimeTransaction::<SanitizedTransactionView<_>>::try_new(
+                view,
+                MessageHash::Compute,
+                None,
+            )
+            .map_err(|_| ())?;
+            let view = RuntimeTransaction::<ResolvedTransactionView<_>>::try_new(
+                view,
+                None,
+                &reserved_addresses,
+            )
+            .map_err(|_| ())?;
+            Ok(TransactionState::new(view, MaxAge::MAX, 1, 1))
+        };
+        let large = v1_packet_data_of_size(8192);
+
+        // Scheduled, completed, then removed (scheduler_common order).
+        let id = container
+            .try_insert_map_only_with_data(&large, parse)
+            .unwrap();
+        assert!(container.bytes_buffer[id].capacity() >= 8192);
+        let (transaction, _max_age) = container
+            .get_mut_transaction_state(id)
+            .unwrap()
+            .take_transaction_for_scheduling();
+        drop(transaction);
+        container.remove_by_id(id);
+        assert!(container.bytes_buffer[id].capacity() <= MAX_RETAINED_SLOT_CAPACITY);
+
+        // If the transaction were still alive at removal (the pre-fix order),
+        // the slot could not be shrunk; it stays shared until the last clone
+        // is dropped, and is then shrunk on reuse by a small packet.
+        let id = container
+            .try_insert_map_only_with_data(&large, parse)
+            .unwrap();
+        let (transaction, _max_age) = container
+            .get_mut_transaction_state(id)
+            .unwrap()
+            .take_transaction_for_scheduling();
+        container.remove_by_id(id);
+        assert!(container.bytes_buffer[id].capacity() >= 8192);
+        drop(transaction);
+    }
+
+    /// R2-2: 1233..=4096-byte v1 traffic grows a slot to exactly the largest
+    /// packet it held and never crosses the shrink threshold.
+    #[test]
+    fn test_view_container_mid_size_slots_not_shrunk() {
+        let mut container = TransactionViewStateContainer::with_capacity(4);
+        let reserved_addresses = HashSet::default();
+        let parse = |data| {
+            let view =
+                SanitizedTransactionView::try_new_sanitized_with_max_v1_size(data, true, 8192)
+                    .map_err(|_| ())?;
+            let view = RuntimeTransaction::<SanitizedTransactionView<_>>::try_new(
+                view,
+                MessageHash::Compute,
+                None,
+            )
+            .map_err(|_| ())?;
+            let view = RuntimeTransaction::<ResolvedTransactionView<_>>::try_new(
+                view,
+                None,
+                &reserved_addresses,
+            )
+            .map_err(|_| ())?;
+            Ok(TransactionState::new(view, MaxAge::MAX, 1, 1))
+        };
+        let mut slot = None;
+        for size in [2000, 3000, 4096, 1500] {
+            let id = container
+                .try_insert_map_only_with_data(&v1_packet_data_of_size(size), parse)
+                .unwrap();
+            // The slab reuses the most recently freed slot.
+            assert_eq!(*slot.get_or_insert(id), id);
+            let capacity = container.bytes_buffer[id].capacity();
+            assert!(capacity <= MAX_RETAINED_SLOT_CAPACITY, "{size}: {capacity}");
+            assert!(capacity >= size);
+            container.remove_by_id(id);
+            // Never shrunk below what it grew to.
+            assert_eq!(container.bytes_buffer[id].capacity(), capacity);
+        }
+        assert_eq!(container.bytes_buffer[slot.unwrap()].capacity(), 4096);
     }
 
     #[test]
