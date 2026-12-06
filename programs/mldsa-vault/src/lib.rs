@@ -44,6 +44,11 @@ use {
 
 solana_program::declare_id!("BRh9YB57t4HBQtUnyd8F1B24TLXVziexFdeoMnQ88cJm");
 
+/// Largest account a program may allocate through a CPI (and the largest
+/// growth of an account within one instruction).
+pub const MAX_PERMITTED_DATA_INCREASE: usize = 10 * 1024;
+const MAX_INITIAL_ALLOCATION: usize = MAX_PERMITTED_DATA_INCREASE;
+
 /// The system program id.
 pub const SYSTEM_PROGRAM_ID: Pubkey = solana_program::pubkey!("11111111111111111111111111111111");
 
@@ -69,6 +74,7 @@ pub fn process_instruction(
         TAG_TRANSFER_TOKEN => process_transfer_token(program_id, accounts, rest),
         TAG_ROTATE_KEY => process_rotate(program_id, accounts, rest),
         TAG_SET_POLICY => process_set_policy(program_id, accounts, rest),
+        TAG_PREPARE => process_prepare(program_id, accounts, rest),
         _ => Err(VaultError::InvalidInstruction.into()),
     }
 }
@@ -152,8 +158,12 @@ fn process_create(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) ->
     if vault.owner == program_id {
         return Err(VaultError::AlreadyInitialized.into());
     }
-    let size = account_size(parameter_set)?;
-    let rent = Rent::get()?.minimum_balance(size);
+    // Rent is funded for the full size now; the data starts at most 10 KiB
+    // (the CPI allocation limit) and `Prepare` grows it in later
+    // instructions.
+    let full = account_size(parameter_set)?;
+    let size = full.min(MAX_INITIAL_ALLOCATION);
+    let rent = Rent::get()?.minimum_balance(full);
     let signer_seeds: &[&[u8]] = &[SEED_PREFIX, &seed, &[bump]];
     let infos = [payer.clone(), vault.clone(), system_program.clone()];
     if vault.lamports() == 0 {
@@ -186,8 +196,64 @@ fn process_create(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) ->
     write_u64(&mut d, OFF_ROTATION, 0);
     d[OFF_HYBRID..OFF_PUBKEY].fill(0);
     d[OFF_PUBKEY..OFF_PUBKEY + pubkey.len()].copy_from_slice(pubkey);
-    d[OFF_PUBKEY + pubkey.len()..].copy_from_slice(&seed);
+    let seed_off = OFF_PUBKEY + pubkey.len();
+    d[seed_off..seed_off + 32].copy_from_slice(&seed);
+    refresh_key_cache(&mut d, pubkey.len());
     msg!("mldsa-vault: created {}", vault.key);
+    Ok(())
+}
+
+/// Recompute the key-derived part of the cache (tr, NTT(t1)) for the key
+/// currently stored and invalidate the Â rows. The syscall build does not use
+/// the cache.
+fn refresh_key_cache(d: &mut [u8], pk_len: usize) {
+    let flags = off_cache_flags(pk_len);
+    d[flags..off_cache(pk_len)].fill(0);
+    #[cfg(not(feature = "syscall"))]
+    {
+        let (head, cache) = d.split_at_mut(off_cache(pk_len));
+        mldsa44::precompute_tr_t1(&head[OFF_PUBKEY..OFF_PUBKEY + pk_len], cache);
+        head[flags] = 1;
+    }
+}
+
+// ---- Prepare (permissionless) ----
+
+/// Compute rows of the cached matrix Â for the stored key. `data = row_mask`
+/// (bit r = row r). Anyone may call it; the result depends only on the key
+/// already stored in the vault.
+fn process_prepare(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
+    let vault = account(accounts, 0)?;
+    check_vault(program_id, vault)?;
+    let &row_mask = data.first().ok_or(VaultError::InvalidInstruction)?;
+    let (pk_len, full) = {
+        let d = vault.try_borrow_data()?;
+        let v = VaultView::new(&d)?;
+        (v.pk_len, account_size(v.parameter_set())?)
+    };
+    // Grow toward the full size (at most 10 KiB per instruction); rent for the
+    // full size was funded at Create.
+    if vault.data_len() < full {
+        vault.resize(full.min(vault.data_len() + MAX_PERMITTED_DATA_INCREASE))?;
+    }
+    #[allow(unused_mut)]
+    let mut d = vault.try_borrow_mut_data()?;
+    #[cfg(not(feature = "syscall"))]
+    {
+        let flags = off_cache_flags(pk_len);
+        let (head, cache) = d.split_at_mut(off_cache(pk_len));
+        for r in 0..mldsa44::ROWS {
+            let bit = 1u8 << (r + 1);
+            let row_end = mldsa44::CACHE_A + (r + 1) * mldsa44::ROW_BYTES;
+            if row_mask & (1 << r) != 0 && head[flags] & bit == 0 && cache.len() >= row_end {
+                mldsa44::precompute_a_row(&head[OFF_PUBKEY..OFF_PUBKEY + pk_len], r, cache);
+                head[flags] |= bit;
+            }
+        }
+        msg!("mldsa-vault: cache flags {:#04x}", head[flags]);
+    }
+    #[cfg(feature = "syscall")]
+    let _ = (&mut d, pk_len, row_mask);
     Ok(())
 }
 
@@ -226,12 +292,7 @@ fn authorize(
             if signature.len() != signature_size(view.parameter_set())? {
                 return Err(VaultError::InvalidInstruction.into());
             }
-            verify::verify_inline(
-                view.parameter_set(),
-                view.mldsa_pubkey(),
-                &message,
-                signature,
-            )?;
+            verify::verify_inline(&view, &message, signature)?;
         }
         MODE_PRECOMPILE => {
             if !signature.is_empty() {
@@ -291,7 +352,11 @@ fn process_transfer(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) 
     let payload = transfer_payload(destination.key, lamports);
     let nonce = authorize(vault, accounts, mode, TAG_TRANSFER, &payload, signature)?;
 
-    let min = Rent::get()?.minimum_balance(vault.data_len());
+    let full = {
+        let d = vault.try_borrow_data()?;
+        account_size(VaultView::new(&d)?.parameter_set())?
+    };
+    let min = Rent::get()?.minimum_balance(full.max(vault.data_len()));
     let available = vault.lamports().saturating_sub(min);
     if lamports > available {
         return Err(VaultError::InsufficientFunds.into());
@@ -411,6 +476,7 @@ fn process_rotate(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) ->
             .ok_or(VaultError::NonceOverflow)?;
         write_u64(&mut d, OFF_ROTATION, rotation);
         d[OFF_PUBKEY..OFF_PUBKEY + new_pk.len()].copy_from_slice(new_pk);
+        refresh_key_cache(&mut d, new_pk.len());
     }
     bump_nonce(vault, nonce)?;
     msg!("mldsa-vault: key rotated, nonce {}", nonce);

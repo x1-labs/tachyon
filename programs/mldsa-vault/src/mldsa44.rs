@@ -1,12 +1,29 @@
-//! Minimal, allocation-light ML-DSA-44 verifier (FIPS 204, pure ML-DSA,
-//! Algorithms 3 and 8) for use inside an SBF program.
+//! Minimal ML-DSA-44 verifier (FIPS 204, pure ML-DSA, Algorithms 3 and 8)
+//! for use inside an SBF program.
 //!
 //! Only verification is implemented; there is no secret data, so the code is
-//! written for clarity and low stack use rather than constant time. Large
-//! buffers live on the heap so that no SBF stack frame exceeds 4 KiB.
+//! written for low compute and low stack use rather than constant time. Large
+//! buffers live on the heap so no SBF stack frame exceeds 4 KiB.
 //!
-//! Cross-checked against the `ml-dsa` crate (the implementation used by the
-//! `MLDSASigVerify1111…` precompile) in the unit tests below.
+//! # Key cache
+//!
+//! On SBF one Keccak-f\[1600\] permutation costs ~12.7k CU. Expanding the
+//! public matrix `Â = ExpandA(rho)` needs ~80 of them (~1M CU) and
+//! `tr = H(pk)` ~10 more, which together with the NTTs exceeds the 1.4M CU
+//! transaction limit. Everything that depends only on the public key is
+//! therefore precomputed once and stored next to the key ([`KeyCache`]):
+//!
+//! ```text
+//! offset  size    field
+//! 0       64      tr = H(pk, 64)
+//! 64      4096    NTT(t1 * 2^d), 4 polys x 256 u32 le
+//! 4160    16384   Â, 16 polys (row-major A[r][s]) x 256 u32 le
+//! ```
+//!
+//! The cache is computed on chain from the stored key ([`precompute_tr_t1`],
+//! [`precompute_a_row`]), never supplied by a client, so it needs no trust.
+//! [`verify`] (no cache) builds it in memory and is used by the tests to
+//! cross-check against the `ml-dsa` crate (the precompile's implementation).
 
 use sha3::{
     Shake128, Shake256,
@@ -37,8 +54,29 @@ const W1_POLY_BYTES: usize = 192; // 256 * 6 bits
 const N: usize = 256;
 /// 256^-1 mod q.
 const N_INV: u32 = 8_347_681;
+const POLY_BYTES: usize = N * 4;
+
+/// Cache offsets / sizes (see module docs).
+pub const CACHE_TR: usize = 0;
+pub const CACHE_T1: usize = 64;
+pub const CACHE_A: usize = CACHE_T1 + K * POLY_BYTES;
+pub const CACHE_LEN: usize = CACHE_A + K * L * POLY_BYTES;
+/// Number of matrix rows ([`precompute_a_row`] steps).
+pub const ROWS: usize = K;
+/// Bytes of one cached matrix row.
+pub const ROW_BYTES: usize = L * POLY_BYTES;
 
 type Poly = [u32; N];
+
+macro_rules! cu {
+    ($l:expr) => {
+        #[cfg(all(target_os = "solana", feature = "cu-trace"))]
+        {
+            solana_program::msg!($l);
+            solana_program::log::sol_log_compute_units();
+        }
+    };
+}
 
 const fn pow_mod(base: u64, mut exp: u64) -> u32 {
     let mut result: u64 = 1;
@@ -85,16 +123,15 @@ fn ntt(w: &mut Poly) {
     let mut m = 0;
     let mut len = 128;
     while len >= 1 {
-        let mut start = 0;
-        while start < N {
+        for block in w.chunks_exact_mut(2 * len) {
             m += 1;
-            let z = ZETAS[m];
-            for j in start..start + len {
-                let t = mul(z, w[j + len]);
-                w[j + len] = sub(w[j], t);
-                w[j] = add(w[j], t);
+            let z = ZETAS[m] as u64;
+            let (lo, hi) = block.split_at_mut(len);
+            for (a, b) in lo.iter_mut().zip(hi.iter_mut()) {
+                let t = ((z * *b as u64) % Q64) as u32;
+                *b = sub(*a, t);
+                *a = add(*a, t);
             }
-            start += 2 * len;
         }
         len /= 2;
     }
@@ -105,16 +142,15 @@ fn ntt_inverse(w: &mut Poly) {
     let mut m = N;
     let mut len = 1;
     while len < N {
-        let mut start = 0;
-        while start < N {
+        for block in w.chunks_exact_mut(2 * len) {
             m -= 1;
-            let z = Q - ZETAS[m];
-            for j in start..start + len {
-                let t = w[j];
-                w[j] = add(t, w[j + len]);
-                w[j + len] = mul(z, sub(t, w[j + len]));
+            let z = (Q - ZETAS[m]) as u64;
+            let (lo, hi) = block.split_at_mut(len);
+            for (a, b) in lo.iter_mut().zip(hi.iter_mut()) {
+                let t = *a;
+                *a = add(t, *b);
+                *b = ((z * sub(t, *b) as u64) % Q64) as u32;
             }
-            start += 2 * len;
         }
         len *= 2;
     }
@@ -123,18 +159,59 @@ fn ntt_inverse(w: &mut Poly) {
     }
 }
 
-/// Read `nbits` (<= 24) bits starting at bit `bitpos` of a little-endian bit
-/// stream.
-#[inline(always)]
-fn get_bits(buf: &[u8], bitpos: usize, nbits: u32) -> u32 {
-    let byte = bitpos / 8;
-    let shift = (bitpos % 8) as u32;
-    let mut v: u32 = 0;
-    let needed = (shift + nbits).div_ceil(8) as usize;
-    for i in 0..needed {
-        v |= (buf[byte + i] as u32) << (8 * i as u32);
+/// Decode a t1 polynomial (10-bit packed, 4 coefficients per 5 bytes).
+fn unpack_t1(bytes: &[u8], out: &mut Poly) {
+    for (c, b) in out.chunks_exact_mut(4).zip(bytes.chunks_exact(5)) {
+        let (b0, b1, b2, b3, b4) = (
+            b[0] as u32,
+            b[1] as u32,
+            b[2] as u32,
+            b[3] as u32,
+            b[4] as u32,
+        );
+        c[0] = b0 | ((b1 & 0x03) << 8);
+        c[1] = (b1 >> 2) | ((b2 & 0x0f) << 6);
+        c[2] = (b2 >> 4) | ((b3 & 0x3f) << 4);
+        c[3] = (b3 >> 6) | (b4 << 2);
     }
-    (v >> shift) & ((1u32 << nbits) - 1)
+}
+
+/// Decode a z polynomial (18-bit packed, `gamma1 - v`, 4 coefficients per 9
+/// bytes) into `[0, q)`, enforcing `||z||_inf < gamma1 - beta`.
+fn unpack_z(bytes: &[u8], out: &mut Poly) -> Result<(), VerifyError> {
+    const MASK: u32 = (1 << 18) - 1;
+    for (c, b) in out.chunks_exact_mut(4).zip(bytes.chunks_exact(9)) {
+        let v = [
+            (b[0] as u32 | (b[1] as u32) << 8 | (b[2] as u32) << 16) & MASK,
+            ((b[2] as u32) >> 2 | (b[3] as u32) << 6 | (b[4] as u32) << 14) & MASK,
+            ((b[4] as u32) >> 4 | (b[5] as u32) << 4 | (b[6] as u32) << 12) & MASK,
+            ((b[6] as u32) >> 6 | (b[7] as u32) << 2 | (b[8] as u32) << 10) & MASK,
+        ];
+        for (dst, v) in c.iter_mut().zip(v) {
+            let z = GAMMA1 - v as i32;
+            if z.abs() >= GAMMA1 - BETA {
+                return Err(VerifyError::NormCheck);
+            }
+            *dst = if z < 0 {
+                (z + Q as i32) as u32
+            } else {
+                z as u32
+            };
+        }
+    }
+    Ok(())
+}
+
+fn load_poly(bytes: &[u8], out: &mut Poly) {
+    for (c, b) in out.iter_mut().zip(bytes.chunks_exact(4)) {
+        *c = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+    }
+}
+
+fn store_poly(p: &Poly, bytes: &mut [u8]) {
+    for (c, b) in p.iter().zip(bytes.chunks_exact_mut(4)) {
+        b.copy_from_slice(&c.to_le_bytes());
+    }
 }
 
 /// FIPS 204 Algorithm 30 (RejNTTPoly) for `A[r][s]`, seeded with
@@ -166,16 +243,23 @@ fn sample_in_ball(c_tilde: &[u8], out: &mut Poly) {
     let mut h = Shake256::default();
     h.update(c_tilde);
     let mut reader = h.finalize_xof();
-    let mut s = [0u8; 8];
-    reader.read(&mut s);
-    let signs = u64::from_le_bytes(s);
+    let mut buf = [0u8; 136];
+    reader.read(&mut buf);
+    let signs = u64::from_le_bytes([
+        buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], buf[7],
+    ]);
+    let mut pos = 8;
     out.fill(0);
-    let mut byte = [0u8; 1];
     for (k, i) in (N - TAU..N).enumerate() {
         let j = loop {
-            reader.read(&mut byte);
-            if (byte[0] as usize) <= i {
-                break byte[0] as usize;
+            if pos == buf.len() {
+                reader.read(&mut buf);
+                pos = 0;
+            }
+            let b = buf[pos] as usize;
+            pos += 1;
+            if b <= i {
+                break b;
             }
         };
         out[i] = out[j];
@@ -238,10 +322,44 @@ pub fn public_key_hash(public_key: &[u8]) -> [u8; 64] {
     tr
 }
 
+/// Cache step 0: `tr` and `NTT(t1 * 2^d)` (~0.35M CU on SBF).
+pub fn precompute_tr_t1(public_key: &[u8], cache: &mut [u8]) {
+    assert!(public_key.len() == PUBLIC_KEY_SIZE && cache.len() >= CACHE_A);
+    cache[CACHE_TR..CACHE_TR + 64].copy_from_slice(&public_key_hash(public_key));
+    let mut p: Box<Poly> = Box::new([0u32; N]);
+    for r in 0..K {
+        unpack_t1(
+            &public_key[32 + r * T1_POLY_BYTES..32 + (r + 1) * T1_POLY_BYTES],
+            &mut p,
+        );
+        for c in p.iter_mut() {
+            *c <<= D;
+        }
+        ntt(&mut p);
+        let off = CACHE_T1 + r * POLY_BYTES;
+        store_poly(&p, &mut cache[off..off + POLY_BYTES]);
+    }
+}
+
+/// Cache step `1 + r`: row `r` of `Â` (4 SHAKE128 expansions, ~0.25M CU).
+pub fn precompute_a_row(public_key: &[u8], r: usize, cache: &mut [u8]) {
+    assert!(
+        public_key.len() == PUBLIC_KEY_SIZE
+            && r < K
+            && cache.len() >= CACHE_A + (r + 1) * ROW_BYTES
+    );
+    let mut p: Box<Poly> = Box::new([0u32; N]);
+    for s in 0..L {
+        expand_a_entry(&public_key[..32], r as u8, s as u8, &mut p);
+        let off = CACHE_A + (r * L + s) * POLY_BYTES;
+        store_poly(&p, &mut cache[off..off + POLY_BYTES]);
+    }
+}
+
 /// Errors returned by [`verify`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerifyError {
-    /// Wrong public key, signature or context length.
+    /// Wrong public key, signature, cache or context length.
     BadLength,
     /// Signature encoding is malformed (hint vector).
     Malformed,
@@ -252,107 +370,94 @@ pub enum VerifyError {
 }
 
 /// ML-DSA-44 `Verify(pk, M, sig, ctx)` (FIPS 204 Algorithm 3, pure variant:
-/// `M' = 0x00 || len(ctx) || ctx || M`).
+/// `M' = 0x00 || len(ctx) || ctx || M`). Computes the key cache in memory.
 pub fn verify(
     public_key: &[u8],
     message: &[u8],
     signature: &[u8],
     context: &[u8],
 ) -> Result<(), VerifyError> {
-    if public_key.len() != PUBLIC_KEY_SIZE
-        || signature.len() != SIGNATURE_SIZE
-        || context.len() > MAX_CONTEXT_LEN
-    {
+    if public_key.len() != PUBLIC_KEY_SIZE {
         return Err(VerifyError::BadLength);
     }
-    let tr = public_key_hash(public_key);
-    verify_with_tr(public_key, &tr, message, signature, context)
+    let mut cache = vec![0u8; CACHE_LEN];
+    precompute_tr_t1(public_key, &mut cache);
+    for r in 0..K {
+        precompute_a_row(public_key, r, &mut cache);
+    }
+    verify_cached(&cache, message, signature, context)
 }
 
-/// [`verify`] with a precomputed `tr = H(pk, 64)`.
-pub fn verify_with_tr(
-    public_key: &[u8],
-    tr: &[u8; 64],
+/// [`verify`] using a key cache produced by [`precompute_tr_t1`] and
+/// [`precompute_a_row`] for the public key.
+pub fn verify_cached(
+    cache: &[u8],
     message: &[u8],
     signature: &[u8],
     context: &[u8],
 ) -> Result<(), VerifyError> {
-    if public_key.len() != PUBLIC_KEY_SIZE
+    if cache.len() < CACHE_LEN
         || signature.len() != SIGNATURE_SIZE
         || context.len() > MAX_CONTEXT_LEN
     {
         return Err(VerifyError::BadLength);
     }
-    let rho = &public_key[..32];
-    let t1_bytes = &public_key[32..];
+    cu!("start");
     let c_tilde = &signature[..C_TILDE_BYTES];
     let z_bytes = &signature[C_TILDE_BYTES..C_TILDE_BYTES + L * Z_POLY_BYTES];
     let h_bytes = &signature[C_TILDE_BYTES + L * Z_POLY_BYTES..];
 
-    // Hints.
     let mut hints: Box<[[bool; N]; K]> = Box::new([[false; N]; K]);
     hint_unpack(h_bytes, &mut hints).ok_or(VerifyError::Malformed)?;
 
-    // z, norm check, NTT(z).
     let mut z_hat: Box<[Poly; L]> = Box::new([[0u32; N]; L]);
     for (p, poly) in z_hat.iter_mut().enumerate() {
-        let bytes = &z_bytes[p * Z_POLY_BYTES..(p + 1) * Z_POLY_BYTES];
-        for (i, c) in poly.iter_mut().enumerate() {
-            let v = GAMMA1 - get_bits(bytes, 18 * i, 18) as i32;
-            if v.abs() >= GAMMA1 - BETA {
-                return Err(VerifyError::NormCheck);
-            }
-            *c = if v < 0 {
-                (v + Q as i32) as u32
-            } else {
-                v as u32
-            };
-        }
+        unpack_z(&z_bytes[p * Z_POLY_BYTES..(p + 1) * Z_POLY_BYTES], poly)?;
         ntt(poly);
     }
+    cu!("z+ntt");
 
     // mu = H(tr || M', 64).
     let mut mu = [0u8; 64];
     {
         let mut h = Shake256::default();
-        h.update(tr);
+        h.update(&cache[CACHE_TR..CACHE_TR + 64]);
         h.update(&[0u8, context.len() as u8]);
         h.update(context);
         h.update(message);
         h.finalize_xof().read(&mut mu);
     }
+    cu!("mu");
 
-    // c_hat = NTT(SampleInBall(c_tilde)).
     let mut scratch: Box<[Poly; 3]> = Box::new([[0u32; N]; 3]);
     let [c_hat, acc, tmp] = &mut *scratch;
     sample_in_ball(c_tilde, c_hat);
     ntt(c_hat);
+    cu!("c_hat");
 
-    // w'_approx = NTT^-1(A_hat * z_hat - c_hat * NTT(t1 * 2^d)), row by row,
-    // then UseHint + w1Encode into the challenge hash input.
+    // w'_approx = NTT^-1(Â * ẑ - ĉ * NTT(t1 * 2^d)), row by row, then
+    // UseHint + w1Encode into the challenge hash.
     let mut w1_hasher = Shake256::default();
     w1_hasher.update(&mu);
     let mut w1_enc = [0u8; W1_POLY_BYTES];
     for r in 0..K {
         acc.fill(0);
         for (s, zs) in z_hat.iter().enumerate() {
-            expand_a_entry(rho, r as u8, s as u8, tmp);
-            for i in 0..N {
-                acc[i] = add(acc[i], mul(tmp[i], zs[i]));
+            let off = CACHE_A + (r * L + s) * POLY_BYTES;
+            load_poly(&cache[off..off + POLY_BYTES], tmp);
+            for ((a, x), z) in acc.iter_mut().zip(tmp.iter()).zip(zs.iter()) {
+                *a = add(*a, mul(*x, *z));
             }
         }
-        let t1 = &t1_bytes[r * T1_POLY_BYTES..(r + 1) * T1_POLY_BYTES];
-        for (i, c) in tmp.iter_mut().enumerate() {
-            *c = get_bits(t1, 10 * i, 10) << D;
-        }
-        ntt(tmp);
-        for i in 0..N {
-            acc[i] = sub(acc[i], mul(c_hat[i], tmp[i]));
+        let off = CACHE_T1 + r * POLY_BYTES;
+        load_poly(&cache[off..off + POLY_BYTES], tmp);
+        for ((a, c), t) in acc.iter_mut().zip(c_hat.iter()).zip(tmp.iter()) {
+            *a = sub(*a, mul(*c, *t));
         }
         ntt_inverse(acc);
         w1_enc.fill(0);
-        for i in 0..N {
-            let w1 = use_hint(hints[r][i], acc[i]);
+        for (i, (w, h)) in acc.iter().zip(hints[r].iter()).enumerate() {
+            let w1 = use_hint(*h, *w);
             let bit = 6 * i;
             let v = (w1 as u16) << (bit % 8);
             w1_enc[bit / 8] |= v as u8;
@@ -362,8 +467,10 @@ pub fn verify_with_tr(
         }
         w1_hasher.update(&w1_enc);
     }
+    cu!("rows");
     let mut c_tilde2 = [0u8; C_TILDE_BYTES];
     w1_hasher.finalize_xof().read(&mut c_tilde2);
+    cu!("done");
     if c_tilde2.as_slice() == c_tilde {
         Ok(())
     } else {

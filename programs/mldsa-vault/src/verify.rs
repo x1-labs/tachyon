@@ -32,18 +32,21 @@ pub const MODE_PRECOMPILE: u8 = 1;
 pub const MLDSA_PRECOMPILE_ID: Pubkey =
     solana_program::pubkey!("MLDSASigVerify11111111111111111111111111111");
 
-/// Verify `signature` over `message` (empty context) with `public_key`.
+/// Verify `signature` over `message` (empty context) with the vault's key,
+/// using the vault's on-chain key cache.
 #[cfg(not(feature = "syscall"))]
 pub fn verify_inline(
-    parameter_set: u8,
-    public_key: &[u8],
+    vault: &crate::state::VaultView,
     message: &[u8],
     signature: &[u8],
 ) -> Result<(), ProgramError> {
-    if parameter_set != crate::state::PARAMETER_SET_ML_DSA_44 {
+    if vault.parameter_set() != crate::state::PARAMETER_SET_ML_DSA_44 {
         return Err(VaultError::UnsupportedParameterSet.into());
     }
-    crate::mldsa44::verify(public_key, message, signature, &[])
+    if vault.cache_flags() != crate::state::CACHE_READY {
+        return Err(VaultError::CacheNotReady.into());
+    }
+    crate::mldsa44::verify_cached(vault.cache(), message, signature, &[])
         .map_err(|_| VaultError::SignatureInvalid.into())
 }
 
@@ -70,11 +73,12 @@ extern "C" {
 
 #[cfg(feature = "syscall")]
 pub fn verify_inline(
-    parameter_set: u8,
-    public_key: &[u8],
+    vault: &crate::state::VaultView,
     message: &[u8],
     signature: &[u8],
 ) -> Result<(), ProgramError> {
+    let parameter_set = vault.parameter_set();
+    let public_key = vault.mldsa_pubkey();
     let params = SolMlDsaVerifyParams {
         signature_addr: signature.as_ptr() as u64,
         signature_len: signature.len() as u64,

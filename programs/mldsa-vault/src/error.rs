@@ -23,6 +23,8 @@ pub enum VaultError {
     NonceOverflow = 11,
     /// `syscall` build: `sol_mldsa_verify` returned a non-zero code.
     SyscallFailed = 12,
+    /// The on-chain key cache is incomplete: send `Prepare` first.
+    CacheNotReady = 13,
 }
 
 impl From<VaultError> for ProgramError {

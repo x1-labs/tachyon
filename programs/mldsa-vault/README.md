@@ -36,6 +36,7 @@ effort; maintainers must deploy under a key they control).
 | 2 | `TransferToken` | token program ‖ mint ‖ destination token account ‖ amount | fee payer (s), vault (w), token program, mint, source token account (w), destination token account (w) |
 | 3 | `RotateKey` | new parameter set ‖ new public key | fee payer (s), vault (w) |
 | 4 | `SetPolicy` | policy ‖ hybrid Ed25519 key | fee payer (s), vault (w) |
+| 5 | `Prepare` | – (permissionless; fills the key cache) | vault (w) |
 
 Instruction data is `tag | mode | fields | signature`; see `src/instruction.rs` for the exact layout, the
 account layout in `src/state.rs`, and client builders (`instruction::transfer`, `instruction::signed_message`,
@@ -50,27 +51,46 @@ account layout in `src/state.rs`, and client builders (`instruction::transfer`, 
   cross-checked against the `ml-dsa` crate that the precompile uses). Build with `--features syscall` to call the
   `sol_mldsa_verify` syscall instead (much cheaper; requires a validator that provides it). Only that one function
   differs; instruction format, accounts and signed message are identical.
+
+  **Key cache.** On SBF a Keccak-f permutation costs ~12.7k CU, so a from-scratch verification (ExpandA alone is ~80
+  permutations) would need ~2.3M CU, above the 1.4M limit. The vault therefore stores values derived only from its
+  public key (`tr`, `NTT(t1·2^d)` and the expanded matrix `Â`, 20.5 KB), computed **on chain** from the stored key:
+  `Create` / `RotateKey` compute `tr` and `NTT(t1)`, and two permissionless `Prepare` instructions (row masks
+  `0b0011`, `0b1100`) compute `Â` and grow the account to its full 21,944 bytes (accounts can only be created at
+  10 KiB through a CPI and grow 10 KiB per instruction). Authorized actions fail with `CacheNotReady` until the cache
+  is complete. With the cache a verification costs ~0.70M CU. The syscall build ignores the cache.
 * **mode 1, precompile introspection.** The transaction includes an instruction to the ML-DSA precompile
   (`MLDSASigVerify1111…`); the vault reads the instructions sysvar and requires an entry with the vault's key,
   the exact expected message and an empty context. The precompile needs the 1312-byte key inline, so with a
   4096-byte v1 transaction **no vault action fits** (precompile data alone is 3854 bytes for a Transfer). It is
   kept for future larger transaction limits.
 
-Transaction sizes in mode 0 (ML-DSA-only, measured on a local validator): `Transfer` ≈ 2.7 KB, `RotateKey`
-≈ 4.0 KB. Set `compute_unit_limit` to 1,400,000 in the v1 transaction config when using the built-in verifier.
+Measured on a local validator (mode 0, built-in verifier):
+
+| action | tx size | CU |
+|---|---|---|
+| Create | 1563 B | 0.27M |
+| Prepare (2 rows), ×2 after Create / RotateKey | 217 B | 0.59M |
+| Transfer | 2679 B | 0.70M |
+| TransferToken | 2778 B | 0.71M |
+| SetPolicy / hybrid Transfer | 2768 B / 2776 B | 0.70M |
+| RotateKey | 3951 B | 1.07M |
+
+Set `compute_unit_limit` (≤ 1,400,000) and `loaded_accounts_data_size_limit` in the v1 transaction config; v1
+defaults both to 0.
 
 ## Build and test
 
 ```sh
 cd programs/mldsa-vault
 cargo test                          # host unit tests (verifier vs. ml-dsa crate, layouts, introspection)
-cargo build-sbf                     # target/deploy/x1_mldsa_vault.so (platform-tools v1.54)
-cargo build-sbf --features syscall  # use sol_mldsa_verify instead of the built-in verifier
+cargo build-sbf --arch v3           # target/deploy/x1_mldsa_vault.so (platform-tools v1.54; v0-v2 deployment
+                                    # is disabled once all features are active)
+cargo build-sbf --arch v3 --features syscall  # use sol_mldsa_verify instead of the built-in verifier
 
 # local validator with enable_tx_v1 + enable_mldsa_precompile active (test-validator activates all features)
-tachyon-test-validator --bind-address 127.0.0.1 --rpc-port 38899 --faucet-port 39900 \
-  --limit-ledger-size 2000000 \
-  --upgradeable-program BRh9YB57t4HBQtUnyd8F1B24TLXVziexFdeoMnQ88cJm target/deploy/x1_mldsa_vault.so none
+tachyon-test-validator --bind-address 127.0.0.1 --rpc-port 38899 --faucet-port 39900 --limit-ledger-size 2000000
+solana -u http://127.0.0.1:38899 program deploy --program-id <program-keypair.json> target/deploy/x1_mldsa_vault.so
 # end-to-end scenario with real v1 transactions (writes results.json / results-table.md)
 cd ../mldsa-vault-cli && cargo run --release -- --url http://127.0.0.1:38899 --out-dir /tmp
 ```

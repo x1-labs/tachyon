@@ -11,6 +11,7 @@
 //! TransferToken 0x02 | mode | amount u64              | [sig]
 //! RotateKey     0x03 | mode | new_parameter_set u8 | new_pubkey [N] | [sig]
 //! SetPolicy     0x04 | mode | policy u8 | hybrid_ed25519 [32]         | [sig]
+//! Prepare       0x05 | row_mask u8   (permissionless key-cache fill)
 //! ```
 //!
 //! Accounts (`s` = signer, `w` = writable, `[..]` = optional):
@@ -22,7 +23,13 @@
 //!               [instructions_sysvar] [hybrid(s)]
 //! RotateKey     fee_payer(s) vault(w) [instructions_sysvar] [hybrid(s)]
 //! SetPolicy     fee_payer(s) vault(w) [instructions_sysvar] [current hybrid(s)] [new hybrid(s)]
+//! Prepare       vault(w)
 //! ```
+//!
+//! With the built-in verifier the vault keeps an on-chain cache derived from
+//! its key (see [`crate::mldsa44`]). `Create` and `RotateKey` fill part of it;
+//! the four matrix rows are filled by `Prepare` (e.g. two transactions with
+//! masks `0b0011` and `0b1100`) before the next authorized action.
 //!
 //! `instructions_sysvar` is required only in precompile mode; hybrid signers
 //! are found by key among the trailing accounts (any position after the
@@ -50,6 +57,20 @@ pub const TAG_TRANSFER: u8 = 0x01;
 pub const TAG_TRANSFER_TOKEN: u8 = 0x02;
 pub const TAG_ROTATE_KEY: u8 = 0x03;
 pub const TAG_SET_POLICY: u8 = 0x04;
+/// Permissionless: compute rows of the cached ML-DSA matrix for the stored
+/// key (needed once after Create and after every RotateKey).
+pub const TAG_PREPARE: u8 = 0x05;
+/// Row mask selecting every row in [`prepare`].
+pub const PREPARE_ALL_ROWS: u8 = 0x0f;
+
+/// `Prepare`: data `05 | row_mask`, accounts `vault (w)`.
+pub fn prepare(program_id: &Pubkey, vault: &Pubkey, row_mask: u8) -> Instruction {
+    Instruction {
+        program_id: *program_id,
+        accounts: vec![AccountMeta::new(*vault, false)],
+        data: vec![TAG_PREPARE, row_mask],
+    }
+}
 
 /// Build the signed message for an action.
 pub fn signed_message(vault: &Pubkey, nonce: u64, tag: u8, payload: &[u8]) -> Vec<u8> {

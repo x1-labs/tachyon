@@ -17,6 +17,8 @@ no-entrypoint = []
 # Verify ML-DSA signatures with the `sol_mldsa_verify` syscall instead of the
 # built-in pure-Rust verifier. Requires a validator that provides the syscall.
 syscall = []
+# Log compute units at verifier stages (profiling only).
+cu-trace = []
 
 [dependencies]
 solana-program = { version = "=4.0.0", default-features = false }
