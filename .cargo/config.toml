@@ -10,3 +10,10 @@ rustflags = ["-Clinker-plugin-lto=no"]
 
 [alias]
 xtask = "run --manifest-path ci/xtask/Cargo.toml --bin xtask --"
+
+[env]
+# x1-mldsa-verify (consensus): always build the AWS-LC that aws-lc-sys pins
+# (vendored source, version fixed in Cargo.lock) and never auto-detect a
+# system AWS-LC through OPENSSL_DIR / pkg-config, so every validator binary
+# links the same ML-DSA implementation.
+AWS_LC_SYS_USE_SYSTEM = "0"

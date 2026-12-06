@@ -1,0 +1,43 @@
+[package]
+name = "x1-mldsa-verify"
+description = "The single ML-DSA (FIPS 204) signature verification entry point used by the X1 validator (precompile, sol_mldsa_verify syscall, native ML-DSA account signers)."
+documentation = "https://docs.rs/x1-mldsa-verify"
+version = { workspace = true }
+authors = { workspace = true }
+repository = { workspace = true }
+homepage = { workspace = true }
+license = { workspace = true }
+edition = { workspace = true }
+
+[package.metadata.docs.rs]
+targets = ["x86_64-unknown-linux-gnu"]
+
+[features]
+# Backend selection (see "Backend selection" in src/lib.rs):
+# * `aws-lc` only (the default)  -> AWS-LC
+# * `rustcrypto` enabled         -> RustCrypto, whether or not `aws-lc` is also
+#                                   enabled (an explicit opt-in to the old
+#                                   backend always wins over the default)
+# * neither                      -> compile_error!
+# Every validator in a cluster must accept/reject identically: a verify
+# disagreement between validators is a consensus fork.
+default = ["aws-lc"]
+# AWS-LC (C, via aws-lc-sys) -- the default, ~4x faster than RustCrypto.
+aws-lc = ["dep:aws-lc-sys"]
+# RustCrypto `ml-dsa =0.1.2` (pure Rust) -- the previous implementation, kept
+# available, e.g. `cargo build --features x1-mldsa-verify/rustcrypto`.
+rustcrypto = ["dep:ml-dsa"]
+
+[dependencies]
+aws-lc-sys = { workspace = true, optional = true }
+ml-dsa = { workspace = true, optional = true, features = ["alloc"] }
+
+[dev-dependencies]
+# RustCrypto is always compiled into the tests as the differential oracle,
+# whichever backend is under test.
+ml-dsa = { workspace = true, features = ["alloc"] }
+serde_json = { workspace = true }
+hex = { workspace = true }
+
+[lints]
+workspace = true
