@@ -253,8 +253,8 @@ fn is_vote_transaction(
         .unwrap_or(false)
 }
 
-/// Returns true if `message` receives the vote fee exemption (fee = 0) under the
-/// given `fee_features`.
+/// Returns true if `message` receives the vote fee exemption (no compute-unit or
+/// prioritization fee) under the given `fee_features`.
 ///
 /// This is the same decision `calculate_fee_details` uses to waive a vote
 /// transaction's compute-unit and prioritization fee. (An exempt v1 vote over
