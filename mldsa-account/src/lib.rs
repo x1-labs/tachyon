@@ -22,11 +22,19 @@
 //!    For an ML-DSA signer the slot is a *scheme marker*:
 //!
 //!    ```text
-//!    0   31  SLOT_MAGIC  = b"x1-mldsa-account-v1" followed by 12 zero bytes
-//!    31  1   scheme tag  (1 = ML-DSA-44; 0 = Ed25519 is implicit: any slot
+//!    0   56  commitment  = sha256(sig) || sha256(0x01 || sig)[..24]
+//!    56  1   scheme tag  (1 = ML-DSA-44; 0 = Ed25519 is implicit: any slot
 //!                         without the magic is an Ed25519 signature)
-//!    32  32  sha256(mldsa_signature)
+//!    57  7   SLOT_MAGIC  = b"x1mldsa"
 //!    ```
+//!
+//!    The magic sits at the end, in the high bytes of the Ed25519 scalar `S`:
+//!    its last byte (0x61) makes `S >= L`, so a marker slot can never be a
+//!    canonical (verifiable) Ed25519 signature. The 56-byte commitment keeps
+//!    every 20-byte window of the slot high-entropy, which the status cache
+//!    relies on (it indexes signatures by a 20-byte slice at a random
+//!    offset); a constant prefix there would make all ML-DSA transaction ids
+//!    collide in `getSignatureStatuses`.
 //!
 //!    The slot binds the transaction id (first signature) to the ML-DSA
 //!    signature that authorizes it.
@@ -92,16 +100,12 @@ pub const SCHEME_ED25519: u8 = 0;
 /// Scheme tag for an ML-DSA-44 signer.
 pub const SCHEME_MLDSA_44: u8 = 1;
 
-/// First 31 bytes of an ML-DSA signer's signature slot.
-pub const SLOT_MAGIC: [u8; 31] = {
-    let mut magic = [0u8; 31];
-    let mut i = 0;
-    while i < ADDRESS_DOMAIN.len() {
-        magic[i] = ADDRESS_DOMAIN[i];
-        i += 1;
-    }
-    magic
-};
+/// Last 7 bytes of an ML-DSA signer's signature slot.
+pub const SLOT_MAGIC: [u8; 7] = *b"x1mldsa";
+/// Offset of the scheme tag in the signature slot.
+pub const SLOT_SCHEME_OFFSET: usize = 56;
+/// Offset of [`SLOT_MAGIC`] in the signature slot.
+pub const SLOT_MAGIC_OFFSET: usize = 57;
 
 /// Auth instruction layout version.
 pub const AUTH_VERSION: u8 = 1;
@@ -130,9 +134,11 @@ pub fn derive_address(parameter_set: u8, public_key: &[u8]) -> Pubkey {
 /// Build the 64-byte signature slot for an ML-DSA signer.
 pub fn signature_slot(scheme: u8, mldsa_signature: &[u8]) -> Signature {
     let mut slot = [0u8; 64];
-    slot[..31].copy_from_slice(&SLOT_MAGIC);
-    slot[31] = scheme;
-    slot[32..].copy_from_slice(&solana_sha256_hasher::hash(mldsa_signature).to_bytes());
+    slot[..32].copy_from_slice(&solana_sha256_hasher::hash(mldsa_signature).to_bytes());
+    slot[32..SLOT_SCHEME_OFFSET]
+        .copy_from_slice(&solana_sha256_hasher::hashv(&[&[1u8], mldsa_signature]).to_bytes()[..24]);
+    slot[SLOT_SCHEME_OFFSET] = scheme;
+    slot[SLOT_MAGIC_OFFSET..].copy_from_slice(&SLOT_MAGIC);
     Signature::from(slot)
 }
 
@@ -141,7 +147,7 @@ pub fn signature_slot(scheme: u8, mldsa_signature: &[u8]) -> Signature {
 #[inline]
 pub fn slot_scheme(signature: &Signature) -> Option<u8> {
     let bytes = signature.as_ref();
-    (bytes[..31] == SLOT_MAGIC).then(|| bytes[31])
+    (bytes[SLOT_MAGIC_OFFSET..] == SLOT_MAGIC).then(|| bytes[SLOT_SCHEME_OFFSET])
 }
 
 /// True if any signature slot is a native ML-DSA marker.

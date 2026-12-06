@@ -5400,6 +5400,10 @@ fn test_bank_hash_consistency(deprecate_rent_exemption_threshold: bool, mldsa_pr
     if !mldsa_precompile {
         feature_set.deactivate(&feature_set::enable_mldsa_precompile::id());
     }
+    // X1 prototype `enable_mldsa_accounts` also adds a precompile account at
+    // genesis; keep it off so the hashes above stay those of the released
+    // feature set.
+    feature_set.deactivate(&feature_set::enable_mldsa_accounts::id());
 
     let (mut bank, _bank_forks) = Bank::new_from_genesis(
         &genesis_config,

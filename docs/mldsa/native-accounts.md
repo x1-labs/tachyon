@@ -18,7 +18,7 @@ sign and pay fees with no Ed25519 key anywhere in the transaction.
 | Address | `sha256("x1-mldsa-account-v1" \|\| 44 \|\| ml_dsa_44_public_key)` as a 32-byte `Pubkey` |
 | Algorithm | ML-DSA-44 (FIPS 204), pure, context `"x1-mldsa-account-v1"` |
 | Transaction | v1 (SIMD-0385, 4096 bytes) only; layout unchanged |
-| Scheme tag | in the signer's 64-byte signature slot (`magic \|\| tag \|\| sha256(sig)`) |
+| Scheme tag | in the signer's 64-byte signature slot (`commitment(sig) \|\| tag \|\| "x1mldsa"`) |
 | Key + signature | one auth instruction to `MLDSAAccountAuth111111111111111111111111111` |
 | Signed bytes | serialized v1 message with the auth signature bytes zeroed |
 | Verification | CPU, in sigverify / replay / bank / RPC, before fees are charged |
@@ -40,10 +40,16 @@ sees an Ed25519 signature that fails to verify, never a parse error.
 Signature slot of an ML-DSA signer:
 
 ```
-0   31  "x1-mldsa-account-v1" + 12 zero bytes
-31  1   scheme tag (1 = ML-DSA-44; Ed25519 = any slot without the magic)
-32  32  sha256(ML-DSA signature)
+0   56  sha256(sig) || sha256(0x01 || sig)[..24]
+56  1   scheme tag (1 = ML-DSA-44; Ed25519 = any slot without the magic)
+57  7   "x1mldsa"
 ```
+
+The magic's last byte puts the Ed25519 scalar `S` above the group order, so a
+marker slot is never a canonical Ed25519 signature. The commitment comes first
+because the status cache indexes signatures by a 20-byte slice at a random
+offset: a constant prefix made all ML-DSA transaction ids collide in
+`getSignatureStatuses` (found on localnet with an earlier layout).
 
 Auth instruction data (no accounts):
 
@@ -58,7 +64,7 @@ signature bytes of every auth entry set to zero, so it binds the fee payer,
 all keys, the blockhash, the config and every instruction, including the
 entry's own index, scheme and public key. Verification requires: feature
 active, v1 message, exactly one auth instruction, a one-to-one match between
-entries and ML-DSA slots, `slot == magic || tag || sha256(sig)`,
+entries and ML-DSA slots, `slot == commitment(sig) || tag || magic`,
 `derive_address(pk) == account_keys[i]`, and a valid ML-DSA signature.
 
 ## Where it is enforced
@@ -67,7 +73,7 @@ entries and ML-DSA slots, `slot == magic || tag || sha256(sig)`,
   together with the Ed25519 slots of the same packet; feature flag read from
   the working bank like `enable_tx_v1`. Tachyon has no GPU sigverify path; a
   GPU path would have to route packets with ML-DSA slots to the CPU (they are
-  detectable from the 31-byte magic without parsing the message).
+  detectable from the 7-byte magic without parsing the message).
 * **Replay** (`entry::UnverifiedSignatures::verify`): ML-DSA transactions are
   verified per transaction; the gate is enforced earlier in
   `Bank::verify_transaction_with_serialized_message` (all modes).
@@ -140,13 +146,17 @@ native ML-DSA signer *and* an ML-DSA precompile instruction pays both.
   `ml-dsa` crate is pinned (`=0.1.2`) and has not had an independent audit.
 * **DoS.** ML-DSA-44 verify is ~2.4x Ed25519. Sigverify cost per packet rises;
   the magic lets the leader deprioritize or rate-limit such packets.
-* **Signature malleability / transaction id.** The id commits to
-  `sha256(ML-DSA signature)`. ML-DSA is believed strongly unforgeable, so a
+* **Signature-derived indexes.** Anything that indexes transactions by a
+  partial signature (status cache: 20-byte slice) needs the slot to be
+  high-entropy everywhere; the layout guarantees that, and a unit test checks
+  every window.
+* **Signature malleability / transaction id.** The id commits to the ML-DSA
+  signature. ML-DSA is believed strongly unforgeable, so a
   third party cannot produce a second valid signature for the same message;
   the key holder can (hedged signing), which yields a different id but the
   same message hash, and the status cache dedups by message hash.
-* **Cross-scheme confusion.** The slot magic is 31 fixed bytes; an Ed25519
-  signature with that prefix is negligible, and addresses are domain
+* **Cross-scheme confusion.** A marker slot is a non-canonical Ed25519
+  signature (S >= L), so it can never be confused with a valid one, and addresses are domain
   separated from vault PDAs and Ed25519 keys (no known Ed25519 private key
   maps to a hash output).
 * **Prototype limits.** One signer per transaction; v1 only; RPC still

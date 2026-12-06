@@ -58,8 +58,9 @@ fn test_ids_and_constants() {
         "MLDSAAccountAuth111111111111111111111111111"
     );
     assert_eq!(AUTH_ENTRY_SIZE, 3734);
-    assert_eq!(&SLOT_MAGIC[..19], b"x1-mldsa-account-v1");
-    assert!(SLOT_MAGIC[19..].iter().all(|b| *b == 0));
+    assert_eq!(&SLOT_MAGIC, b"x1mldsa");
+    // the magic forces S >= L: never a canonical Ed25519 signature
+    assert!(SLOT_MAGIC[6] > 0x10);
 }
 
 #[test]
@@ -180,7 +181,7 @@ fn test_structural_errors() {
     // slot tag differs from the entry scheme
     let (_, mut tx) = transfer_tx();
     let mut slot = <[u8; 64]>::try_from(tx.signatures[0].as_ref()).unwrap();
-    slot[31] = 7;
+    slot[SLOT_SCHEME_OFFSET] = 7;
     tx.signatures[0] = Signature::from(slot);
     assert_eq!(
         check(&tx, true),
@@ -327,4 +328,18 @@ fn bh() -> Hash {
     use std::sync::atomic::{AtomicU8, Ordering};
     static NEXT: AtomicU8 = AtomicU8::new(1);
     Hash::new_from_array([NEXT.fetch_add(1, Ordering::Relaxed); 32])
+}
+
+#[test]
+fn test_slot_windows_are_high_entropy() {
+    // The status cache indexes signatures by a 20-byte window at a random
+    // offset in 0..=43; every such window must differ between two ML-DSA
+    // signature slots.
+    let a = signature_slot(SCHEME_MLDSA_44, &[1u8; 2420]);
+    let b = signature_slot(SCHEME_MLDSA_44, &[2u8; 2420]);
+    for i in 0..=43 {
+        assert_ne!(a.as_ref()[i..i + 20], b.as_ref()[i..i + 20], "window {i}");
+    }
+    assert_eq!(slot_scheme(&a), Some(SCHEME_MLDSA_44));
+    assert_eq!(slot_scheme(&Signature::from([0x61u8; 64])), None);
 }
