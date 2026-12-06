@@ -979,7 +979,6 @@ declare_builtin_function!(
     }
 );
 
-
 declare_builtin_function!(
     /// X1 `sol_mldsa_verify`: verify an ML-DSA (FIPS 204) signature. Unlike the
     /// ML-DSA precompile, the public key may live in account data (any readable

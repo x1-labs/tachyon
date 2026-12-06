@@ -134,9 +134,9 @@ members = [
 exclude = [
     "ci/xtask",
     "dev-bins",
+    "mldsa-program/verify-example",
     "programs/sbf",
     "svm/tests/example-programs",
-    "mldsa-program/verify-example",
 ]
 
 resolver = "2"

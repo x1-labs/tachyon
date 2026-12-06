@@ -6,6 +6,21 @@ edition = "2021"
 publish = false
 license = "Apache-2.0"
 
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+custom-heap = []
+custom-panic = []
+# No-op features so the repo-wide CI loops over every Cargo.lock
+# (scripts/cargo-for-all-lock-files.sh: clippy / check with
+# `--features dummy-for-ci-check,frozen-abi`) accept this standalone
+# workspace, as ci/xtask does.
+dummy-for-ci-check = []
+frozen-abi = []
+
 [dependencies]
 solana-account-info = "=3.1.1"
 solana-msg = "=3.1.0"
@@ -13,12 +28,3 @@ solana-program-entrypoint = "=3.1.1"
 solana-program-error = "=3.0.1"
 solana-pubkey = { version = "4.2.0", default-features = false }
 x1-mldsa-program = { path = ".." }
-
-[features]
-custom-heap = []
-custom-panic = []
-
-[lib]
-crate-type = ["cdylib", "rlib"]
-
-[workspace]

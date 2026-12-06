@@ -74,11 +74,7 @@
 //!
 //! [FIPS 204]: https://csrc.nist.gov/pubs/fips/204/final
 
-use {
-    solana_pubkey::Pubkey,
-    solana_signature::Signature,
-    std::fmt,
-};
+use {solana_pubkey::Pubkey, solana_signature::Signature, std::fmt};
 
 #[cfg(feature = "builder")]
 pub mod builder;

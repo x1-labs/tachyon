@@ -134,9 +134,24 @@ struct Layout {
 
 fn layout(level: Level) -> Layout {
     match level {
-        Level::MlDsa44 => Layout { c_tilde: 32, z: 4 * 576, omega: 80, k: 4 },
-        Level::MlDsa65 => Layout { c_tilde: 48, z: 5 * 640, omega: 55, k: 6 },
-        Level::MlDsa87 => Layout { c_tilde: 64, z: 7 * 640, omega: 75, k: 8 },
+        Level::MlDsa44 => Layout {
+            c_tilde: 32,
+            z: 4 * 576,
+            omega: 80,
+            k: 4,
+        },
+        Level::MlDsa65 => Layout {
+            c_tilde: 48,
+            z: 5 * 640,
+            omega: 55,
+            k: 6,
+        },
+        Level::MlDsa87 => Layout {
+            c_tilde: 64,
+            z: 7 * 640,
+            omega: 75,
+            k: 8,
+        },
     }
 }
 
@@ -335,9 +350,23 @@ fn differential_account_path() {
     for len in [0usize, 1, 3800, 4000, 4096] {
         let msg = rng.bytes(len);
         let (pk, sig) = sign(Level::MlDsa44, &rng.seed(), &msg, ACCOUNT_CONTEXT);
-        assert!(check("account valid", Level::MlDsa44, &pk, &msg, ACCOUNT_CONTEXT, &sig));
+        assert!(check(
+            "account valid",
+            Level::MlDsa44,
+            &pk,
+            &msg,
+            ACCOUNT_CONTEXT,
+            &sig
+        ));
         // Same signature with an empty / other context must fail on both.
-        assert!(!check("account empty ctx", Level::MlDsa44, &pk, &msg, b"", &sig));
+        assert!(!check(
+            "account empty ctx",
+            Level::MlDsa44,
+            &pk,
+            &msg,
+            b"",
+            &sig
+        ));
         assert!(!check(
             "account other ctx",
             Level::MlDsa44,
@@ -421,7 +450,14 @@ fn wycheproof_verify() {
             let pk = hexd(&g["publicKey"]);
             for t in g["tests"].as_array().unwrap() {
                 let what = format!("Wycheproof {file} tc{} ({})", t["tcId"], t["comment"]);
-                let got = check(&what, level, &pk, &hexd(&t["msg"]), &hexd(&t["ctx"]), &hexd(&t["sig"]));
+                let got = check(
+                    &what,
+                    level,
+                    &pk,
+                    &hexd(&t["msg"]),
+                    &hexd(&t["ctx"]),
+                    &hexd(&t["sig"]),
+                );
                 match t["result"].as_str().unwrap() {
                     "valid" => {
                         assert!(got, "{what}: expected valid");
@@ -437,9 +473,15 @@ fn wycheproof_verify() {
             }
         }
         assert_eq!(total, count, "{file}");
-        summary.push(format!("{}: {total} ({valid} valid, {invalid} invalid)", level.as_u8()));
+        summary.push(format!(
+            "{}: {total} ({valid} valid, {invalid} invalid)",
+            level.as_u8()
+        ));
     }
-    eprintln!("[{BACKEND}] Wycheproof verify: {}, all match expected", summary.join("; "));
+    eprintln!(
+        "[{BACKEND}] Wycheproof verify: {}, all match expected",
+        summary.join("; ")
+    );
 }
 
 #[test]
@@ -451,4 +493,43 @@ fn zz_totals() {
         CHECKED.load(Ordering::Relaxed),
         ACCEPTED.load(Ordering::Relaxed)
     );
+}
+
+// ---------------------------------------------------------------- dispatch
+
+/// Reports (and, with `X1_MLDSA_EXPECT_PORTABLE=1`, asserts) which x86-64 SIMD
+/// paths AWS-LC may dispatch to in this process. mldsa-native inside AWS-LC
+/// picks its AVX2 backend iff `CRYPTO_is_AVX2_capable()`, i.e. bit 5 of
+/// `OPENSSL_ia32cap_P[2]` (CPUID leaf 7 EBX); `OPENSSL_ia32cap` in the
+/// environment masks it. Running the whole suite with
+/// `OPENSSL_ia32cap='~0x0:~0xffffffffffffffff' X1_MLDSA_EXPECT_PORTABLE=1`
+/// therefore differential-tests AWS-LC's portable C ML-DSA (no AVX2 / AVX-512 /
+/// BMI) against RustCrypto.
+#[cfg(all(feature = "aws-lc", target_arch = "x86_64"))]
+#[test]
+fn aws_lc_cpu_dispatch_probe() {
+    unsafe extern "C" {
+        // AWS-LC's capability vector (hidden visibility, resolvable in a static
+        // link). Prefixed like every aws-lc-sys 0.47.0 symbol.
+        #[link_name = "aws_lc_0_47_0_OPENSSL_ia32cap_P"]
+        static IA32CAP: [u32; 4];
+    }
+    // Make sure the library (and its CPUID setup) is initialized.
+    let (pk, sig) = sign(Level::MlDsa44, &[3; 32], b"probe", b"");
+    assert_eq!(verify(Level::MlDsa44, &pk, b"probe", b"", &sig), Ok(()));
+    // SAFETY: a plain `uint32_t[4]` written once during library init, which
+    // has completed (the verify above); read by value.
+    let cap = unsafe { std::ptr::addr_of!(IA32CAP).read_volatile() };
+    let avx2 = cap[2] & (1 << 5) != 0;
+    let avx512f = cap[2] & (1 << 16) != 0;
+    let bmi2 = cap[2] & (1 << 8) != 0;
+    eprintln!(
+        "[{BACKEND}] AWS-LC dispatch: OPENSSL_ia32cap={:?} avx2={avx2} avx512f={avx512f} \
+         bmi2={bmi2} -> ML-DSA {} path",
+        std::env::var("OPENSSL_ia32cap").ok(),
+        if avx2 { "AVX2" } else { "portable C" }
+    );
+    if std::env::var("X1_MLDSA_EXPECT_PORTABLE").as_deref() == Ok("1") {
+        assert!(!avx2 && !avx512f && !bmi2, "SIMD not masked: {cap:x?}");
+    }
 }

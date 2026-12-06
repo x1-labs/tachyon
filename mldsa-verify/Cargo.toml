@@ -13,31 +13,28 @@ edition = { workspace = true }
 targets = ["x86_64-unknown-linux-gnu"]
 
 [features]
-# Backend selection (see "Backend selection" in src/lib.rs):
-# * `aws-lc` only (the default)  -> AWS-LC
-# * `rustcrypto` enabled         -> RustCrypto, whether or not `aws-lc` is also
-#                                   enabled (an explicit opt-in to the old
-#                                   backend always wins over the default)
-# * neither                      -> compile_error!
+# Backend selection (see "Backend selection" in src/lib.rs). One additive
+# feature, so cargo feature unification can only ever turn AWS-LC ON:
+# * `aws-lc` on (the default) -> AWS-LC (C, via aws-lc-sys)
+# * `aws-lc` off              -> RustCrypto `ml-dsa =0.1.2` (pure Rust), the
+#   previous implementation; requires `default-features = false` on every
+#   dependency edge, i.e. on the workspace dependency.
 # Every validator in a cluster must accept/reject identically: a verify
 # disagreement between validators is a consensus fork.
 default = ["aws-lc"]
-# AWS-LC (C, via aws-lc-sys) -- the default, ~4x faster than RustCrypto.
 aws-lc = ["dep:aws-lc-sys"]
-# RustCrypto `ml-dsa =0.1.2` (pure Rust) -- the previous implementation, kept
-# available, e.g. `cargo build --features x1-mldsa-verify/rustcrypto`.
-rustcrypto = ["dep:ml-dsa"]
 
 [dependencies]
 aws-lc-sys = { workspace = true, optional = true }
-ml-dsa = { workspace = true, optional = true, features = ["alloc"] }
+# Always a dependency: the backend when `aws-lc` is off. (When AWS-LC is the
+# backend, no ml-dsa code is reachable from the library.)
+ml-dsa = { workspace = true, features = ["alloc"] }
 
 [dev-dependencies]
-# RustCrypto is always compiled into the tests as the differential oracle,
-# whichever backend is under test.
-ml-dsa = { workspace = true, features = ["alloc"] }
-serde_json = { workspace = true }
+# RustCrypto is also the differential oracle in the tests, whichever backend
+# is under test.
 hex = { workspace = true }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true

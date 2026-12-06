@@ -3,10 +3,14 @@
 //! anchor.
 //!
 //! ```text
-//! cargo run --release -p agave-precompiles --example mldsa_verify_bench            # AWS-LC
-//! cargo run --release -p agave-precompiles --example mldsa_verify_bench \
-//!     --features x1-mldsa-verify/rustcrypto                                       # RustCrypto
+//! cargo run --release -p agave-precompiles --example mldsa_verify_bench   # AWS-LC
 //! ```
+//!
+//! For the RustCrypto backend, turn the `aws-lc` feature off for the whole
+//! graph: set `default-features = false` on the `x1-mldsa-verify` workspace
+//! dependency in the root `Cargo.toml` (don't commit that) and rerun. To time
+//! AWS-LC's portable C path instead of AVX2, run with
+//! `OPENSSL_ia32cap='~0x0:~0xffffffffffffffff'`.
 //!
 //! Each row: 64 distinct keys/signatures cycled, `ROUNDS` timed batches of 64
 //! verifies; the per-verify median and minimum over the batches are printed.
@@ -68,8 +72,7 @@ fn mldsa_cases<P: MlDsaParams>(msg_len: usize, ctx: &[u8]) -> Vec<Case> {
 fn ed25519_instructions(msg_len: usize, msg_seed: u64) -> Vec<solana_instruction::Instruction> {
     (0..KEYS)
         .map(|i| {
-            let secret =
-                ed25519_dalek::SecretKey::from_bytes(&bytes(i as u64 + 7, 32)).unwrap();
+            let secret = ed25519_dalek::SecretKey::from_bytes(&bytes(i as u64 + 7, 32)).unwrap();
             let public: ed25519_dalek::PublicKey = (&secret).into();
             let keypair = ed25519_dalek::Keypair { secret, public };
             let msg = bytes(i as u64 + msg_seed, msg_len);
@@ -123,7 +126,10 @@ fn main() {
             let c = &cases[i];
             black_box(x1_mldsa_verify::verify(level, &c.pk, &c.msg, b"", &c.sig)).unwrap();
         });
-        row(&format!("ML-DSA-{} verify (32 B msg, empty ctx)", level.as_u8()), t);
+        row(
+            &format!("ML-DSA-{} verify (32 B msg, empty ctx)", level.as_u8()),
+            t,
+        );
 
         // Same through the precompile (instruction parsing included).
         let parameter_set = MlDsaParameterSet::from_u8(level.as_u8()).unwrap();
@@ -138,7 +144,10 @@ fn main() {
             let ix = &ixs[i];
             agave_precompiles::mldsa::verify(&ix.data, &[&ix.data], &feature_set).unwrap();
         });
-        row(&format!("ML-DSA-{} precompile verify (32 B msg)", level.as_u8()), t);
+        row(
+            &format!("ML-DSA-{} precompile verify (32 B msg)", level.as_u8()),
+            t,
+        );
     }
 
     // Native-account signer shape: ML-DSA-44, account context, 4,000-byte
