@@ -52,9 +52,20 @@ impl MlDsaAccountKeypair {
         &self.public_key
     }
 
-    /// Native account address of this key.
-    pub fn address(&self) -> Pubkey {
+    /// Native account address of this key and its off-curve bump
+    /// (`None` with probability 2^-256: the key is unusable).
+    pub fn address_and_bump(&self) -> Option<(Pubkey, u8)> {
         derive_address(PARAMETER_SET_MLDSA_44, &self.public_key)
+    }
+
+    /// Native account address of this key (off the Ed25519 curve).
+    ///
+    /// # Panics
+    /// If all 256 bump candidates are on the curve (probability 2^-256).
+    pub fn address(&self) -> Pubkey {
+        self.address_and_bump()
+            .expect("no off-curve address for this ML-DSA key (probability 2^-256)")
+            .0
     }
 
     /// Deterministic ML-DSA-44 signature with the native-account context.
@@ -115,7 +126,26 @@ pub fn build_v1_transaction(
     recent_blockhash: Hash,
     config: v1::TransactionConfig,
 ) -> Result<VersionedTransaction, BuildError> {
-    let payer_address = payer.address();
+    build_v1_transaction_for_address(
+        payer,
+        payer.address(),
+        instructions,
+        ed25519_signers,
+        recent_blockhash,
+        config,
+    )
+}
+
+/// [`build_v1_transaction`] with an explicit fee-payer address (tests use it
+/// to build transactions for addresses the key does not derive).
+pub(crate) fn build_v1_transaction_for_address(
+    payer: &MlDsaAccountKeypair,
+    payer_address: Pubkey,
+    instructions: &[Instruction],
+    ed25519_signers: &[&dyn Signer],
+    recent_blockhash: Hash,
+    config: v1::TransactionConfig,
+) -> Result<VersionedTransaction, BuildError> {
     // The fee payer is always account key 0 / signature slot 0.
     let mut all = instructions.to_vec();
     all.push(new_unsigned_auth_instruction(0, payer.public_key()));

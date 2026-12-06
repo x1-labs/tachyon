@@ -4,10 +4,15 @@
 //! an ML-DSA-44 ([FIPS 204]) public key instead of an Ed25519 key:
 //!
 //! ```text
-//! address = sha256(b"x1-mldsa-account-v1" || parameter_set || mldsa_public_key)
+//! for bump in 255..=0:
+//!     h = sha256(b"x1-mldsa-account-v2" || parameter_set || mldsa_public_key || [bump])
+//!     if h is not a valid Ed25519 point: address = h; stop
 //! ```
 //!
-//! with `parameter_set = 44`. The address fits the existing accounts DB, can
+//! with `parameter_set = 44` (see [`derive_address`]). The address is forced
+//! **off** the Ed25519 curve, like a PDA, so no Ed25519 private key exists
+//! for it: a quantum attacker who breaks Ed25519 still cannot sign for it
+//! through the ordinary Ed25519 signature path. The address fits the existing accounts DB, can
 //! receive lamports like any other system account, and, once the feature is
 //! active, can be a transaction signer and fee payer with no Ed25519 key in
 //! the transaction.
@@ -68,8 +73,8 @@
 //! the feature must be active, the message must be v1 with exactly one auth
 //! instruction, it must contain exactly one entry with `signer_index == i`,
 //! the entry scheme must equal the slot tag, `sha256(signature)` must equal
-//! the slot tail, `derive_address(44, public_key)` must equal account key
-//! `i`, and the ML-DSA signature must verify. Every entry must point at such
+//! the slot tail, `derive_address(44, public_key)` (off-curve) must equal
+//! account key `i`, and the ML-DSA signature must verify. Every entry must point at such
 //! a slot. All other slots are verified as Ed25519 signatures as before.
 //!
 //! [FIPS 204]: https://csrc.nist.gov/pubs/fips/204/final
@@ -88,8 +93,8 @@ pub mod builder;
 
 solana_pubkey::declare_id!("MLDSAAccountAuth111111111111111111111111111");
 
-/// Domain separator for address derivation (and the signature-slot magic).
-pub const ADDRESS_DOMAIN: &[u8] = b"x1-mldsa-account-v1";
+/// Domain separator for address derivation (v2: off-curve bump grind).
+pub const ADDRESS_DOMAIN: &[u8] = b"x1-mldsa-account-v2";
 /// FIPS 204 context string used for every native-account ML-DSA signature.
 pub const SIGNING_CONTEXT: &[u8] = b"x1-mldsa-account-v1";
 /// Parameter-set byte for ML-DSA-44 (same naming as the ML-DSA precompile).
@@ -125,10 +130,34 @@ pub const MAX_AUTH_ENTRIES: u8 = 12;
 /// `MLDSA_VERIFY_COST` (480 us x 30 CU/us).
 pub const MLDSA_SIGNER_VERIFY_COMPUTE_UNITS: u64 = 14_400;
 
-/// Derive the native account address of an ML-DSA public key.
-pub fn derive_address(parameter_set: u8, public_key: &[u8]) -> Pubkey {
-    let hash = solana_sha256_hasher::hashv(&[ADDRESS_DOMAIN, &[parameter_set], public_key]);
-    Pubkey::new_from_array(hash.to_bytes())
+/// Derive the native account address of an ML-DSA public key and its bump.
+///
+/// ```text
+/// for bump in (0..=255).rev():
+///     h = sha256(ADDRESS_DOMAIN || parameter_set || public_key || [bump])
+///     if !is_on_curve(h): return (h, bump)
+/// ```
+///
+/// The address is the first candidate that is **not** a valid compressed
+/// Ed25519 point (same check as `Pubkey::is_on_curve`), so it has no Ed25519
+/// private key and can only be authorized by the ML-DSA key. About half the
+/// candidates are on the curve, so this costs ~2 SHA-256 on average. Returns
+/// `None` only if all 256 candidates are on the curve (probability 2^-256);
+/// such a key is unusable. The bump is not carried on the wire: verifiers
+/// recompute it from the public key.
+pub fn derive_address(parameter_set: u8, public_key: &[u8]) -> Option<(Pubkey, u8)> {
+    (0..=u8::MAX).rev().find_map(|bump| {
+        let hash =
+            solana_sha256_hasher::hashv(&[ADDRESS_DOMAIN, &[parameter_set], public_key, &[bump]]);
+        let address = Pubkey::new_from_array(hash.to_bytes());
+        (!address.is_on_curve()).then_some((address, bump))
+    })
+}
+
+/// The native account address of an ML-DSA public key ([`derive_address`]
+/// without the bump).
+pub fn derive_address_only(parameter_set: u8, public_key: &[u8]) -> Option<Pubkey> {
+    derive_address(parameter_set, public_key).map(|(address, _)| address)
 }
 
 /// Build the 64-byte signature slot for an ML-DSA signer.
@@ -225,6 +254,8 @@ impl std::error::Error for SignerVerifyError {}
 #[derive(Clone, Copy, Debug)]
 pub struct V1Instruction<'a> {
     pub program_id: Pubkey,
+    /// Number of account indexes the instruction references.
+    pub num_accounts: u8,
     pub data: &'a [u8],
     /// Offset of `data` within the serialized message.
     pub data_offset: usize,
@@ -251,22 +282,34 @@ pub fn scan_v1_instructions(message: &[u8]) -> Option<Vec<V1Instruction<'_>>> {
         return None;
     }
     let mut instructions = Vec::with_capacity(num_instructions);
-    for i in 0..num_instructions {
-        let h = headers_offset + i * 4;
-        let program_id_index = usize::from(message[h]);
-        let num_accounts = usize::from(message[h + 1]);
-        let data_len = usize::from(u16::from_le_bytes([message[h + 2], message[h + 3]]));
+    let headers = message.get(headers_offset..)?.chunks_exact(4);
+    for header in headers.take(num_instructions) {
+        let &[program_id_index, num_accounts_u8, len_lo, len_hi] = header else {
+            return None;
+        };
+        let program_id_index = usize::from(program_id_index);
+        let num_accounts = usize::from(num_accounts_u8);
+        let data_len = usize::from(u16::from_le_bytes([len_lo, len_hi]));
         if program_id_index >= num_addresses {
             return None;
         }
-        let key_offset = addresses_offset + program_id_index * 32;
-        let program_id =
-            Pubkey::new_from_array(message[key_offset..key_offset + 32].try_into().ok()?);
+        let key_offset = addresses_offset.checked_add(program_id_index.checked_mul(32)?)?;
+        let program_id = Pubkey::new_from_array(
+            message
+                .get(key_offset..key_offset.checked_add(32)?)?
+                .try_into()
+                .ok()?,
+        );
         let data_offset = payload_offset.checked_add(num_accounts)?;
+        let accounts = message.get(payload_offset..data_offset)?;
+        if accounts.iter().any(|&a| usize::from(a) >= num_addresses) {
+            return None;
+        }
         let end = data_offset.checked_add(data_len)?;
         let data = message.get(data_offset..end)?;
         instructions.push(V1Instruction {
             program_id,
+            num_accounts: num_accounts_u8,
             data,
             data_offset,
         });
@@ -315,7 +358,8 @@ pub fn parse_auth_data(data: &[u8]) -> Result<Vec<AuthEntry<'_>>, SignerVerifyEr
         .collect()
 }
 
-/// Locate the single auth instruction in a serialized v1 message.
+/// Locate the single auth instruction in a serialized v1 message. The auth
+/// instruction must reference no accounts.
 fn find_auth_instruction(message: &[u8]) -> Result<V1Instruction<'_>, SignerVerifyError> {
     let instructions = scan_v1_instructions(message).ok_or(SignerVerifyError::NotV1Message)?;
     let mut auth = instructions
@@ -325,6 +369,9 @@ fn find_auth_instruction(message: &[u8]) -> Result<V1Instruction<'_>, SignerVeri
     if auth.next().is_some() {
         return Err(SignerVerifyError::AuthInstructionCount);
     }
+    if first.num_accounts != 0 {
+        return Err(SignerVerifyError::MalformedAuthData);
+    }
     Ok(first)
 }
 
@@ -333,13 +380,22 @@ fn find_auth_instruction(message: &[u8]) -> Result<V1Instruction<'_>, SignerVeri
 pub fn signing_payload(message: &[u8]) -> Result<Vec<u8>, SignerVerifyError> {
     let auth = find_auth_instruction(message)?;
     let entries = parse_auth_data(auth.data)?;
+    Ok(signing_payload_parsed(message, &auth, entries.len()))
+}
+
+/// [`signing_payload`] for an already located and parsed auth instruction.
+fn signing_payload_parsed(message: &[u8], auth: &V1Instruction<'_>, num_entries: usize) -> Vec<u8> {
+    // `auth.data` was parsed by `parse_auth_data`: it holds exactly
+    // `num_entries` entries, so every range below lies inside the message.
     let mut payload = message.to_vec();
-    for i in 0..entries.len() {
-        let start =
-            auth.data_offset + AUTH_HEADER_SIZE + i * AUTH_ENTRY_SIZE + AUTH_ENTRY_SIGNATURE_OFFSET;
-        payload[start..start + MLDSA_44_SIGNATURE_SIZE].fill(0);
+    let entries_offset = auth.data_offset.saturating_add(AUTH_HEADER_SIZE);
+    for entry in payload[entries_offset..]
+        .chunks_exact_mut(AUTH_ENTRY_SIZE)
+        .take(num_entries)
+    {
+        entry[AUTH_ENTRY_SIGNATURE_OFFSET..].fill(0);
     }
-    Ok(payload)
+    payload
 }
 
 /// Verify one ML-DSA-44 signature with the native-account context.
@@ -392,7 +448,8 @@ pub fn check_transaction_signatures(
     let auth = find_auth_instruction(message)?;
     let entries = parse_auth_data(auth.data)?;
 
-    // Match entries to marker slots one-to-one.
+    // Pass 1 (cheap, no signature verification): match entries to marker
+    // slots one-to-one, check every slot commitment and address binding.
     let mut entry_for_slot: Vec<Option<usize>> = vec![None; signatures.len()];
     for (entry_index, entry) in entries.iter().enumerate() {
         let i = usize::from(entry.signer_index);
@@ -408,33 +465,49 @@ pub fn check_transaction_signatures(
             return Err(SignerVerifyError::AuthEntryMismatch(entry.signer_index));
         }
     }
-
-    let mut payload: Option<Vec<u8>> = None;
-    for (i, (signature, key)) in signatures.iter().zip(account_keys).enumerate() {
+    for (i, ((signature, key), entry_index)) in signatures
+        .iter()
+        .zip(account_keys)
+        .zip(&entry_for_slot)
+        .enumerate()
+    {
         let index = i as u8;
-        match (slot_scheme(signature), entry_for_slot[i]) {
-            (None, None) => {
-                if !signature.verify(key.as_ref(), message) {
-                    return Err(SignerVerifyError::Ed25519Failure(index));
-                }
-            }
+        match (slot_scheme(signature), entry_index) {
+            (None, None) => {}
             (Some(_), Some(entry_index)) => {
-                let entry = &entries[entry_index];
+                let entry = &entries[*entry_index];
                 if *signature != signature_slot(entry.scheme, entry.signature) {
                     return Err(SignerVerifyError::SlotHashMismatch(index));
                 }
-                if derive_address(PARAMETER_SET_MLDSA_44, entry.public_key) != *key {
+                if derive_address_only(PARAMETER_SET_MLDSA_44, entry.public_key) != Some(*key) {
                     return Err(SignerVerifyError::AddressMismatch(index));
-                }
-                let payload = match &payload {
-                    Some(p) => p,
-                    None => payload.insert(signing_payload(message)?),
-                };
-                if !verify_mldsa_44(entry.public_key, payload, entry.signature) {
-                    return Err(SignerVerifyError::MlDsaFailure(index));
                 }
             }
             _ => return Err(SignerVerifyError::AuthEntryMismatch(index)),
+        }
+    }
+
+    // Pass 2: Ed25519 slots (cheaper than ML-DSA).
+    for (i, ((signature, key), entry_index)) in signatures
+        .iter()
+        .zip(account_keys)
+        .zip(&entry_for_slot)
+        .enumerate()
+    {
+        if entry_index.is_none() && !signature.verify(key.as_ref(), message) {
+            return Err(SignerVerifyError::Ed25519Failure(i as u8));
+        }
+    }
+
+    // Pass 3: ML-DSA signatures, over the payload built from the auth
+    // instruction already located above (no second parse).
+    let payload = signing_payload_parsed(message, &auth, entries.len());
+    for (i, entry_index) in entry_for_slot.iter().enumerate() {
+        if let Some(entry_index) = entry_index {
+            let entry = &entries[*entry_index];
+            if !verify_mldsa_44(entry.public_key, &payload, entry.signature) {
+                return Err(SignerVerifyError::MlDsaFailure(i as u8));
+            }
         }
     }
     Ok(())

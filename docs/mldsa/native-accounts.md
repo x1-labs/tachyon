@@ -15,7 +15,7 @@ sign and pay fees with no Ed25519 key anywhere in the transaction.
 
 | | |
 |---|---|
-| Address | `sha256("x1-mldsa-account-v1" \|\| 44 \|\| ml_dsa_44_public_key)` as a 32-byte `Pubkey` |
+| Address | v2, off-curve: first `sha256("x1-mldsa-account-v2" \|\| 44 \|\| ml_dsa_44_public_key \|\| [bump])` for bump 255, 254, ... that is **not** a valid Ed25519 point |
 | Algorithm | ML-DSA-44 (FIPS 204), pure, context `"x1-mldsa-account-v1"` |
 | Transaction | v1 (SIMD-0385, 4096 bytes) only; layout unchanged |
 | Scheme tag | in the signer's 64-byte signature slot (`commitment(sig) \|\| tag \|\| "x1mldsa"`) |
@@ -29,6 +29,27 @@ sign and pay fees with no Ed25519 key anywhere in the transaction.
 Code: `mldsa-account` crate (`x1-mldsa-account`): address derivation, layout,
 verifier and (feature `builder`) a transaction builder; example
 `mldsa_account_smoke` (keygen / airdrop / transfer against a validator).
+
+## Address (v2, off-curve)
+
+```
+for bump in 255, 254, ..., 0:
+    h = sha256(b"x1-mldsa-account-v2" || 44 || ml_dsa_44_public_key || [bump])
+    if h is not a valid compressed Ed25519 point:   # same check as Pubkey::is_on_curve
+        return (Pubkey(h), bump)
+# all 256 candidates on the curve (probability 2^-256): the key is unusable
+```
+
+Like a PDA, the address is forced off the Ed25519 curve, so **no Ed25519
+private key exists for it**. The first prototype used the raw digest
+`sha256("x1-mldsa-account-v1" || 44 || pk)`; about half of those digests are
+valid Ed25519 points, and an attacker able to compute Ed25519 discrete logs
+(the quantum threat this feature is about) could then derive a private key
+and spend from the "post-quantum" address with an ordinary Ed25519
+signature. With v2 that is impossible: an Ed25519 signature only verifies
+against a key that decompresses to a curve point. The grind costs ~2 SHA-256
+on average; the bump is not on the wire, verifiers recompute it from the
+public key. Shared test vectors: `mldsa-account/tests/native-address-v2-vectors.json`.
 
 ## Wire format
 
@@ -63,9 +84,12 @@ The ML-DSA signature covers `VersionedMessage::serialize()` with the
 signature bytes of every auth entry set to zero, so it binds the fee payer,
 all keys, the blockhash, the config and every instruction, including the
 entry's own index, scheme and public key. Verification requires: feature
-active, v1 message, exactly one auth instruction, a one-to-one match between
-entries and ML-DSA slots, `slot == commitment(sig) || tag || magic`,
-`derive_address(pk) == account_keys[i]`, and a valid ML-DSA signature.
+active, v1 message, exactly one auth instruction referencing no accounts, a
+one-to-one match between entries and ML-DSA slots,
+`slot == commitment(sig) || tag || magic`, `derive_address(pk) == account_keys[i]`
+(off-curve v2 address), and a valid ML-DSA signature. The verifier runs all
+structural and hash checks for every slot first, then the Ed25519
+signatures, and only then the ML-DSA signatures (the expensive step).
 
 ## Where it is enforced
 
@@ -83,15 +107,30 @@ entries and ML-DSA slots, `slot == commitment(sig) || tag || magic`,
   preflight / `sigVerify`, and a clear `InvalidParams` error ("feature
   enable_mldsa_accounts ... is not active") when the gate is off, even with
   `skipPreflight`.
+* **Bank `check_transactions`** (every execution path: banking stage,
+  replay, simulation): gate off, a transaction with an ML-DSA slot is
+  rejected (`SignatureFailure`, no fee); this covers transactions that passed
+  TPU sigverify on one fork and are executed on another where the gate is
+  not active. Gate on, a transaction that invokes the auth program but has
+  no ML-DSA slot is rejected the same way.
 * **Execution**: the auth instruction is a precompile registered with the
-  feature; it only re-checks structure and uses no compute units. Feature
-  off: the program id does not exist (`ProgramAccountNotFound`).
+  feature; it only re-checks structure and uses no compute units. It can only
+  succeed in a transaction whose ML-DSA signatures were verified (above), so
+  its success always means a real ML-DSA verification ran. Programs should
+  still check the signer flag of the ML-DSA address, not the presence of the
+  auth instruction in the Instructions sysvar. Feature off: the program id
+  does not exist (`ProgramAccountNotFound`).
 
 ## Costs and fees
 
 ML-DSA-44 verification measures ~96 us per signature (ML-DSA-87 ~237 us). The
 cost model charges the same flat `MLDSA_VERIFY_COST` (480 x 30 = 14,400 CU) as
-the ML-DSA precompile, by counting auth entries as ML-DSA signatures. The X1
+the ML-DSA precompile per auth entry, **only while `enable_mldsa_accounts` is
+active**. Auth entries have their own counter
+(`num_mldsa_account_signatures`); with the gate off the auth program id is
+priced exactly like any unknown program, as before this feature existed.
+Otherwise a validator with this code but the gate off would compute
+different block costs than an older leader and could reject its blocks. The X1
 fee is compute-unit based; with the feature active the auth instruction is
 priced as a builtin at 14,400 CU per signer (otherwise it would be charged the
 200,000-CU non-builtin default). A native transfer costs
@@ -156,9 +195,12 @@ native ML-DSA signer *and* an ML-DSA precompile instruction pays both.
   the key holder can (hedged signing), which yields a different id but the
   same message hash, and the status cache dedups by message hash.
 * **Cross-scheme confusion.** A marker slot is a non-canonical Ed25519
-  signature (S >= L), so it can never be confused with a valid one, and addresses are domain
-  separated from vault PDAs and Ed25519 keys (no known Ed25519 private key
-  maps to a hash output).
+  signature (S >= L), so it can never be confused with a valid one.
+  Addresses are domain separated from vault PDAs and are **off the Ed25519
+  curve** by construction (v2 bump grind), so no Ed25519 private key exists
+  for them, even for an attacker who can compute discrete logs. A raw hash
+  output is not enough: about half of all 32-byte strings decode to curve
+  points, which is why v1 addresses were replaced.
 * **Prototype limits.** One signer per transaction; v1 only; RPC still
   limits non-v1 transactions to 1232 bytes; no hardware-wallet support; no
   registered-key path; feature keypair is a development key.
