@@ -1024,10 +1024,30 @@ declare_builtin_function!(
             .compute_meter
             .consume_checked(x1_mldsa_program::syscall::MLDSA_VERIFY_SYSCALL_BASE_COST)?;
 
+        // Read the struct as bytes and decode it field by field: no typed
+        // (possibly misaligned) reference into VM memory, and an explicit
+        // little-endian decoding. The pointer must still be 8-byte aligned
+        // when the loader checks alignment, as for `translate_type`.
         let check_aligned = invoke_context.get_check_aligned();
-        let memory_mapping = invoke_context.memory_contexts.memory_mapping_mut()?;
-        let params =
-            *translate_type::<SolMlDsaVerifyParams>(memory_mapping, params_addr, check_aligned)?;
+        let memory_mapping = invoke_context.memory_contexts.memory_mapping()?;
+        let params_bytes = translate_slice::<u8>(
+            memory_mapping,
+            params_addr,
+            x1_mldsa_program::syscall::SOL_MLDSA_VERIFY_PARAMS_SIZE as u64,
+            false,
+        )?;
+        if check_aligned
+            && !solana_program_runtime::memory::address_is_aligned::<SolMlDsaVerifyParams>(
+                params_bytes.as_ptr() as u64,
+            )
+        {
+            return Err(MemoryTranslationError::UnalignedPointer.into());
+        }
+        let params = SolMlDsaVerifyParams::from_le_bytes(
+            params_bytes
+                .try_into()
+                .map_err(|_| MemoryTranslationError::InvalidLength)?,
+        );
 
         // Variable cost, charged before any further work whatever the outcome.
         let variable_cost = x1_mldsa_program::syscall::mldsa_verify_syscall_cost(
@@ -1047,8 +1067,7 @@ declare_builtin_function!(
             Err(error) => return Ok(error.into()),
         };
 
-        let check_aligned = invoke_context.get_check_aligned();
-        let memory_mapping = invoke_context.memory_contexts.memory_mapping_mut()?;
+        let memory_mapping = invoke_context.memory_contexts.memory_mapping()?;
         let signature = translate_slice::<u8>(
             memory_mapping,
             params.signature_addr,
@@ -3622,6 +3641,59 @@ mod tests {
                 let (result, _) =
                     run_mldsa_verify(params, &tampered, &public_key, &message, context, 100_000);
                 assert_eq!(result.unwrap(), MlDsaVerifyError::InvalidSignature as u64);
+            }
+        }
+    }
+
+    /// `sol_mldsa_verify` with the params struct at a misaligned address.
+    /// Loaders that check alignment reject it; `bpf_loader_deprecated` (no
+    /// alignment checks) decodes it without a misaligned typed reference.
+    #[test]
+    fn test_syscall_mldsa_verify_unaligned_params() {
+        use x1_mldsa_program::{MlDsaParameterSet, syscall::SOL_MLDSA_VERIFY_PARAMS_SIZE};
+        let message = [0x33u8; 32];
+        let (public_key, signature) = mldsa_sign(MlDsaParameterSet::MlDsa44, &message, b"");
+        let params = mldsa_params(44, signature.len(), public_key.len(), message.len(), 0);
+        // An 8-byte aligned host buffer; the params start at byte offset 1.
+        let mut backing = [0u64; 10];
+        let bytes = unsafe {
+            std::slice::from_raw_parts_mut(backing.as_mut_ptr() as *mut u8, 80)
+        };
+        bytes[1..1 + SOL_MLDSA_VERIFY_PARAMS_SIZE]
+            .copy_from_slice(unsafe { &*bytes_of_slice(std::slice::from_ref(&params)) });
+        let bytes: *const [u8] = bytes;
+        for (loader, aligned) in [
+            (bpf_loader::id(), true),
+            (bpf_loader_deprecated::id(), false),
+        ] {
+            let config = Config::default();
+            prepare_mockup!(invoke_context, program_id, loader);
+            assert_eq!(invoke_context.get_check_aligned(), aligned);
+            let memory_mapping = unsafe {
+                MemoryMapping::new(
+                    vec![
+                        MemoryRegion::new(bytes, 0x100000000),
+                        MemoryRegion::new(&raw const *signature.as_slice(), 0x200000000),
+                        MemoryRegion::new(&raw const *public_key.as_slice(), 0x300000000),
+                        MemoryRegion::new(&raw const message, 0x400000000),
+                    ],
+                    &config,
+                    SBPFVersion::V3,
+                )
+                .unwrap()
+            };
+            invoke_context
+                .memory_contexts
+                .mock_set_mapping_abi_v1(memory_mapping);
+            invoke_context.compute_meter.mock_set_remaining(100_000);
+            let result = SyscallMlDsaVerify::rust(&mut invoke_context, 0x100000001, 0, 0, 0, 0);
+            if aligned {
+                assert_matches!(
+                    result.unwrap_err().downcast_ref::<MemoryTranslationError>(),
+                    Some(MemoryTranslationError::UnalignedPointer)
+                );
+            } else {
+                assert_eq!(result.unwrap(), 0);
             }
         }
     }

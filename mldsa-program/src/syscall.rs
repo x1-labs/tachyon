@@ -120,6 +120,41 @@ pub struct SolMlDsaVerifyParams {
 pub const SOL_MLDSA_VERIFY_PARAMS_SIZE: usize = 72;
 const _: () = assert!(core::mem::size_of::<SolMlDsaVerifyParams>() == SOL_MLDSA_VERIFY_PARAMS_SIZE);
 
+impl SolMlDsaVerifyParams {
+    /// Decodes the ABI encoding (nine little-endian `u64`s, in field order)
+    /// without requiring the bytes to be aligned.
+    pub fn from_le_bytes(bytes: &[u8; SOL_MLDSA_VERIFY_PARAMS_SIZE]) -> Self {
+        let mut fields = [0u64; 9];
+        for (field, chunk) in fields.iter_mut().zip(bytes.chunks_exact(8)) {
+            let mut word = [0u8; 8];
+            word.copy_from_slice(chunk);
+            *field = u64::from_le_bytes(word);
+        }
+        let [
+            signature_addr,
+            signature_len,
+            pubkey_addr,
+            pubkey_len,
+            message_addr,
+            message_len,
+            context_addr,
+            context_len,
+            parameter_set,
+        ] = fields;
+        Self {
+            signature_addr,
+            signature_len,
+            pubkey_addr,
+            pubkey_len,
+            message_addr,
+            message_len,
+            context_addr,
+            context_len,
+            parameter_set,
+        }
+    }
+}
+
 /// Stable, non-zero return codes of `sol_mldsa_verify`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u64)]
@@ -222,6 +257,11 @@ pub fn registered_public_key_data(parameter_set: MlDsaParameterSet, public_key: 
     data
 }
 
+// `define_syscall!` emits a static (murmur3-hashed) syscall when the target
+// has static syscalls (SBPF v3+) and a dynamically relocated `extern "C"`
+// symbol on older SBPF versions. A plain `extern "C"` declaration does not
+// resolve under SBPF v3: the call fails with "exceeded max BPF to BPF call
+// depth" instead of reaching the runtime.
 #[cfg(target_os = "solana")]
 mod sys {
     use super::SolMlDsaVerifyParams;
@@ -258,11 +298,6 @@ pub fn mldsa_verify(
     #[cfg(not(target_os = "solana"))]
     let result = match check_lengths(
         params.parameter_set,
-// `define_syscall!` emits a static (murmur3-hashed) syscall when the target
-// has static syscalls (SBPF v3+) and a dynamically relocated `extern "C"`
-// symbol on older SBPF versions. A plain `extern "C"` declaration does not
-// resolve under SBPF v3: the call fails with "exceeded max BPF to BPF call
-// depth" instead of reaching the runtime.
         params.signature_len,
         params.pubkey_len,
         params.context_len,
@@ -279,6 +314,24 @@ pub fn mldsa_verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_params_from_le_bytes() {
+        let mut bytes = [0u8; SOL_MLDSA_VERIFY_PARAMS_SIZE];
+        for (i, word) in bytes.chunks_exact_mut(8).enumerate() {
+            word.copy_from_slice(&(0x0102_0304_0506_0700u64 + i as u64).to_le_bytes());
+        }
+        let params = SolMlDsaVerifyParams::from_le_bytes(&bytes);
+        assert_eq!(params.signature_addr, 0x0102_0304_0506_0700);
+        assert_eq!(params.signature_len, 0x0102_0304_0506_0701);
+        assert_eq!(params.context_len, 0x0102_0304_0506_0707);
+        assert_eq!(params.parameter_set, 0x0102_0304_0506_0708);
+        // Same as the in-memory `#[repr(C)]` layout on a little-endian host.
+        #[cfg(target_endian = "little")]
+        assert_eq!(params, unsafe {
+            core::ptr::read_unaligned(bytes.as_ptr() as *const SolMlDsaVerifyParams)
+        });
+    }
 
     #[test]
     fn test_params_layout() {
