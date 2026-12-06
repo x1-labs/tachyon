@@ -8949,6 +8949,7 @@ fn calculate_test_fee(message: &impl SVMMessage, fee_structure: &FeeStructure) -
             // exercising the currently-active mainnet fee behavior.
             enforce_minimum_transaction_fee: false,
             require_vote_submission_for_fee_exemption: false,
+            enable_mldsa_accounts: false,
         },
     )
 }
@@ -12220,4 +12221,101 @@ fn test_mldsa_precompile_feature_gate() {
             InstructionError::Custom(PrecompileError::InvalidSignature as u32)
         ))
     );
+}
+
+/// X1 native ML-DSA accounts (`enable_mldsa_accounts`): an ML-DSA address is
+/// funded, then pays the fee and transfers lamports with no Ed25519 signature
+/// anywhere in the transaction. Gate off: rejected.
+#[test]
+fn test_mldsa_native_account_fee_payer_and_transfer() {
+    use x1_mldsa_account::builder::{MlDsaAccountKeypair, transfer};
+
+    let gate = feature_set::enable_mldsa_accounts::id();
+    let GenesisConfigInfo {
+        mut genesis_config, ..
+    } = create_genesis_config_with_leader(1_000_000_000_000, &solana_pubkey::new_rand(), 42);
+    genesis_config.fee_rate_governor = FeeRateGovernor::new(5000, 0);
+    crate::genesis_utils::deactivate_features(&mut genesis_config, &vec![gate]);
+    let mut bank = Bank::new_for_tests(&genesis_config);
+    bank.activate_feature(&feature_set::enable_tx_v1::id());
+    let auth_id = x1_mldsa_account::id();
+
+    let key = MlDsaAccountKeypair::from_seed(&[11u8; 32]);
+    let address = key.address();
+    let destination = Pubkey::new_unique();
+    // Fund the ML-DSA address (an ordinary system account).
+    bank.store_account(
+        &address,
+        &AccountSharedData::new(10_000_000, 0, &system_program::id()),
+    );
+
+    // Gate off: the transaction is rejected at verification.
+    assert!(!bank.feature_set.is_active(&gate));
+    assert!(!agave_precompiles::is_precompile(&auth_id, |f| bank
+        .feature_set
+        .is_active(f)));
+    let tx = transfer(&key, &destination, 1_234_567, bank.last_blockhash()).unwrap();
+    for mode in [
+        TransactionVerificationMode::FullVerification,
+        TransactionVerificationMode::HashOnly,
+    ] {
+        assert_eq!(
+            bank.verify_transaction(tx.clone(), mode).err(),
+            Some(TransactionError::SignatureFailure)
+        );
+    }
+    drop(tx);
+
+    // Activate the feature the way a cluster would.
+    bank.store_account(&gate, &feature::create_account(&Feature::default(), 42));
+    bank.compute_and_apply_new_feature_activations();
+    assert!(bank.feature_set.is_active(&gate));
+    assert_eq!(
+        bank.get_account(&auth_id)
+            .expect("precompile account")
+            .owner(),
+        &native_loader::id()
+    );
+    assert!(bank.get_reserved_account_keys().contains(&auth_id));
+
+    let (bank, bank_forks) = bank.wrap_with_bank_forks_for_tests();
+    let bank = new_from_parent_with_fork_next_slot(bank, bank_forks.as_ref());
+    let tx = transfer(&key, &destination, 1_234_567, bank.last_blockhash()).unwrap();
+    let size = wincode::serialized_size(&tx).unwrap() as usize;
+    println!("native ML-DSA transfer: {size} bytes");
+    assert!(size <= v1::MAX_TRANSACTION_SIZE);
+
+    let verified = bank
+        .verify_transaction(tx.clone(), TransactionVerificationMode::FullVerification)
+        .unwrap();
+    assert_eq!(verified.message().fee_payer(), &address);
+    // cost model: one Ed25519-sized slot + one ML-DSA signer verification
+    let cost =
+        solana_cost_model::cost_model::CostModel::calculate_cost(&verified, &bank.feature_set);
+    assert_eq!(
+        cost.signature_cost(),
+        solana_cost_model::block_cost_limits::SIGNATURE_COST
+            + solana_cost_model::block_cost_limits::MLDSA_VERIFY_COST
+    );
+    // X1 fee model: (system 150 + ML-DSA signer 14,400) CU x 10 lamports
+    let fee = bank.get_fee_for_message(verified.message()).unwrap();
+    assert_eq!(fee, (150 + 14_400) * 10);
+
+    // tampered message: fails signature verification
+    let mut tampered = tx.clone();
+    if let VersionedMessage::V1(message) = &mut tampered.message {
+        message.instructions[0].data[4] ^= 1;
+    }
+    assert_eq!(
+        bank.verify_transaction(tampered, TransactionVerificationMode::FullVerification)
+            .err(),
+        Some(TransactionError::SignatureFailure)
+    );
+
+    assert_eq!(
+        bank.try_process_entry_transactions(vec![tx]).unwrap(),
+        vec![Ok(())]
+    );
+    assert_eq!(bank.get_balance(&destination), 1_234_567);
+    assert_eq!(bank.get_balance(&address), 10_000_000 - 1_234_567 - fee);
 }

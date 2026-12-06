@@ -127,7 +127,9 @@ impl SignatureDetailsFilter {
             ProgramIdStatus::Ed25519
         } else if program_id == &solana_sdk_ids::secp256r1_program::ID {
             ProgramIdStatus::Secp256r1
-        } else if program_id == &x1_mldsa_program::ID {
+        } else if program_id == &x1_mldsa_program::ID || program_id == &x1_mldsa_account::ID {
+            // Native ML-DSA account signers (auth instruction, first data
+            // byte = number of entries) are priced like precompile signatures.
             ProgramIdStatus::MlDsa
         } else {
             ProgramIdStatus::NotSignature
@@ -238,6 +240,17 @@ mod tests {
         assert_eq!(signature_details.num_secp256k1_instruction_signatures, 2);
         assert_eq!(signature_details.num_ed25519_instruction_signatures, 3);
         assert_eq!(signature_details.num_secp256r1_instruction_signatures, 4);
+    }
+
+    #[test]
+    fn test_get_signature_details_mldsa_account_auth() {
+        let program_ids = [x1_mldsa_account::ID, x1_mldsa_program::ID];
+        let instructions = [
+            make_instruction(&program_ids, 0, &[1, 1]),
+            make_instruction(&program_ids, 1, &[2, 0]),
+        ];
+        let signature_details = get_precompile_signature_details(instructions.into_iter());
+        assert_eq!(signature_details.num_mldsa_instruction_signatures, 3);
     }
 
     #[test]

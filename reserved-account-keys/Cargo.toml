@@ -28,6 +28,7 @@ solana-frozen-abi-macro = { workspace = true, optional = true, features = [
 ] }
 solana-pubkey = { workspace = true, default-features = false }
 solana-sdk-ids = { workspace = true }
+x1-mldsa-account = { workspace = true }
 x1-mldsa-program = { workspace = true }
 
 [dev-dependencies]

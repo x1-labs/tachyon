@@ -1,8 +1,9 @@
 #![cfg(feature = "agave-unstable-api")]
 use {
     agave_feature_set::{
-        FeatureSet, enable_secp256r1_precompile, enforce_minimum_transaction_fee,
-        require_vote_submission_for_fee_exemption, validate_fee_vote_transaction_instructions,
+        FeatureSet, enable_mldsa_accounts, enable_secp256r1_precompile,
+        enforce_minimum_transaction_fee, require_vote_submission_for_fee_exemption,
+        validate_fee_vote_transaction_instructions,
     },
     log::{debug, trace},
     solana_bincode::limited_deserialize,
@@ -57,6 +58,11 @@ pub struct FeeFeatures {
     /// instruction to be a genuine vote submission (`is_simple_vote`), not just
     /// any vote-program instruction.
     pub require_vote_submission_for_fee_exemption: bool,
+    /// X1 `enable_mldsa_accounts`: when active, the native ML-DSA account auth
+    /// instruction (`x1_mldsa_account::id()`) is priced as a builtin at
+    /// [`x1_mldsa_account::MLDSA_SIGNER_VERIFY_COMPUTE_UNITS`] per ML-DSA
+    /// signer it carries, instead of the 200,000-CU non-builtin default.
+    pub enable_mldsa_accounts: bool,
 }
 
 impl From<&FeatureSet> for FeeFeatures {
@@ -69,6 +75,7 @@ impl From<&FeatureSet> for FeeFeatures {
                 .is_active(&enforce_minimum_transaction_fee::ID),
             require_vote_submission_for_fee_exemption: feature_set
                 .is_active(&require_vote_submission_for_fee_exemption::ID),
+            enable_mldsa_accounts: feature_set.is_active(&enable_mldsa_accounts::ID),
         }
     }
 }
@@ -215,7 +222,7 @@ fn is_set_compute_unit_limit(program_id: &Pubkey, data: &[u8]) -> bool {
 }
 
 /// Calculate the total compute units for a transaction.
-fn get_transaction_cost(message: &impl SVMStaticMessage) -> u64 {
+fn get_transaction_cost(message: &impl SVMStaticMessage, fee_features: FeeFeatures) -> u64 {
     // Use all features enabled for compute budget processing
     let feature_set = FeatureSet::all_enabled();
 
@@ -224,7 +231,13 @@ fn get_transaction_cost(message: &impl SVMStaticMessage) -> u64 {
     let mut has_custom_compute_limit = false;
 
     for (program_id, instruction) in message.program_instructions_iter() {
-        if let Some(cost) = get_builtin_instruction_cost(program_id) {
+        if fee_features.enable_mldsa_accounts && x1_mldsa_account::check_id(program_id) {
+            // X1 native ML-DSA signers: 14,400 CU per signer signature.
+            let cost = x1_mldsa_account::num_signatures_in_auth_data(instruction.data)
+                .saturating_mul(x1_mldsa_account::MLDSA_SIGNER_VERIFY_COMPUTE_UNITS);
+            builtin_costs = builtin_costs.saturating_add(cost);
+            trace!("ML-DSA account auth {program_id:?}: {cost} CU (total: {builtin_costs})");
+        } else if let Some(cost) = get_builtin_instruction_cost(program_id) {
             builtin_costs = builtin_costs.saturating_add(cost);
             trace!("Builtin {program_id:?}: {cost} CU (total: {builtin_costs})");
         } else {
@@ -306,7 +319,7 @@ pub fn calculate_fee_details(
         return FeeDetails::default();
     }
 
-    let compute_units = get_transaction_cost(message);
+    let compute_units = get_transaction_cost(message, fee_features);
     let mut base_fee = compute_units.saturating_mul(BASE_FEE_MULTIPLIER);
     if fee_features.enforce_minimum_transaction_fee {
         // Apply the minimum base fee so a transaction computing zero compute
@@ -507,6 +520,7 @@ mod tests {
             validate_fee_vote_transaction_instructions: enabled,
             enforce_minimum_transaction_fee: false,
             require_vote_submission_for_fee_exemption: false,
+            enable_mldsa_accounts: false,
         }
     }
 
@@ -692,6 +706,23 @@ mod tests {
         assert!(is_vote_transaction(&message, true, false));
     }
 
+    #[test_case(true, (150 + 14_400) * BASE_FEE_MULTIPLIER; "mldsa_accounts_on")]
+    #[test_case(false, (150 + 200_000) * BASE_FEE_MULTIPLIER; "mldsa_accounts_off")]
+    fn test_mldsa_account_auth_fee(enabled: bool, expected: u64) {
+        let payer = Pubkey::new_unique();
+        let transfer = system_instruction::transfer(&payer, &Pubkey::new_unique(), 1);
+        // auth instruction: first byte = number of ML-DSA signer entries
+        let auth = solana_instruction::Instruction::new_with_bytes(
+            x1_mldsa_account::id(),
+            &[1, 1],
+            vec![],
+        );
+        let message = new_sanitized_message(Message::new(&[transfer, auth], Some(&payer)));
+        let mut features = fee_features(true, true, true);
+        features.enable_mldsa_accounts = enabled;
+        assert_eq!(calculate_fee(&message, 5000, 0, features), expected);
+    }
+
     /// Build FeeFeatures with all four fee gates explicitly specified.
     fn fee_features(
         validate_instructions: bool,
@@ -703,6 +734,7 @@ mod tests {
             validate_fee_vote_transaction_instructions: validate_instructions,
             enforce_minimum_transaction_fee: minimum_fee,
             require_vote_submission_for_fee_exemption: require_submission,
+            enable_mldsa_accounts: false,
         }
     }
 

@@ -159,6 +159,11 @@ static RESERVED_ACCOUNTS: std::sync::LazyLock<Vec<ReservedAccount>> =
                 x1_mldsa_program::id(),
                 agave_feature_set::enable_mldsa_precompile::id(),
             ),
+            // X1 native ML-DSA account auth instruction (precompile)
+            ReservedAccount::new_pending(
+                x1_mldsa_account::id(),
+                agave_feature_set::enable_mldsa_accounts::id(),
+            ),
             ReservedAccount::new_active(secp256k1_program::id()),
             ReservedAccount::new_active(secp256r1_program::id()),
             #[allow(deprecated)]
@@ -251,6 +256,17 @@ mod tests {
         assert!(reserved_account_keys.is_reserved(&active_reserved_key));
         assert!(reserved_account_keys.is_reserved(&pending_reserved_keys[0]));
         assert!(reserved_account_keys.is_reserved(&pending_reserved_keys[1]));
+    }
+
+    #[test]
+    fn test_mldsa_account_auth_reserved_after_activation() {
+        let mut reserved_account_keys = ReservedAccountKeys::default();
+        assert!(!reserved_account_keys.is_reserved(&x1_mldsa_account::id()));
+
+        let mut feature_set = FeatureSet::default();
+        feature_set.activate(&agave_feature_set::enable_mldsa_accounts::id(), 0);
+        reserved_account_keys.update_active_set(&feature_set);
+        assert!(reserved_account_keys.is_reserved(&x1_mldsa_account::id()));
     }
 
     #[test]

@@ -5085,12 +5085,28 @@ impl Bank {
                 return Err(solana_transaction_error::TransactionError::SanitizeFailure);
             }
 
-            let message_hash = if verification_mode == TransactionVerificationMode::FullVerification
+            // X1 native ML-DSA signers (`enable_mldsa_accounts`): rejected
+            // outright while the feature is inactive, in every verification
+            // mode (replay validates with `HashOnly` and verifies signatures
+            // later without access to the feature set).
+            let mldsa_accounts_enabled = self
+                .feature_set
+                .is_active(&agave_feature_set::enable_mldsa_accounts::id());
+            if !mldsa_accounts_enabled && x1_mldsa_account::has_mldsa_slots(&tx.signatures) {
+                return Err(TransactionError::SignatureFailure);
+            }
+
+            if verification_mode == TransactionVerificationMode::FullVerification
+                && !x1_mldsa_account::verify_transaction_signatures(
+                    serialized_message,
+                    &tx.signatures,
+                    tx.message.static_account_keys(),
+                    mldsa_accounts_enabled,
+                )
             {
-                tx.verify_and_hash_message()?
-            } else {
-                VersionedMessage::hash_raw_message(serialized_message)
-            };
+                return Err(TransactionError::SignatureFailure);
+            }
+            let message_hash = VersionedMessage::hash_raw_message(serialized_message);
 
             RuntimeTransaction::try_create(
                 tx,

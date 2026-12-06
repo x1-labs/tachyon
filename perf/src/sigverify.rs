@@ -13,10 +13,27 @@ use {
 // Empirically derived to constrain max verify latency to ~8ms at lower packet counts
 pub const VERIFY_PACKET_CHUNK_SIZE: usize = 128;
 
+/// Feature flags that change which packets verify.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SigverifyFeatures {
+    /// `enable_tx_v1`
+    pub enable_tx_v1: bool,
+    /// X1 `enable_mldsa_accounts`: native ML-DSA signers (CPU only).
+    pub enable_mldsa_accounts: bool,
+}
+
 /// Returns true if the signature on the packet verifies.
 /// Caller must do packet.set_discard(true) if this returns false.
 #[must_use]
-fn verify_packet(packet: &mut PacketRefMut, reject_non_vote: bool, enable_tx_v1: bool) -> bool {
+fn verify_packet(
+    packet: &mut PacketRefMut,
+    reject_non_vote: bool,
+    features: SigverifyFeatures,
+) -> bool {
+    let SigverifyFeatures {
+        enable_tx_v1,
+        enable_mldsa_accounts,
+    } = features;
     // If this packet was already marked as discard, drop it
     if packet.meta().discard() {
         return false;
@@ -45,10 +62,15 @@ fn verify_packet(packet: &mut PacketRefMut, reject_non_vote: bool, enable_tx_v1:
             } else {
                 let message = view.message_data();
                 let static_account_keys = view.static_account_keys();
-                let verified = signatures
-                    .iter()
-                    .zip(static_account_keys.iter())
-                    .all(|(signature, pubkey)| signature.verify(pubkey.as_ref(), message));
+                // Ed25519 slots are verified exactly as before; native ML-DSA
+                // signer slots (X1 `enable_mldsa_accounts`) are verified on the
+                // CPU against the auth instruction in the message.
+                let verified = x1_mldsa_account::verify_transaction_signatures(
+                    message,
+                    signatures,
+                    static_account_keys,
+                    enable_mldsa_accounts,
+                );
                 (is_simple_vote_tx, verified)
             }
         }
@@ -109,23 +131,25 @@ pub fn ed25519_verify(
     batches: &mut [PacketBatch],
     reject_non_vote: bool,
     packet_count: usize,
-    enable_tx_v1: bool,
+    features: SigverifyFeatures,
 ) {
     debug!("CPU ECDSA for {packet_count}");
     thread_pool.install(|| {
         batches.par_iter_mut().flatten().for_each(|mut packet| {
-            if !packet.meta().discard()
-                && !verify_packet(&mut packet, reject_non_vote, enable_tx_v1)
-            {
+            if !packet.meta().discard() && !verify_packet(&mut packet, reject_non_vote, features) {
                 packet.meta_mut().set_discard(true);
             }
         });
     });
 }
 
-pub fn ed25519_verify_serial(batch: &mut PacketBatch, reject_non_vote: bool, enable_tx_v1: bool) {
+pub fn ed25519_verify_serial(
+    batch: &mut PacketBatch,
+    reject_non_vote: bool,
+    features: SigverifyFeatures,
+) {
     for mut packet in batch.iter_mut() {
-        if !packet.meta().discard() && !verify_packet(&mut packet, reject_non_vote, enable_tx_v1) {
+        if !packet.meta().discard() && !verify_packet(&mut packet, reject_non_vote, features) {
             packet.meta_mut().set_discard(true);
         }
     }
@@ -257,7 +281,7 @@ mod tests {
         assert!(!sigverify::verify_packet(
             &mut packet.as_mut(),
             false,
-            false
+            Default::default()
         ));
     }
 
@@ -274,7 +298,7 @@ mod tests {
         assert!(!sigverify::verify_packet(
             &mut packet.as_mut(),
             false,
-            false
+            Default::default()
         ));
     }
 
@@ -289,7 +313,11 @@ mod tests {
         tx.message.header.num_required_signatures = NUM_SIG as u8;
         let mut packet = BytesPacket::from_data(None, tx).unwrap();
 
-        assert!(!verify_packet(&mut packet.as_mut(), false, false));
+        assert!(!verify_packet(
+            &mut packet.as_mut(),
+            false,
+            Default::default()
+        ));
 
         packet.meta_mut().set_discard(false);
         let mut batches = generate_packet_batches(&packet, 1, 1);
@@ -320,7 +348,11 @@ mod tests {
 
         let mut packet = BytesPacket::from_data(None, tx).unwrap();
 
-        assert!(!verify_packet(&mut packet.as_mut(), false, false));
+        assert!(!verify_packet(
+            &mut packet.as_mut(),
+            false,
+            Default::default()
+        ));
 
         packet.meta_mut().set_discard(false);
         let mut batches = generate_packet_batches(&packet, 1, 1);
@@ -340,7 +372,7 @@ mod tests {
         assert!(!sigverify::verify_packet(
             &mut packet.as_mut(),
             false,
-            false
+            Default::default()
         ));
     }
 
@@ -359,7 +391,7 @@ mod tests {
         assert!(!sigverify::verify_packet(
             &mut packet.as_mut(),
             false,
-            false
+            Default::default()
         ));
     }
 
@@ -377,7 +409,7 @@ mod tests {
         assert!(!sigverify::verify_packet(
             &mut packet.as_mut(),
             false,
-            false
+            Default::default()
         ));
     }
 
@@ -399,7 +431,7 @@ mod tests {
         assert!(!sigverify::verify_packet(
             &mut packet.as_mut(),
             false,
-            false
+            Default::default()
         ));
     }
 
@@ -417,7 +449,7 @@ mod tests {
         assert!(!sigverify::verify_packet(
             &mut packet.as_mut(),
             false,
-            false
+            Default::default()
         ));
     }
 
@@ -490,7 +522,13 @@ mod tests {
     fn ed25519_verify(batches: &mut [PacketBatch]) {
         let threadpool = threadpool_for_tests();
         let packet_count = sigverify::count_packets_in_batches(batches);
-        sigverify::ed25519_verify(&threadpool, batches, false, packet_count, false);
+        sigverify::ed25519_verify(
+            &threadpool,
+            batches,
+            false,
+            packet_count,
+            Default::default(),
+        );
     }
 
     #[test]
@@ -696,7 +734,7 @@ mod tests {
         };
 
         assert_eq!(
-            sigverify::verify_packet(&mut packet.as_mut(), false, false),
+            sigverify::verify_packet(&mut packet.as_mut(), false, Default::default()),
             !too_many_ixs
         );
     }
@@ -708,8 +746,72 @@ mod tests {
         let mut packet = BytesPacket::from_bytes(None, wincode::serialize(&tx).unwrap());
 
         assert_eq!(
-            verify_packet(&mut packet.as_mut(), false, enable_tx_v1),
+            verify_packet(
+                &mut packet.as_mut(),
+                false,
+                SigverifyFeatures {
+                    enable_tx_v1,
+                    enable_mldsa_accounts: false,
+                },
+            ),
             expected,
         );
+    }
+
+    fn mldsa_transfer_tx() -> VersionedTransaction {
+        let key = x1_mldsa_account::builder::MlDsaAccountKeypair::from_seed(&[5u8; 32]);
+        x1_mldsa_account::builder::transfer(
+            &key,
+            &solana_pubkey::Pubkey::new_unique(),
+            42,
+            solana_hash::Hash::default(),
+        )
+        .unwrap()
+    }
+
+    #[test_case(true, true, true; "mldsa_accounts_enabled")]
+    #[test_case(true, false, false; "mldsa_accounts_disabled")]
+    #[test_case(false, true, false; "tx_v1_disabled")]
+    fn test_verify_packet_mldsa_signer(
+        enable_tx_v1: bool,
+        enable_mldsa_accounts: bool,
+        expected: bool,
+    ) {
+        let tx = mldsa_transfer_tx();
+        let mut packet = BytesPacket::from_bytes(None, wincode::serialize(&tx).unwrap());
+        let features = SigverifyFeatures {
+            enable_tx_v1,
+            enable_mldsa_accounts,
+        };
+        assert_eq!(
+            verify_packet(&mut packet.as_mut(), false, features),
+            expected
+        );
+    }
+
+    #[test]
+    fn test_verify_packet_mldsa_signer_tampered() {
+        let features = SigverifyFeatures {
+            enable_tx_v1: true,
+            enable_mldsa_accounts: true,
+        };
+        let mut tx = mldsa_transfer_tx();
+        if let VersionedMessage::V1(message) = &mut tx.message {
+            message.instructions[0].data[4] ^= 1;
+        }
+        let mut packet = BytesPacket::from_bytes(None, wincode::serialize(&tx).unwrap());
+        assert!(!verify_packet(&mut packet.as_mut(), false, features));
+
+        // the batch API discards it too
+        let mut batch = PacketBatch::from(BytesPacketBatch::from(vec![packet]));
+        ed25519_verify_serial(&mut batch, false, features);
+        assert_eq!(count_valid_packets(std::iter::once(&batch)), 0);
+        let good = mldsa_transfer_tx();
+        let mut batch = PacketBatch::from(BytesPacketBatch::from(vec![BytesPacket::from_bytes(
+            None,
+            wincode::serialize(&good).unwrap(),
+        )]));
+        ed25519_verify_serial(&mut batch, false, features);
+        assert_eq!(count_valid_packets(std::iter::once(&batch)), 1);
     }
 }

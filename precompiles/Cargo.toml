@@ -32,6 +32,7 @@ solana-pubkey = { workspace = true }
 solana-sdk-ids = { workspace = true }
 solana-secp256k1-program = { workspace = true, features = ["serde"] }
 solana-secp256r1-program = { workspace = true, features = ["openssl-vendored"] }
+x1-mldsa-account = { workspace = true }
 x1-mldsa-program = { workspace = true }
 
 [dev-dependencies]

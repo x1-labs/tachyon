@@ -283,11 +283,19 @@ impl SigVerifyWorkerPool {
         sharable_banks: &SharableBanks,
         stats: &SigVerifyWorkerStats,
     ) -> bool {
-        let enable_tx_v1 = sharable_banks.working().feature_set.snapshot().enable_tx_v1;
+        let features = {
+            let working_bank = sharable_banks.working();
+            sigverify::SigverifyFeatures {
+                enable_tx_v1: working_bank.feature_set.snapshot().enable_tx_v1,
+                enable_mldsa_accounts: working_bank
+                    .feature_set
+                    .is_active(&agave_feature_set::enable_mldsa_accounts::id()),
+            }
+        };
         let (_, verify_time_us) = measure_us!(sigverify::ed25519_verify_serial(
             &mut work.batch,
             reject_non_vote,
-            enable_tx_v1,
+            features,
         ));
         let num_valid_packets = sigverify::count_valid_packets(std::iter::once(&work.batch));
         stats
@@ -314,7 +322,7 @@ impl SigVerifyWorkerPool {
         verified_vote_sender: &Sender<GossipVerifiedVoteBatch>,
     ) -> bool {
         // Gossip votes are legacy Transaction values, not tx-v1 packets.
-        sigverify::ed25519_verify_serial(&mut work.batch, true, false);
+        sigverify::ed25519_verify_serial(&mut work.batch, true, Default::default());
 
         if let Err(err) = verified_vote_sender.send(GossipVerifiedVoteBatch {
             transaction: work.transaction,

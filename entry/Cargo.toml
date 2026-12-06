@@ -44,6 +44,7 @@ solana-transaction = { workspace = true, features = ["wincode"] }
 solana-transaction-error = { workspace = true }
 thiserror = { workspace = true }
 wincode = { workspace = true }
+x1-mldsa-account = { workspace = true }
 
 [dev-dependencies]
 agave-logger = { path = "../logger", features = ["agave-unstable-api"] }
@@ -61,6 +62,7 @@ solana-signature = { workspace = true }
 solana-signer = { workspace = true }
 solana-system-transaction = { workspace = true }
 solana-transaction = { workspace = true, features = ["verify"] }
+x1-mldsa-account = { workspace = true, features = ["builder"] }
 
 [[bench]]
 name = "verify_signatures"
