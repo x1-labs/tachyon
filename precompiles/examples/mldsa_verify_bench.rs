@@ -65,6 +65,20 @@ fn mldsa_cases<P: MlDsaParams>(msg_len: usize, ctx: &[u8]) -> Vec<Case> {
         .collect()
 }
 
+fn ed25519_instructions(msg_len: usize, msg_seed: u64) -> Vec<solana_instruction::Instruction> {
+    (0..KEYS)
+        .map(|i| {
+            let secret =
+                ed25519_dalek::SecretKey::from_bytes(&bytes(i as u64 + 7, 32)).unwrap();
+            let public: ed25519_dalek::PublicKey = (&secret).into();
+            let keypair = ed25519_dalek::Keypair { secret, public };
+            let msg = bytes(i as u64 + msg_seed, msg_len);
+            let sig = keypair.sign(&msg).to_bytes();
+            new_ed25519_instruction_with_signature(&msg, &sig, &keypair.public.to_bytes())
+        })
+        .collect()
+}
+
 /// Times `ROUNDS` batches of `KEYS` calls of `f(i)`; returns (median, min) µs
 /// per call.
 fn time(mut f: impl FnMut(usize)) -> (f64, f64) {
@@ -92,19 +106,9 @@ fn main() {
     let feature_set = FeatureSet::all_enabled();
 
     // Ed25519 precompile anchor (32-byte message), same run.
-    let ed_ixs: Vec<_> = (0..KEYS)
-        .map(|i| {
-            let secret =
-                ed25519_dalek::SecretKey::from_bytes(&bytes(i as u64 + 7, 32)).unwrap();
-            let public: ed25519_dalek::PublicKey = (&secret).into();
-            let keypair = ed25519_dalek::Keypair { secret, public };
-            let msg = bytes(i as u64 + 2000, 32);
-            let sig = keypair.sign(&msg).to_bytes();
-            new_ed25519_instruction_with_signature(&msg, &sig, &keypair.public.to_bytes())
-        })
-        .collect();
+    let ed_ixs32 = ed25519_instructions(32, 2000);
     let ed_anchor = time(|i| {
-        let ix = &ed_ixs[i];
+        let ix = &ed_ixs32[i];
         agave_precompiles::ed25519::verify(&ix.data, &[&ix.data], &feature_set).unwrap();
     });
     row("ed25519 precompile verify (32 B msg)", ed_anchor);
@@ -148,40 +152,15 @@ fn main() {
     });
     row("ML-DSA-44 account path (ctx, 4000 B msg)", t);
 
-    // Ed25519 over the same 4,000-byte message.
-    let ed_ixs: Vec<_> = (0..KEYS)
-        .map(|i| {
-            let secret =
-                ed25519_dalek::SecretKey::from_bytes(&bytes(i as u64 + 7, 32)).unwrap();
-            let public: ed25519_dalek::PublicKey = (&secret).into();
-            let keypair = ed25519_dalek::Keypair { secret, public };
-            let msg = bytes(i as u64 + 3000, 4000);
-            let sig = keypair.sign(&msg).to_bytes();
-            new_ed25519_instruction_with_signature(&msg, &sig, &keypair.public.to_bytes())
-        })
-        .collect();
+    // Ed25519 over a 4,000-byte message.
+    let ed_ixs = ed25519_instructions(4000, 3000);
     let t = time(|i| {
         let ix = &ed_ixs[i];
         agave_precompiles::ed25519::verify(&ix.data, &[&ix.data], &feature_set).unwrap();
     });
     row("ed25519 precompile verify (4000 B msg)", t);
-    let t = time(|i| {
-        let ix = &ed_ixs[i];
-        agave_precompiles::ed25519::verify(&ix.data, &[&ix.data], &feature_set).unwrap();
-    });
-    let _ = t;
+
     // Repeat the 32-byte anchor at the end to show drift from box load.
-    let ed_ixs32: Vec<_> = (0..KEYS)
-        .map(|i| {
-            let secret =
-                ed25519_dalek::SecretKey::from_bytes(&bytes(i as u64 + 7, 32)).unwrap();
-            let public: ed25519_dalek::PublicKey = (&secret).into();
-            let keypair = ed25519_dalek::Keypair { secret, public };
-            let msg = bytes(i as u64 + 2000, 32);
-            let sig = keypair.sign(&msg).to_bytes();
-            new_ed25519_instruction_with_signature(&msg, &sig, &keypair.public.to_bytes())
-        })
-        .collect();
     let t = time(|i| {
         let ix = &ed_ixs32[i];
         agave_precompiles::ed25519::verify(&ix.data, &[&ix.data], &feature_set).unwrap();
