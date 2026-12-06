@@ -88,6 +88,21 @@ impl FeeFeatures {
         self.enable_mldsa_fee_model && self.enable_mldsa_precompile
     }
 
+    /// Whether compute-budget instructions in a v1 message are ignored for
+    /// the fee.
+    ///
+    /// A v1 (SIMD-0385) transaction takes its execution limits from its
+    /// `TransactionConfig`; compute-budget instructions in it do not set them.
+    /// Historically the fee still honored a `SetComputeUnitLimit` instruction
+    /// in a v1 message, so a transaction could run with a large configured
+    /// limit and pay for 0 CU. That cannot change ungated; it is closed once
+    /// either new ML-DSA gate is active (neither is active on any existing
+    /// cluster). `enable_mldsa_fee_model` should activate no later than
+    /// `enable_mldsa_precompile` (see `mldsa-program` crate docs).
+    pub fn ignore_v1_compute_budget_instructions(&self) -> bool {
+        self.enable_mldsa_fee_model || self.enable_mldsa_precompile
+    }
+
     /// Whether the [`MINIMUM_BASE_FEE`] floor applies.
     fn minimum_base_fee(&self) -> bool {
         self.enforce_minimum_transaction_fee || self.enable_mldsa_fee_model
@@ -319,8 +334,9 @@ fn get_transaction_cost(
     // cost of the non-builtin instructions.
     //
     // A v1 message's compute-budget instructions are not executed as budget
-    // requests, so with the gate on they never override the default either:
-    // without a configured limit from the caller, the 200,000-CU per
+    // requests, so once either ML-DSA gate is active they never override the
+    // default either (`FeeFeatures::ignore_v1_compute_budget_instructions`):
+    // without a configured limit honored by the fee model, the 200,000-CU per
     // instruction default stands.
     let is_v1 = message.version() == TransactionVersion::Number(1);
     if bpf_costs > 0
@@ -332,7 +348,7 @@ fn get_transaction_cost(
         trace!("v1 compute unit limit: {bpf_costs} CU");
     } else if bpf_costs > 0
         && has_custom_compute_limit
-        && !(fee_features.enable_mldsa_fee_model && is_v1)
+        && !(is_v1 && fee_features.ignore_v1_compute_budget_instructions())
         && let Ok(limits) =
             process_compute_budget_instructions(message.program_instructions_iter(), &feature_set)
     {
@@ -1309,5 +1325,58 @@ mod tests {
             calculate_fee_with_compute_unit_limit(&message, 5000, 0, Some(10_000), features),
             100_000
         );
+    }
+    /// Fable F-2: with both ML-DSA gates off (today's clusters), a
+    /// `SetComputeUnitLimit` instruction inside a v1 message still sets the
+    /// fee (unchanged behavior); once either gate is active it is ignored.
+    #[test]
+    fn test_v1_compute_budget_instruction_ignored_under_mldsa_gates() {
+        let payer = Pubkey::new_unique();
+        let ixs = [
+            mldsa_ix(8),
+            mldsa_ix(8),
+            consumer_ix(&payer),
+            ComputeBudgetInstruction::set_compute_unit_limit(0),
+        ];
+        let message = v1_message(&payer, &ixs, Some(1_400_000));
+        let fee = |fee_model: bool, precompile: bool| {
+            let features = FeeFeatures {
+                enable_mldsa_fee_model: fee_model,
+                enable_mldsa_precompile: precompile,
+                ..fee_features(true, true, true)
+            };
+            assert_eq!(
+                features.ignore_v1_compute_budget_instructions(),
+                fee_model || precompile
+            );
+            calculate_fee_with_compute_unit_limit(&message, 5000, 0, Some(1_400_000), features)
+        };
+        // Both gates off: unchanged; the instruction sets the BPF cost to 0.
+        assert_eq!(fee(false, false), 150 * BASE_FEE_MULTIPLIER);
+        // Precompile on, fee model off: the instruction is ignored; the three
+        // non-builtin instructions (ML-DSA is a non-builtin without the fee
+        // model) cost 200,000 CU each.
+        assert_eq!(fee(false, true), (150 + 3 * 200_000) * BASE_FEE_MULTIPLIER);
+        // Fee model on (precompile off): the v1 limit prices the non-builtins.
+        assert_eq!(fee(true, false), (150 + 1_400_000) * BASE_FEE_MULTIPLIER);
+        // Both on: 16 ML-DSA signatures + the v1 limit for the consumer.
+        assert_eq!(
+            fee(true, true),
+            (150 + 16 * 14_400 + 1_400_000) * BASE_FEE_MULTIPLIER
+        );
+        // Legacy messages keep honoring compute-budget instructions.
+        let legacy = new_sanitized_message(Message::new(
+            &[
+                consumer_ix(&payer),
+                ComputeBudgetInstruction::set_compute_unit_limit(0),
+            ],
+            Some(&payer),
+        ));
+        let features = FeeFeatures {
+            enable_mldsa_fee_model: true,
+            enable_mldsa_precompile: true,
+            ..fee_features(true, true, true)
+        };
+        assert_eq!(calculate_fee(&legacy, 5000, 0, features), 150 * BASE_FEE_MULTIPLIER);
     }
 }

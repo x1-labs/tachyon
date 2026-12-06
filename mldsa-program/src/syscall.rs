@@ -241,7 +241,16 @@ pub fn parse_registered_public_key(data: &[u8]) -> Option<(MlDsaParameterSet, &[
 }
 
 /// Serializes a [registered public-key account](self#registered-public-key-account-layout).
-pub fn registered_public_key_data(parameter_set: MlDsaParameterSet, public_key: &[u8]) -> Vec<u8> {
+///
+/// Returns `None` unless `public_key` has the parameter set's public key size,
+/// so it never produces data that [`parse_registered_public_key`] rejects.
+pub fn registered_public_key_data(
+    parameter_set: MlDsaParameterSet,
+    public_key: &[u8],
+) -> Option<Vec<u8>> {
+    if public_key.len() != parameter_set.public_key_size() {
+        return None;
+    }
     let mut data = Vec::with_capacity(REGISTERED_PUBLIC_KEY_HEADER_LEN.saturating_add(public_key.len()));
     data.extend_from_slice(&[
         REGISTERED_PUBLIC_KEY_VERSION,
@@ -254,7 +263,7 @@ pub fn registered_public_key_data(parameter_set: MlDsaParameterSet, public_key: 
         0,
     ]);
     data.extend_from_slice(public_key);
-    data
+    Some(data)
 }
 
 // `define_syscall!` emits a static (murmur3-hashed) syscall when the target
@@ -415,8 +424,17 @@ mod tests {
     #[test]
     fn test_registered_public_key_layout() {
         let key = [7u8; 1312];
-        let data = registered_public_key_data(MlDsaParameterSet::MlDsa44, &key);
+        let data = registered_public_key_data(MlDsaParameterSet::MlDsa44, &key).unwrap();
         assert_eq!(data.len(), 1320);
+        // The key length must match the parameter set.
+        assert_eq!(registered_public_key_data(MlDsaParameterSet::MlDsa44, &key[..1311]), None);
+        assert_eq!(registered_public_key_data(MlDsaParameterSet::MlDsa65, &key), None);
+        assert_eq!(registered_public_key_data(MlDsaParameterSet::MlDsa44, &[]), None);
+        for parameter_set in MlDsaParameterSet::ALL {
+            let key = vec![1u8; parameter_set.public_key_size()];
+            let data = registered_public_key_data(parameter_set, &key).unwrap();
+            assert_eq!(parse_registered_public_key(&data), Some((parameter_set, &key[..])));
+        }
         assert_eq!(&data[..8], &[1, 44, 0, 0, 0, 0, 0, 0]);
         assert_eq!(
             parse_registered_public_key(&data),

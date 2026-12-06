@@ -111,6 +111,20 @@
 //! lamports), and a v1 transaction's compute-unit limit prices its
 //! non-builtin instructions.
 //!
+//! Block cost (cost model) charges [`MLDSA_VERIFY_COMPUTE_UNITS`] per
+//! signature whenever `enable_mldsa_precompile` is active, independent of the
+//! fee model. Once either gate is active, compute-budget instructions inside
+//! a v1 message no longer affect its fee.
+//!
+//! # Activation order
+//!
+//! `enable_mldsa_fee_model` must activate **no later than**
+//! `enable_mldsa_precompile` (same epoch or earlier). Without the fee model a
+//! v1 transaction's `compute_unit_limit` is not priced, so a transaction can
+//! run with a large configured limit while paying the 200,000-CU per
+//! instruction assumption (or less, before either gate). See
+//! `docs/mldsa/rollout.md`.
+//!
 //! [FIPS 204]: https://csrc.nist.gov/pubs/fips/204/final
 
 use {solana_instruction::Instruction, std::fmt};

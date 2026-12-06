@@ -8,9 +8,11 @@
 //! Instructions (first data byte is the tag):
 //!
 //! * `0x00 Register`: `[0, parameter_set, public_key...]`.
-//!   Accounts: `[key_account (writable, owned by this program)]`. The account
-//!   must have exactly `8 + public_key_len` bytes of data and must not be
-//!   registered yet (its version byte is 0).
+//!   Accounts: `[key_account (writable, signer, owned by this program)]`. The
+//!   account must have exactly `8 + public_key_len` bytes of data and must not
+//!   be registered yet (its version byte is 0). Requiring the key account's
+//!   signature means nobody else can register a key into an account created
+//!   in an earlier transaction (no front-running between create and register).
 //! * `0x01 Verify`: `[1, signature..., message...]` (signature length implied
 //!   by the registered parameter set; empty context).
 //!   Accounts: `[key_account (owned by this program)]`. Fails with
@@ -69,6 +71,9 @@ fn process_instruction(
             if !key_account.is_writable {
                 return Err(ProgramError::InvalidAccountData);
             }
+            if !key_account.is_signer {
+                return Err(ProgramError::MissingRequiredSignature);
+            }
             let mut data = key_account.try_borrow_mut_data()?;
             if data.len() != REGISTERED_PUBLIC_KEY_HEADER_LEN + public_key.len() {
                 return Err(ProgramError::InvalidAccountData);
@@ -76,7 +81,9 @@ fn process_instruction(
             if data[0] != 0 {
                 return Err(ProgramError::AccountAlreadyInitialized);
             }
-            data.copy_from_slice(&registered_public_key_data(parameter_set, public_key));
+            let registered = registered_public_key_data(parameter_set, public_key)
+                .ok_or(ProgramError::InvalidInstructionData)?;
+            data.copy_from_slice(&registered);
             msg!("ML-DSA key registered");
             Ok(())
         }
