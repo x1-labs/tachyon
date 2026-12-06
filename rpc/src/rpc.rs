@@ -4365,8 +4365,29 @@ fn rpc_perf_sample_from_perf_sample(slot: u64, sample: PerfSample) -> RpcPerfSam
     }
 }
 
-const MAX_BASE58_SIZE: usize = 1683; // Golden, bump if PACKET_DATA_SIZE changes
-const MAX_BASE64_SIZE: usize = 1644; // Golden, bump if PACKET_DATA_SIZE changes
+// Worst-case (all 0xff) encodings of a `v1::MAX_TRANSACTION_SIZE` payload,
+// which is the largest thing any of the decode paths below accept.
+const MAX_BASE58_SIZE: usize = 5594; // Golden, bump if v1::MAX_TRANSACTION_SIZE changes
+const MAX_BASE64_SIZE: usize = 5464; // Golden, bump if v1::MAX_TRANSACTION_SIZE changes
+const MAX_RAW_SIZE: usize = solana_message::v1::MAX_TRANSACTION_SIZE;
+
+/// Maximum decoded size for a serialized transaction or message.
+///
+/// SIMD-0385 v1 transactions (and v1 messages) start with `V1_PREFIX`
+/// (0x81); legacy/v0 transactions start with the `short_vec` signature count
+/// (always < 0x80) and legacy/v0 messages with a byte that is never 0x81. v1
+/// payloads may be up to `v1::MAX_TRANSACTION_SIZE` (4096) bytes; everything
+/// else keeps the `PACKET_DATA_SIZE` (1232) limit. Whether v1 is actually
+/// enabled (`enable_tx_v1`) is enforced later by sanitization / the bank,
+/// exactly as on the TPU path.
+fn max_decoded_size(wire_output: &[u8]) -> usize {
+    if wire_output.first() == Some(&solana_message::v1::V1_PREFIX) {
+        solana_message::v1::MAX_TRANSACTION_SIZE
+    } else {
+        PACKET_DATA_SIZE
+    }
+}
+
 fn decode_and_deserialize<T>(
     encoded: String,
     encoding: TransactionBinaryEncoding,
@@ -4383,7 +4404,7 @@ where
                     type_name::<T>(),
                     encoded.len(),
                     MAX_BASE58_SIZE,
-                    PACKET_DATA_SIZE,
+                    MAX_RAW_SIZE,
                 )));
             }
             bs58::decode(encoded)
@@ -4398,7 +4419,7 @@ where
                     type_name::<T>(),
                     encoded.len(),
                     MAX_BASE64_SIZE,
-                    PACKET_DATA_SIZE,
+                    MAX_RAW_SIZE,
                 )));
             }
             BASE64_STANDARD
@@ -4406,12 +4427,13 @@ where
                 .map_err(|e| Error::invalid_params(format!("invalid base64 encoding: {e:?}")))?
         }
     };
-    if wire_output.len() > PACKET_DATA_SIZE {
+    let max_decoded_size = max_decoded_size(&wire_output);
+    if wire_output.len() > max_decoded_size {
         return Err(Error::invalid_params(format!(
             "decoded {} too large: {} bytes (max: {} bytes)",
             type_name::<T>(),
             wire_output.len(),
-            PACKET_DATA_SIZE
+            max_decoded_size
         )));
     }
 
@@ -9111,17 +9133,19 @@ pub mod tests {
 
     #[test]
     fn test_worst_case_encoded_tx_goldens() {
-        let ff_tx = vec![0xffu8; PACKET_DATA_SIZE];
+        let ff_tx = vec![0xffu8; MAX_RAW_SIZE];
         let tx58 = bs58::encode(&ff_tx).into_string();
         assert_eq!(tx58.len(), MAX_BASE58_SIZE);
         let tx64 = BASE64_STANDARD.encode(&ff_tx);
         assert_eq!(tx64.len(), MAX_BASE64_SIZE);
+        assert_eq!(MAX_RAW_SIZE, 4096);
     }
 
     #[test]
     fn test_decode_and_deserialize_too_large_payloads_fail() {
-        // +2 because +1 still fits in base64 encoded worst-case
-        let too_big = PACKET_DATA_SIZE + 2;
+        // +3 because +1 and +2 still fit in the base64 encoded worst-case
+        // (4096 % 3 == 1, so 4097 and 4098 bytes both encode to 5464 chars)
+        let too_big = MAX_RAW_SIZE + 3;
         let tx_ser = vec![0xffu8; too_big];
 
         let tx58 = bs58::encode(&tx_ser).into_string();
@@ -9131,7 +9155,7 @@ pub mod tests {
                 .unwrap_err(),
             Error::invalid_params(format!(
                 "base58 encoded solana_transaction::Transaction too large: {tx58_len} bytes (max: \
-                 encoded/raw {MAX_BASE58_SIZE}/{PACKET_DATA_SIZE})",
+                 encoded/raw {MAX_BASE58_SIZE}/{MAX_RAW_SIZE})",
             ))
         );
 
@@ -9142,29 +9166,64 @@ pub mod tests {
                 .unwrap_err(),
             Error::invalid_params(format!(
                 "base64 encoded solana_transaction::Transaction too large: {tx64_len} bytes (max: \
-                 encoded/raw {MAX_BASE64_SIZE}/{PACKET_DATA_SIZE})",
+                 encoded/raw {MAX_BASE64_SIZE}/{MAX_RAW_SIZE})",
             ))
         );
 
-        let too_big = PACKET_DATA_SIZE + 1;
-        let tx_ser = vec![0x00u8; too_big];
+        // Non-v1 payloads keep the PACKET_DATA_SIZE limit, whatever the first byte.
+        for first_byte in [0x00u8, 0x01, 0x7f, 0x80, 0xff] {
+            let too_big = PACKET_DATA_SIZE + 1;
+            let mut tx_ser = vec![0x00u8; too_big];
+            tx_ser[0] = first_byte;
+            let tx58 = bs58::encode(&tx_ser).into_string();
+            assert_eq!(
+                decode_and_deserialize::<Transaction>(tx58, TransactionBinaryEncoding::Base58)
+                    .unwrap_err(),
+                Error::invalid_params(format!(
+                    "decoded solana_transaction::Transaction too large: {too_big} bytes (max: \
+                     {PACKET_DATA_SIZE} bytes)"
+                ))
+            );
+
+            let tx64 = BASE64_STANDARD.encode(&tx_ser);
+            assert_eq!(
+                decode_and_deserialize::<Transaction>(tx64, TransactionBinaryEncoding::Base64)
+                    .unwrap_err(),
+                Error::invalid_params(format!(
+                    "decoded solana_transaction::Transaction too large: {too_big} bytes (max: \
+                     {PACKET_DATA_SIZE} bytes)"
+                ))
+            );
+        }
+
+        // v1 payloads (first byte V1_PREFIX) are capped at v1::MAX_TRANSACTION_SIZE.
+        // In base64 a 4097-byte payload still passes the encoded-length check
+        // and is caught by the decoded-size check; in base58 any 4097-byte
+        // payload starting with 0x81 is already over MAX_BASE58_SIZE.
+        let too_big = MAX_RAW_SIZE + 1;
+        let mut tx_ser = vec![0x00u8; too_big];
+        tx_ser[0] = solana_message::v1::V1_PREFIX;
+        assert_eq!(
+            decode_and_deserialize::<VersionedTransaction>(
+                BASE64_STANDARD.encode(&tx_ser),
+                TransactionBinaryEncoding::Base64
+            )
+            .unwrap_err(),
+            Error::invalid_params(format!(
+                "decoded {} too large: {too_big} bytes (max: {MAX_RAW_SIZE} bytes)",
+                type_name::<VersionedTransaction>(),
+            ))
+        );
         let tx58 = bs58::encode(&tx_ser).into_string();
+        let tx58_len = tx58.len();
+        assert!(tx58_len > MAX_BASE58_SIZE);
         assert_eq!(
-            decode_and_deserialize::<Transaction>(tx58, TransactionBinaryEncoding::Base58)
+            decode_and_deserialize::<VersionedTransaction>(tx58, TransactionBinaryEncoding::Base58)
                 .unwrap_err(),
             Error::invalid_params(format!(
-                "decoded solana_transaction::Transaction too large: {too_big} bytes (max: \
-                 {PACKET_DATA_SIZE} bytes)"
-            ))
-        );
-
-        let tx64 = BASE64_STANDARD.encode(&tx_ser);
-        assert_eq!(
-            decode_and_deserialize::<Transaction>(tx64, TransactionBinaryEncoding::Base64)
-                .unwrap_err(),
-            Error::invalid_params(format!(
-                "decoded solana_transaction::Transaction too large: {too_big} bytes (max: \
-                 {PACKET_DATA_SIZE} bytes)"
+                "base58 encoded {} too large: {tx58_len} bytes (max: encoded/raw \
+                 {MAX_BASE58_SIZE}/{MAX_RAW_SIZE})",
+                type_name::<VersionedTransaction>(),
             ))
         );
 
@@ -9205,6 +9264,89 @@ pub mod tests {
                     .to_string(),
             )
         );
+    }
+
+    /// Build a transaction of `version` with one instruction carrying
+    /// `data_len` bytes of data.
+    fn large_versioned_transaction(v1: bool, data_len: usize) -> VersionedTransaction {
+        let payer = Keypair::new();
+        let ix = Instruction::new_with_bytes(Pubkey::new_unique(), &vec![7u8; data_len], vec![]);
+        let blockhash = Hash::new_unique();
+        let message = if v1 {
+            VersionedMessage::V1(
+                solana_message::v1::Message::try_compile(&payer.pubkey(), &[ix], blockhash)
+                    .unwrap(),
+            )
+        } else {
+            VersionedMessage::Legacy(Message::new_with_blockhash(
+                &[ix],
+                Some(&payer.pubkey()),
+                &blockhash,
+            ))
+        };
+        VersionedTransaction::try_new(message, &[&payer]).unwrap()
+    }
+
+    #[test]
+    fn test_decode_and_deserialize_v1_transaction_up_to_4096_bytes() {
+        for data_len in [1_500, 3_000] {
+            // v1: accepted up to v1::MAX_TRANSACTION_SIZE in both encodings.
+            let tx = large_versioned_transaction(true, data_len);
+            let wire = wincode::serialize(&tx).unwrap();
+            assert!(wire.len() > PACKET_DATA_SIZE && wire.len() <= MAX_RAW_SIZE);
+            for encoded in [
+                (
+                    bs58::encode(&wire).into_string(),
+                    TransactionBinaryEncoding::Base58,
+                ),
+                (
+                    BASE64_STANDARD.encode(&wire),
+                    TransactionBinaryEncoding::Base64,
+                ),
+            ] {
+                let (decoded_wire, decoded) =
+                    decode_and_deserialize::<VersionedTransaction>(encoded.0, encoded.1).unwrap();
+                assert_eq!(decoded_wire, wire);
+                assert_eq!(decoded, tx);
+            }
+
+            // The v1 message alone (getFeeForMessage) is accepted as well.
+            let message_wire = wincode::serialize(&tx.message).unwrap();
+            let (_, message) = decode_and_deserialize::<VersionedMessage>(
+                BASE64_STANDARD.encode(&message_wire),
+                TransactionBinaryEncoding::Base64,
+            )
+            .unwrap();
+            assert_eq!(message, tx.message);
+
+            // The same payload as a legacy transaction is still capped at PACKET_DATA_SIZE.
+            let legacy = large_versioned_transaction(false, data_len);
+            let wire = wincode::serialize(&legacy).unwrap();
+            assert_eq!(
+                decode_and_deserialize::<VersionedTransaction>(
+                    BASE64_STANDARD.encode(&wire),
+                    TransactionBinaryEncoding::Base64
+                )
+                .unwrap_err(),
+                Error::invalid_params(format!(
+                    "decoded {} too large: {} bytes (max: {PACKET_DATA_SIZE} bytes)",
+                    type_name::<VersionedTransaction>(),
+                    wire.len(),
+                ))
+            );
+        }
+
+        // A v1 transaction over v1::MAX_TRANSACTION_SIZE is rejected.
+        let tx = large_versioned_transaction(true, MAX_RAW_SIZE);
+        let wire = wincode::serialize(&tx).unwrap();
+        assert!(wire.len() > MAX_RAW_SIZE);
+        let err = decode_and_deserialize::<VersionedTransaction>(
+            BASE64_STANDARD.encode(&wire),
+            TransactionBinaryEncoding::Base64,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidParams);
+        assert!(err.message.contains("too large"), "{}", err.message);
     }
 
     #[test]
