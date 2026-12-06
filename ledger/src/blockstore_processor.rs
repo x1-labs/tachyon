@@ -657,7 +657,10 @@ pub fn process_entries_for_tests(
         &replay_tx_thread_pool,
         validate_and_hash_transaction,
     )?;
-    unverified_signatures.verify()?;
+    unverified_signatures.verify(
+        bank.feature_set
+            .is_active(&agave_feature_set::enable_mldsa_accounts::id()),
+    )?;
 
     let mut entry_starting_index: usize = bank.transaction_count().try_into().unwrap();
     let mut batch_timing = BatchExecutionTiming::default();
@@ -1997,6 +2000,9 @@ fn confirm_slot_entries(
         }
     };
     let bank_id = bank.bank_id();
+    let mldsa_accounts_enabled = bank
+        .feature_set
+        .is_active(&agave_feature_set::enable_mldsa_accounts::id());
     if skip_verification {
         if let Some(replay_vote_sender) = replay_vote_sender {
             let message_hashes = unverified_signatures.vote_transaction_message_hashes();
@@ -2017,7 +2023,7 @@ fn confirm_slot_entries(
             move || {
                 let verification_start = Instant::now();
                 let error = unverified_signatures
-                    .verify()
+                    .verify(mldsa_accounts_enabled)
                     .map_err(BlockstoreProcessorError::from)
                     .err();
                 if let Some(err) = &error {
