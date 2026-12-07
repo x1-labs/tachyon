@@ -13322,7 +13322,7 @@ fn test_mldsa_native_account_fee_payer_and_transfer() {
     bank.activate_feature(&feature_set::enable_tx_v1::id());
     let auth_id = x1_mldsa_account::id();
 
-    let key = MlDsaAccountKeypair::from_seed(&[11u8; 32]);
+    let key = MlDsaAccountKeypair::from_seed_44(&[11u8; 32]);
     let address = key.address();
     let destination = Pubkey::new_unique();
     // Fund the ML-DSA address (an ordinary system account).
@@ -13542,7 +13542,7 @@ fn test_mldsa_native_account_transfer_with_tx_v1_8k_gate(enable_tx_v1_8k: bool) 
     assert!(bank.feature_set.is_active(&gate));
     assert_eq!(bank.feature_set.snapshot().enable_tx_v1_8k, enable_tx_v1_8k);
 
-    let key = MlDsaAccountKeypair::from_seed(&[12u8; 32]);
+    let key = MlDsaAccountKeypair::from_seed_44(&[12u8; 32]);
     let address = key.address();
     let destination = Pubkey::new_unique();
     bank.store_account(
@@ -13608,7 +13608,7 @@ fn test_mldsa_87_native_account_transfer(enable_mldsa_87: bool, enable_tx_v1_8k:
     );
 
     let key87 = MlDsaAccountKeypair::from_seed_87(&[87u8; 32]);
-    let key44 = MlDsaAccountKeypair::from_seed(&[87u8; 32]);
+    let key44 = MlDsaAccountKeypair::from_seed_44(&[87u8; 32]);
     assert_ne!(key87.address(), key44.address());
     let destination = Pubkey::new_unique();
     for key in [&key87, &key44] {

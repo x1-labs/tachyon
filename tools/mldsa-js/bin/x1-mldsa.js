@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Minimal JS counterpart of `mldsa-cli` (same key file format, same txs).
-//   x1-mldsa keygen --out FILE [--param 44|65|87]   (native accounts: 44 or 87; vault: 44)
+//   x1-mldsa keygen --out FILE [--param 87|44|65]   (default 87; native accounts: 44 or 87)
 //   x1-mldsa addresses --key FILE
 //   x1-mldsa verify-send --url URL --key FILE --payer FILE [--msg-hex HEX] [--dry-run]
 //   x1-mldsa account-transfer --url URL --key FILE --to PUBKEY --lamports N [--dry-run]
@@ -8,7 +8,7 @@
 //   x1-mldsa hybrid-send --url URL --key FILE --payer FILE --ed25519 FILE --msg-hex HEX [--dry-run]
 import { createHash } from 'node:crypto';
 import {
-  MlDsaKeypair, readKeyFile, writeKeyFile, readSolanaKeypair, fromHex, bs58decode,
+  MlDsaKeypair, DEFAULT_PARAMETER_SET, readKeyFile, writeKeyFile, readSolanaKeypair, fromHex, bs58decode,
   buildVerifyTx, buildHybridTx, buildNativeTransferTx, Rpc, toBase64, needsTxV1_8k, MAX_V1_TX_SIZE,
 } from '../src/index.js';
 
@@ -46,18 +46,16 @@ async function send(build) {
 try {
   switch (cmd) {
     case 'keygen': {
-      const kp = MlDsaKeypair.generate(Number(args.param ?? 44));
+      const kp = MlDsaKeypair.generate(Number(args.param ?? DEFAULT_PARAMETER_SET));
       await writeKeyFile(need('out'), kp, { force: !!args.force });
-      const is44 = kp.parameterSet === 44;
       const native = NATIVE_PARAMETER_SETS.includes(kp.parameterSet) ? kp.nativeAddress() : null;
-      console.log(JSON.stringify({ out: args.out, vault: is44 ? kp.vaultAddress().address : null, native }));
+      console.log(JSON.stringify({ out: args.out, parameterSet: kp.parameterSet, native }));
       break;
     }
     case 'addresses': {
       const kp = await readKeyFile(need('key'));
-      const v = kp.parameterSet === 44 ? kp.vaultAddress() : null;
       const native = NATIVE_PARAMETER_SETS.includes(kp.parameterSet) ? kp.nativeAddress() : null;
-      console.log(JSON.stringify({ parameterSet: kp.parameterSet, vault: v?.address ?? null, bump: v?.bump ?? null, native }));
+      console.log(JSON.stringify({ parameterSet: kp.parameterSet, native }));
       break;
     }
     case 'verify-send': {

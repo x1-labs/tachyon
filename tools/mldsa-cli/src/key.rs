@@ -10,7 +10,7 @@
 //! {
 //!   "kind": "x1-mldsa-key",
 //!   "version": 1,
-//!   "parameter_set": 44,
+//!   "parameter_set": 87,
 //!   "seed": "<64 hex chars>",
 //!   "public_key": "<hex, informational; checked on load>"
 //! }
@@ -25,6 +25,15 @@ use {
     std::{fs, io::Write, path::Path},
     x1_mldsa_program::MlDsaParameterSet,
 };
+
+/// Signing contexts reserved for protocol use: the precompile, the syscall
+/// and this client refuse to sign or verify arbitrary messages with them.
+pub const RESERVED_SIGNING_CONTEXTS: &[&[u8]] = &[b"x1-mldsa-account-v1"];
+
+/// Whether `context` is a reserved protocol signing context.
+pub fn is_reserved_signing_context(context: &[u8]) -> bool {
+    RESERVED_SIGNING_CONTEXTS.contains(&context)
+}
 
 /// Key file `kind` marker.
 pub const KEY_FILE_KIND: &str = "x1-mldsa-key";
@@ -97,7 +106,21 @@ impl MlDsaKeypair {
     /// Pure ML-DSA signature (FIPS 204 Alg. 2, deterministic variant) over
     /// `message` with context string `context` (0..=255 bytes). This is
     /// exactly what the precompile verifies.
+    ///
+    /// Refuses the reserved protocol contexts ([`RESERVED_SIGNING_CONTEXTS`]):
+    /// a signature with the native-account context is only ever produced
+    /// over a v1 signing payload, by the native transaction builder.
     pub fn sign(&self, message: &[u8], context: &[u8]) -> Result<Vec<u8>> {
+        anyhow::ensure!(
+            !is_reserved_signing_context(context),
+            "context {:?} is reserved for native-account transactions",
+            String::from_utf8_lossy(context)
+        );
+        self.sign_any_context(message, context)
+    }
+
+    /// [`Self::sign`] without the reserved-context check (native builder).
+    pub(crate) fn sign_any_context(&self, message: &[u8], context: &[u8]) -> Result<Vec<u8>> {
         let err = |e| anyhow!("ML-DSA signing failed: {e}");
         Ok(match &self.inner {
             Inner::P44(k) => k
@@ -276,6 +299,10 @@ mod tests {
         assert_eq!(a.public_key(), b.public_key());
         assert_ne!(a.public_key(), c.public_key());
         assert_eq!(a.sign(b"m", b"").unwrap(), b.sign(b"m", b"").unwrap());
+        // The native-account context is reserved.
+        let err = a.sign(b"m", b"x1-mldsa-account-v1").unwrap_err();
+        assert!(err.to_string().contains("reserved"), "{err}");
+        assert!(a.sign_any_context(b"m", b"x1-mldsa-account-v1").is_ok());
     }
 
     /// Known-answer value shared with the JS SDK test (`ts/test`): the first

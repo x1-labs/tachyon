@@ -27,7 +27,7 @@ fn check_with(
 }
 
 fn transfer_tx() -> (MlDsaAccountKeypair, VersionedTransaction) {
-    let key = MlDsaAccountKeypair::from_seed(&SEED);
+    let key = MlDsaAccountKeypair::from_seed_44(&SEED);
     let tx = transfer(&key, &Pubkey::new_unique(), 1_000, bh()).unwrap();
     (key, tx)
 }
@@ -83,7 +83,7 @@ fn legacy_v1_address(public_key: &[u8]) -> Pubkey {
 
 #[test]
 fn test_derive_address() {
-    let key = MlDsaAccountKeypair::from_seed(&SEED);
+    let key = MlDsaAccountKeypair::from_seed_44(&SEED);
     assert_eq!(key.public_key().len(), MLDSA_44_PUBLIC_KEY_SIZE);
     let (address, bump) = derive_address(PARAMETER_SET_MLDSA_44, key.public_key()).unwrap();
     // spec: first bump from 255 down whose digest is off the curve
@@ -113,7 +113,7 @@ fn test_derived_addresses_are_off_curve() {
     let mut below_255 = 0;
     let mut legacy_on_curve = 0;
     for i in 0..1000 {
-        let key = MlDsaAccountKeypair::from_seed(&seed_for(i));
+        let key = MlDsaAccountKeypair::from_seed_44(&seed_for(i));
         let (address, bump) = derive_address(44, key.public_key()).unwrap();
         assert!(!address.is_on_curve(), "key {i}");
         below_255 += usize::from(bump < 255);
@@ -147,7 +147,7 @@ fn test_address_v2_vectors() {
             .collect::<Vec<_>>()
             .try_into()
             .unwrap();
-        let key = MlDsaAccountKeypair::from_seed(&seed);
+        let key = MlDsaAccountKeypair::from_seed_44(&seed);
         let pk_sha256 = solana_sha256_hasher::hash(key.public_key()).to_bytes();
         let pk_sha256_hex: String = pk_sha256.iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(v["pk_sha256"].as_str().unwrap(), pk_sha256_hex);
@@ -169,7 +169,7 @@ fn print_address_v2_vectors() {
     while out.len() < 10 || low < 3 {
         let seed = seed_for(i);
         i += 1;
-        let key = MlDsaAccountKeypair::from_seed(&seed);
+        let key = MlDsaAccountKeypair::from_seed_44(&seed);
         let (address, bump) = derive_address(44, key.public_key()).unwrap();
         if out.len() >= 10 && bump == 255 {
             continue;
@@ -197,7 +197,7 @@ fn test_on_curve_address_rejected_as_signer() {
     // Find a key whose legacy (v1) address is on the curve, i.e. a valid
     // Ed25519 public key, and sign a transaction for it with the ML-DSA key.
     let (key, legacy) = (0..)
-        .map(|i| MlDsaAccountKeypair::from_seed(&seed_for(i)))
+        .map(|i| MlDsaAccountKeypair::from_seed_44(&seed_for(i)))
         .map(|key| {
             let legacy = legacy_v1_address(key.public_key());
             (key, legacy)
@@ -241,8 +241,8 @@ fn test_on_curve_address_rejected_as_signer() {
 /// transaction. Two entries are therefore rejected outright.
 #[test]
 fn test_two_mldsa_signers_rejected() {
-    let a = MlDsaAccountKeypair::from_seed(&seed_for(1));
-    let b = MlDsaAccountKeypair::from_seed(&seed_for(2));
+    let a = MlDsaAccountKeypair::from_seed_44(&seed_for(1));
+    let b = MlDsaAccountKeypair::from_seed_44(&seed_for(2));
     let mut data = vec![2u8, AUTH_VERSION];
     for (index, key) in [(0u8, &a), (1u8, &b)] {
         data.extend_from_slice(&[index, SCHEME_MLDSA_44]);
@@ -266,8 +266,8 @@ fn test_two_mldsa_signers_rejected() {
     let unsigned = VersionedMessage::V1(message.clone()).serialize();
     // Build the payload by hand (signing_payload itself now rejects 2 entries).
     let payload = unsigned.clone();
-    let sig_a = a.sign(&payload);
-    let sig_b = b.sign(&payload);
+    let sig_a = a.sign_payload_unchecked(&payload);
+    let sig_b = b.sign_payload_unchecked(&payload);
     let entry_sig = |i: usize| {
         let start = AUTH_HEADER_SIZE + i * AUTH_ENTRY_SIZE + AUTH_ENTRY_SIGNATURE_OFFSET;
         start..start + MLDSA_44_SIGNATURE_SIZE
@@ -324,7 +324,7 @@ fn test_structural_checks_before_signature_verification() {
     // ML-DSA payer with an invalid ML-DSA signature (tampered message) and an
     // Ed25519 co-signer slot. Cheap failures must be reported before the
     // expensive ML-DSA check runs.
-    let key = MlDsaAccountKeypair::from_seed(&SEED);
+    let key = MlDsaAccountKeypair::from_seed_44(&SEED);
     let cosigner = Keypair::new();
     let ix = Instruction::new_with_bytes(
         Pubkey::new_unique(),
@@ -419,7 +419,7 @@ fn test_tampered_signature_rejected() {
 #[test]
 fn test_wrong_public_key_rejected() {
     let (_, mut tx) = transfer_tx();
-    let other = MlDsaAccountKeypair::from_seed(&[1u8; 32]);
+    let other = MlDsaAccountKeypair::from_seed_44(&[1u8; 32]);
     auth_data_mut(&mut tx)[4..4 + MLDSA_44_PUBLIC_KEY_SIZE].copy_from_slice(other.public_key());
     assert_eq!(check(&tx, true), Err(SignerVerifyError::AddressMismatch(0)));
 }
@@ -427,15 +427,15 @@ fn test_wrong_public_key_rejected() {
 #[test]
 fn test_signature_by_other_key_rejected() {
     // A key signs a message that names someone else's address as fee payer.
-    let victim = MlDsaAccountKeypair::from_seed(&SEED);
-    let attacker = MlDsaAccountKeypair::from_seed(&[9u8; 32]);
+    let victim = MlDsaAccountKeypair::from_seed_44(&SEED);
+    let attacker = MlDsaAccountKeypair::from_seed_44(&[9u8; 32]);
     let (_, mut tx) = transfer_tx();
     let unsigned = {
         let mut t = tx.clone();
         auth_data_mut(&mut t)[AUTH_HEADER_SIZE + AUTH_ENTRY_SIGNATURE_OFFSET..].fill(0);
         t.message.serialize()
     };
-    let sig = attacker.sign(&signing_payload(&unsigned).unwrap());
+    let sig = attacker.sign(&signing_payload(&unsigned).unwrap()).unwrap();
     auth_data_mut(&mut tx)[AUTH_HEADER_SIZE + AUTH_ENTRY_SIGNATURE_OFFSET..].copy_from_slice(&sig);
     resign_slot(&mut tx);
     assert_eq!(tx.message.static_account_keys()[0], victim.address());
@@ -509,7 +509,7 @@ fn test_marker_slot_without_auth_instruction() {
 
 #[test]
 fn test_duplicate_auth_instruction_rejected() {
-    let key = MlDsaAccountKeypair::from_seed(&SEED);
+    let key = MlDsaAccountKeypair::from_seed_44(&SEED);
     // a second (unsigned) auth instruction inside the user instructions; it is
     // too large to fit with the real one, so just check the scanner logic on
     // a message containing two small auth instructions.
@@ -529,7 +529,7 @@ fn test_duplicate_auth_instruction_rejected() {
 
 #[test]
 fn test_mldsa_payer_with_ed25519_cosigner() {
-    let key = MlDsaAccountKeypair::from_seed(&SEED);
+    let key = MlDsaAccountKeypair::from_seed_44(&SEED);
     let cosigner = Keypair::new();
     let ix = Instruction::new_with_bytes(
         Pubkey::new_unique(),
@@ -576,7 +576,7 @@ fn test_scanner_matches_compiled_message() {
     longer.push(0);
     assert!(scan_v1_instructions(&longer).is_none());
     // config words are skipped correctly
-    let key = MlDsaAccountKeypair::from_seed(&SEED);
+    let key = MlDsaAccountKeypair::from_seed_44(&SEED);
     let with_config = build_v1_transaction(
         &key,
         &[],
@@ -602,7 +602,7 @@ fn test_num_signatures_in_auth_data() {
 #[test]
 fn test_deterministic_signature() {
     let (_, a) = transfer_tx();
-    let key = MlDsaAccountKeypair::from_seed(&SEED);
+    let key = MlDsaAccountKeypair::from_seed_44(&SEED);
     let b = transfer(
         &key,
         &a.message.static_account_keys()[1],
@@ -712,7 +712,7 @@ fn test_address_v2_vectors_87() {
         // same seed, different level: different address
         assert_ne!(v["address"], a["address"]);
         assert_eq!(
-            MlDsaAccountKeypair::from_seed(&seed).address().to_string(),
+            MlDsaAccountKeypair::from_seed_44(&seed).address().to_string(),
             a["address"].as_str().unwrap()
         );
         // the parameter byte alone separates the domains
@@ -824,7 +824,7 @@ fn test_wrong_key_87_rejected() {
 /// A key of one level can never authorize an account of the other level.
 #[test]
 fn test_wrong_level_rejected() {
-    let k44 = MlDsaAccountKeypair::from_seed(&SEED);
+    let k44 = MlDsaAccountKeypair::from_seed_44(&SEED);
     let k87 = MlDsaAccountKeypair::from_seed_87(&SEED);
     assert_ne!(k44.address(), k87.address());
     // -87 key signing for the -44 account (and vice versa)
@@ -866,10 +866,10 @@ fn test_wrong_level_rejected() {
 
     // a -44 signature (right size for -44 only) cannot verify under a -87 key
     let payload = b"payload";
-    let sig44 = k44.sign(payload);
+    let sig44 = k44.sign_payload_unchecked(payload);
     assert!(verify_mldsa_44(k44.public_key(), payload, &sig44));
     assert!(!verify_mldsa_87(k87.public_key(), payload, &sig44));
-    let sig87 = k87.sign(payload);
+    let sig87 = k87.sign_payload_unchecked(payload);
     assert!(verify_mldsa_87(k87.public_key(), payload, &sig87));
     assert!(!verify_mldsa_44(k44.public_key(), payload, &sig87));
     assert!(!verify_mldsa(
@@ -1001,4 +1001,44 @@ fn test_auth_signature_count_per_level() {
     assert_eq!(c44.add_auth_data(&a87), c44);
     assert_eq!(c87.add_auth_data(&a44), c87);
     assert_eq!(c87.add_auth_data(&a87), c87);
+}
+
+/// ML-DSA-87 is the default parameter set of the Rust SDK; ML-DSA-44 is an
+/// explicit option.
+#[test]
+fn default_key_is_ml_dsa_87() {
+    let k = MlDsaAccountKeypair::from_seed(&SEED);
+    assert_eq!(k.parameter_set(), PARAMETER_SET_MLDSA_87);
+    assert_eq!(k.scheme(), SCHEME_MLDSA_87);
+    assert_eq!(k.public_key(), MlDsaAccountKeypair::from_seed_87(&SEED).public_key());
+    let k44 = MlDsaAccountKeypair::from_seed_44(&SEED);
+    assert_eq!(k44.parameter_set(), PARAMETER_SET_MLDSA_44);
+    assert_ne!(k.address(), k44.address());
+}
+
+/// `sign` only signs v1 signing payloads: the reserved native-account
+/// context can never be applied to arbitrary bytes through the SDK.
+#[test]
+fn sign_refuses_anything_but_a_signing_payload() {
+    for key in [
+        MlDsaAccountKeypair::from_seed(&SEED),
+        MlDsaAccountKeypair::from_seed_44(&SEED),
+    ] {
+        assert!(key.sign(b"arbitrary message").is_err());
+        assert!(key.sign(&[]).is_err());
+        let dest = Pubkey::new_unique();
+        let blockhash = bh();
+        let tx = transfer(&key, &dest, 1, blockhash).unwrap();
+        let signed = tx.message.serialize();
+        // A signed message (non-zero auth signature) is not a payload.
+        assert!(key.sign(&signed).is_err());
+        let payload = signing_payload(&signed).unwrap();
+        let sig = key.sign(&payload).unwrap();
+        // Deterministic: the same payload always gives the same signature.
+        assert_eq!(sig, key.sign(&payload).unwrap());
+        assert!(verify_mldsa(key.scheme(), key.public_key(), &payload, &sig));
+        // Building the same transaction twice gives identical bytes.
+        let again = transfer(&key, &dest, 1, blockhash).unwrap();
+        assert_eq!(again.signatures[0], tx.signatures[0]);
+    }
 }

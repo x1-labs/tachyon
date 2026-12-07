@@ -684,7 +684,7 @@ mod tests {
     /// Native ML-DSA transfer (signature is not checked here).
     fn mldsa_account_tx() -> RuntimeTransaction<SanitizedTransaction> {
         use x1_mldsa_account::builder::{MlDsaAccountKeypair, transfer};
-        let key = MlDsaAccountKeypair::from_seed(&[5u8; 32]);
+        let key = MlDsaAccountKeypair::from_seed_44(&[5u8; 32]);
         runtime_tx(transfer(&key, &Pubkey::new_unique(), 1, Hash::new_unique()).unwrap())
     }
 
@@ -768,7 +768,7 @@ mod tests {
         // as sent to simulateTransaction with sigVerify=false) is not
         // rejected just for being unsigned.
         use x1_mldsa_account::builder::{MlDsaAccountKeypair, transfer};
-        let key = MlDsaAccountKeypair::from_seed(&[6u8; 32]);
+        let key = MlDsaAccountKeypair::from_seed_44(&[6u8; 32]);
         let mut unsigned = transfer(&key, &Pubkey::new_unique(), 1, Hash::new_unique()).unwrap();
         unsigned.signatures[0] = Signature::default();
         let unsigned = runtime_tx(unsigned);

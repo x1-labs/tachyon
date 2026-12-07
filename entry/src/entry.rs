@@ -894,7 +894,7 @@ mod tests {
     fn test_validate_and_hash_mldsa_signer_transactions() {
         let thread_pool = ThreadPoolBuilder::new().build().unwrap();
         let zero = Hash::default();
-        let key = x1_mldsa_account::builder::MlDsaAccountKeypair::from_seed(&[3u8; 32]);
+        let key = x1_mldsa_account::builder::MlDsaAccountKeypair::from_seed_44(&[3u8; 32]);
         let tx = x1_mldsa_account::builder::transfer(
             &key,
             &solana_pubkey::Pubkey::new_unique(),

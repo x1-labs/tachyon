@@ -205,7 +205,7 @@ pub fn build_transaction(
 
     // Signature bytes are still zero, so this is exactly the signing payload.
     let payload = VersionedMessage::V1(message.clone()).serialize();
-    let mldsa_signature = key.sign(&payload, SIGNING_CONTEXT)?;
+    let mldsa_signature = key.sign_any_context(&payload, SIGNING_CONTEXT)?;
     let start = AUTH_HEADER_SIZE + 2 + parameter_set.public_key_size();
     message.instructions[auth_index].data[start..start + parameter_set.signature_size()]
         .copy_from_slice(&mldsa_signature);
@@ -700,7 +700,7 @@ mod tests {
         let mut zeroed = m.clone();
         zeroed.instructions[ai].data[2596..].fill(0);
         let payload = VersionedMessage::V1(zeroed).serialize();
-        let sig44 = k44.sign(&payload, SIGNING_CONTEXT).unwrap();
+        let sig44 = k44.sign_any_context(&payload, SIGNING_CONTEXT).unwrap();
         let err = with_data(
             &|d| {
                 d[2596..].fill(0);

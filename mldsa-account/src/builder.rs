@@ -1,9 +1,9 @@
-//! Client-side helpers: ML-DSA-44 / ML-DSA-87 account keys and v1
+//! Client-side helpers: ML-DSA-87 (default) / ML-DSA-44 account keys and v1
 //! transaction building.
 //!
 //! ```ignore
-//! let key = MlDsaAccountKeypair::from_seed(&seed); // ML-DSA-44
-//! let key87 = MlDsaAccountKeypair::from_seed_87(&seed); // ML-DSA-87
+//! let key = MlDsaAccountKeypair::from_seed(&seed); // ML-DSA-87 (default)
+//! let key44 = MlDsaAccountKeypair::from_seed_44(&seed); // ML-DSA-44 (explicit)
 //! let tx = builder::transfer(&key, &destination, lamports, recent_blockhash)?;
 //! // send `tx` with RpcClient::send_transaction (v1 / wincode path)
 //! ```
@@ -38,8 +38,15 @@ pub struct MlDsaAccountKeypair {
 }
 
 impl MlDsaAccountKeypair {
-    /// Derive an ML-DSA-44 key pair from its 32-byte FIPS 204 seed (`xi`).
+    /// Derive a key pair of the default parameter set, ML-DSA-87, from its
+    /// 32-byte FIPS 204 seed (`xi`). Same as [`Self::from_seed_87`].
     pub fn from_seed(seed: &[u8; 32]) -> Self {
+        Self::from_seed_87(seed)
+    }
+
+    /// Derive an ML-DSA-44 key pair from its 32-byte FIPS 204 seed (`xi`).
+    /// ML-DSA-44 is supported as an explicit option; ML-DSA-87 is the default.
+    pub fn from_seed_44(seed: &[u8; 32]) -> Self {
         let signing_key = SigningKey::<MlDsa44>::from_seed(&(*seed).into());
         let public_key = signing_key.as_ref().to_bytes().to_vec();
         debug_assert_eq!(public_key.len(), MLDSA_44_PUBLIC_KEY_SIZE);
@@ -68,7 +75,7 @@ impl MlDsaAccountKeypair {
     /// other parameter set (ML-DSA-65 is not supported for accounts).
     pub fn from_seed_with_parameter_set(parameter_set: u8, seed: &[u8; 32]) -> Option<Self> {
         match parameter_set {
-            PARAMETER_SET_MLDSA_44 => Some(Self::from_seed(seed)),
+            PARAMETER_SET_MLDSA_44 => Some(Self::from_seed_44(seed)),
             PARAMETER_SET_MLDSA_87 => Some(Self::from_seed_87(seed)),
             _ => None,
         }
@@ -115,8 +122,28 @@ impl MlDsaAccountKeypair {
             .0
     }
 
-    /// Deterministic ML-DSA signature with the native-account context.
-    pub fn sign(&self, payload: &[u8]) -> Vec<u8> {
+    /// Deterministic ML-DSA signature with the native-account context
+    /// (`x1-mldsa-account-v1`, reserved for native-account transactions).
+    ///
+    /// Only signs a v1 signing payload: a serialized v1 message with exactly
+    /// one auth instruction whose signatures are all zero (what
+    /// [`signing_payload`] returns). Anything else is refused, so the key can
+    /// never be used to produce a reserved-context signature over arbitrary
+    /// bytes. Signing is deterministic: the same payload always gives the
+    /// same signature (resend a transaction, never re-sign it).
+    pub fn sign(&self, payload: &[u8]) -> Result<Vec<u8>, BuildError> {
+        match signing_payload(payload) {
+            Ok(expected) if expected == payload => Ok(self.sign_payload_unchecked(payload)),
+            Ok(_) => Err(BuildError::Sign(
+                "not a signing payload: auth entry signatures are not zero".into(),
+            )),
+            Err(e) => Err(BuildError::Sign(format!("not a v1 signing payload: {e}"))),
+        }
+    }
+
+    /// Signs any bytes with the reserved context. Crate-internal: negative
+    /// tests use it to build malformed transactions.
+    pub(crate) fn sign_payload_unchecked(&self, payload: &[u8]) -> Vec<u8> {
         const MSG: &str = "context is shorter than 256 bytes";
         match &self.signing_key {
             Inner::P44(key) => key
@@ -164,7 +191,8 @@ impl fmt::Display for BuildError {
 
 impl std::error::Error for BuildError {}
 
-/// ML-DSA-44 auth instruction with one entry whose signature is still zero.
+/// ML-DSA-44 auth instruction with one entry whose signature is still zero
+/// (use [`new_unsigned_auth_instruction_for_scheme`] for ML-DSA-87).
 pub fn new_unsigned_auth_instruction(signer_index: u8, public_key: &[u8]) -> Instruction {
     new_unsigned_auth_instruction_for_scheme(signer_index, SCHEME_MLDSA_44, public_key)
 }
@@ -244,7 +272,7 @@ pub(crate) fn build_v1_transaction_for_address(
 
     let unsigned = VersionedMessage::V1(message.clone()).serialize();
     let payload = signing_payload(&unsigned).map_err(|e| BuildError::Sign(e.to_string()))?;
-    let mldsa_signature = payer.sign(&payload);
+    let mldsa_signature = payer.sign(&payload)?;
     let start = AUTH_HEADER_SIZE
         .saturating_add(2)
         .saturating_add(payer.public_key().len());

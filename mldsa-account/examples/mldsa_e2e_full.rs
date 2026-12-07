@@ -48,6 +48,21 @@ use {
 };
 
 const XNT: u64 = 1_000_000_000;
+
+/// Signs bytes that are not a canonical signing payload (the wrong-level
+/// negative case), which `MlDsaAccountKeypair::sign` refuses.
+fn sign_raw(signer: &MlDsaAccountKeypair, payload: &[u8]) -> Vec<u8> {
+    use ml_dsa::{MlDsa44, MlDsa87, SigningKey};
+    let seed = (*signer.seed()).into();
+    let ctx = x1_mldsa_account::SIGNING_CONTEXT;
+    if signer.parameter_set() == 44 {
+        let k = SigningKey::<MlDsa44>::from_seed(&seed);
+        k.expanded_key().sign_deterministic(payload, ctx).unwrap().encode().to_vec()
+    } else {
+        let k = SigningKey::<MlDsa87>::from_seed(&seed);
+        k.expanded_key().sign_deterministic(payload, ctx).unwrap().encode().to_vec()
+    }
+}
 const LEVELS: [u8; 2] = [44, 87];
 
 fn arg(args: &[String], name: &str) -> String {
@@ -160,7 +175,9 @@ fn build_custom(
     // A structurally wrong entry (wrong-level case) has no defined payload;
     // its signature bytes are still zero, so sign the unsigned message.
     let payload = signing_payload(&unsigned).unwrap_or_else(|_| unsigned.clone());
-    let sig = signer.sign(&payload);
+    let sig = signer
+        .sign(&payload)
+        .unwrap_or_else(|_| sign_raw(signer, &payload));
     let start = AUTH_HEADER_SIZE + 2 + auth_pk.len();
     let data = &mut message.instructions[auth_index].data;
     let n = sig.len().min(data.len() - start);

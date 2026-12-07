@@ -2207,7 +2207,7 @@ mod tests {
         };
         let to = Pubkey::new_unique();
         let tx44 = transfer(
-            &MlDsaAccountKeypair::from_seed(&[1; 32]),
+            &MlDsaAccountKeypair::from_seed_44(&[1; 32]),
             &to,
             1,
             Hash::default(),

@@ -1,7 +1,7 @@
 {
   "name": "x1-mldsa-sdk",
   "version": "0.1.0",
-  "description": "ML-DSA (FIPS 204) keys, X1 address derivation and v1 transaction builders for the X1 ML-DSA precompile, vault and native accounts",
+  "description": "ML-DSA (FIPS 204) keys, X1 address derivation and v1 transaction builders for the X1 ML-DSA precompile and native accounts",
   "type": "module",
   "main": "src/index.js",
   "types": "src/index.d.ts",

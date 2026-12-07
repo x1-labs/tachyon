@@ -9588,7 +9588,7 @@ pub mod tests {
 
     #[test]
     fn test_verify_transaction_signatures_mldsa_signer() {
-        let key = x1_mldsa_account::builder::MlDsaAccountKeypair::from_seed(&[8u8; 32]);
+        let key = x1_mldsa_account::builder::MlDsaAccountKeypair::from_seed_44(&[8u8; 32]);
         let tx =
             x1_mldsa_account::builder::transfer(&key, &Pubkey::new_unique(), 5, Hash::default())
                 .unwrap();
@@ -9648,7 +9648,7 @@ pub mod tests {
         assert_eq!(err.code, ErrorCode::InvalidParams);
         assert!(err.message.contains("enable_mldsa_87"), "{}", err.message);
         // ML-DSA-44 is not affected by enable_mldsa_87
-        let key44 = x1_mldsa_account::builder::MlDsaAccountKeypair::from_seed(&[8u8; 32]);
+        let key44 = x1_mldsa_account::builder::MlDsaAccountKeypair::from_seed_44(&[8u8; 32]);
         let tx44 =
             x1_mldsa_account::builder::transfer(&key44, &Pubkey::new_unique(), 5, Hash::default())
                 .unwrap();

@@ -1,8 +1,9 @@
-// x1-mldsa-sdk: ML-DSA (FIPS 204) keys, X1 address derivation, vault
-// message packing and SIMD-0385 v1 transaction builders.
+// x1-mldsa-sdk: ML-DSA (FIPS 204) keys, X1 native-account address
+// derivation, precompile instruction builders and SIMD-0385 v1 transaction
+// builders.
 //
-// Layouts follow notes/INTERFACES.md of the X1 ML-DSA effort and are
-// byte-for-byte cross-checked against the Rust `mldsa-cli` (see test/).
+// Layouts follow docs/mldsa/native-accounts.md and docs/mldsa/DESIGN.md and
+// are byte-for-byte cross-checked against the Rust `mldsa-cli` (see test/).
 
 import { ml_dsa44, ml_dsa65, ml_dsa87 } from '@noble/post-quantum/ml-dsa.js';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -12,7 +13,6 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 
 export const MLDSA_PROGRAM_ID = 'MLDSASigVerify11111111111111111111111111111';
 export const ED25519_PROGRAM_ID = 'Ed25519SigVerify111111111111111111111111111';
-export const VAULT_PROGRAM_ID = 'BRh9YB57t4HBQtUnyd8F1B24TLXVziexFdeoMnQ88cJm';
 export const SYSTEM_PROGRAM_ID = '11111111111111111111111111111111';
 export const ENABLE_MLDSA_ACCOUNTS_FEATURE = 'A27ygqEhsViuDE3TA6QzCsudfxawNsjTfoRuJpn8Pjmo';
 // Feature ids as declared in feature-set (#66 ff44cde rotated the ML-DSA fee-model and syscall keys;
@@ -23,35 +23,10 @@ export const ENABLE_MLDSA_87_FEATURE = 'CHeGhZ2gGUW8hM9LMbvpQ8nRrLpF7C9MVUBZ8DfT
 /** Raises the v1 transaction cap from 4096 to 8192 bytes (every native ML-DSA-87 tx needs it). */
 export const ENABLE_TX_V1_8K_FEATURE = 'CE7PWvRGpgFB3gRrYsCz1JC7uUii5BUXrX9pYqZJS9Jg';
 
-export const VAULT_SEED_PREFIX = utf8('mldsa-vault');
 export const NATIVE_ADDRESS_DOMAIN = utf8('x1-mldsa-account-v2');
-export const VAULT_MESSAGE_DOMAIN = utf8('x1-mldsa-vault-v3');
-export const VAULT_CLUSTER_DOMAIN = utf8('x1-mldsa-vault-cluster');
-export const VAULT_ACCOUNT_VERSION = 3;
-/** Default signature lifetime in slots (valid_until_slot = current slot + 150, about a minute). */
-export const DEFAULT_VALID_FOR_SLOTS = 150;
-/**
- * Longest validity window the program accepts (C round 5): validUntilSlot may
- * be at most this many slots after the current slot (else Custom 19
- * ValidityTooLong). Clients apply the same bound before signing.
- */
-export const MAX_VALIDITY_SLOTS = 216_000;
-
-/**
- * The program's (and C's client's) rule: currentSlot <= validUntilSlot <=
- * currentSlot + MAX_VALIDITY_SLOTS. Accepts numbers or BigInts. The current
- * slot normally comes from the RPC, so this bounds the window's length, not
- * its start; pass an independent upper bound (maxValidUntilSlot) if you have one.
- */
-export function validityWindowOk(currentSlot, validUntilSlot) {
-  const s = BigInt(currentSlot);
-  const v = BigInt(validUntilSlot);
-  return v >= s && v - s <= BigInt(MAX_VALIDITY_SLOTS);
-}
-/** Slots the new key has to confirm a rotation before anyone may send RevertRotate. */
-export const ROTATION_CONFIRM_SLOTS = 216_000;
-export const KNOWN_CLUSTERS = Object.freeze(['x1-localnet', 'x1-devnet', 'x1-testnet', 'x1-mainnet']);
 export const KEY_FILE_KIND = 'x1-mldsa-key';
+/** Default parameter set for new keys and the CLI: ML-DSA-87. ML-DSA-44 stays supported explicitly. */
+export const DEFAULT_PARAMETER_SET = 87;
 
 export const V1_PREFIX = 0x81;
 /** v1 transaction size limit without `enable_tx_v1_8k`. */
@@ -65,14 +40,6 @@ export const PARAMETER_SETS = Object.freeze({
   44: { publicKeySize: 1312, signatureSize: 2420, impl: ml_dsa44 },
   65: { publicKeySize: 1952, signatureSize: 3309, impl: ml_dsa65 },
   87: { publicKeySize: 2592, signatureSize: 4627, impl: ml_dsa87 },
-});
-
-export const VaultActionTag = Object.freeze({
-  Transfer: 0x01,
-  TransferToken: 0x02,
-  RotateKey: 0x03,
-  SetPolicy: 0x04,
-  Cancel: 0x06,
 });
 
 // ------------------------------------------------------------------ helpers
@@ -231,7 +198,8 @@ export class MlDsaKeypair {
     Object.defineProperty(this, 'secretKey', { value: secretKey, enumerable: false });
   }
 
-  static generate(parameterSet = 44) {
+  /** New random key pair. ML-DSA-87 by default; pass 44 for ML-DSA-44. */
+  static generate(parameterSet = DEFAULT_PARAMETER_SET) {
     return new MlDsaKeypair(parameterSet, crypto.getRandomValues(new Uint8Array(32)));
   }
 
@@ -261,25 +229,46 @@ export class MlDsaKeypair {
   }
 
   /**
-   * Pure ML-DSA signature with optional context. Deterministic by default
-   * (byte-identical to the Rust CLI); pass `{ hedged: true }` for the
-   * randomized (hedged) variant, which the precompile also accepts.
+   * Pure ML-DSA signature with optional context (at most 255 bytes).
+   * Always deterministic (byte-identical to the Rust CLI); there is no hedged
+   * mode, and any third (options) argument is rejected. Reserved protocol
+   * contexts (`RESERVED_SIGNING_CONTEXTS`) are refused.
    */
-  sign(message, context = new Uint8Array(0), { hedged = false } = {}) {
-    if (context.length > 255) throw new Error('context longer than 255 bytes');
-    const opts = { context };
-    if (!hedged) opts.extraEntropy = false;
-    return paramInfo(this.parameterSet).impl.sign(message, this.secretKey, opts);
-  }
-
-  /** Vault PDA (ML-DSA-44 keys; these helpers do not cover ML-DSA-87 vaults). */
-  vaultAddress(programId = VAULT_PROGRAM_ID) {
-    return vaultPda(this.parameterSet, this.publicKey, programId);
+  sign(message, context = new Uint8Array(0), ...rest) {
+    if (rest.length > 0) throw new TypeError('MlDsaKeypair.sign takes (message, context); signing is always deterministic (no options)');
+    refuseReservedContext(context);
+    return signDeterministic(this, message, context);
   }
 
   /** Native account address. Native accounts support ML-DSA-44 and ML-DSA-87. */
   nativeAddress() {
     return nativeAddress(this.parameterSet, this.publicKey);
+  }
+}
+
+/**
+ * The one ML-DSA signing path. Always deterministic (extraEntropy false): the
+ * status cache dedups native ML-DSA transactions by a hash of the signing
+ * payload, so a client that needs to retry must resend the same bytes, never
+ * re-sign. Not exported: it does not check for reserved contexts, which only
+ * the native-transaction builder may use.
+ */
+function signDeterministic(keypair, message, context) {
+  if (!(context instanceof Uint8Array)) throw new TypeError('context must be a Uint8Array');
+  if (context.length > 255) throw new Error('context longer than 255 bytes');
+  return paramInfo(keypair.parameterSet).impl.sign(message, keypair.secretKey, { context, extraEntropy: false });
+}
+
+/** True if `ctx` (bytes or string) is a reserved protocol signing context. */
+export function isReservedSigningContext(ctx) {
+  const b = typeof ctx === 'string' ? utf8(ctx) : ctx;
+  if (!(b instanceof Uint8Array)) return false;
+  return RESERVED_SIGNING_CONTEXTS.some((r) => compareBytes(utf8(r), b) === 0);
+}
+
+function refuseReservedContext(context) {
+  if (isReservedSigningContext(context)) {
+    throw new Error(`signing context ${JSON.stringify(new TextDecoder().decode(context))} is reserved for native ML-DSA account transactions; use buildNativeTx`);
   }
 }
 
@@ -329,41 +318,6 @@ function checkNativeKey(parameterSet, mldsaPubkey) {
   checkPublicKey(parameterSet, mldsaPubkey);
 }
 
-/** These vault helpers accept ML-DSA-44 keys only (the program also has ML-DSA-87 vaults in its syscall build). */
-function check44(what, parameterSet, mldsaPubkey) {
-  checkPublicKey(parameterSet, mldsaPubkey);
-  if (parameterSet !== 44) throw new Error(`${what} support ML-DSA-44 keys only (got ML-DSA-${parameterSet})`);
-}
-
-export function vaultSeedHash(parameterSet, mldsaPubkey) {
-  checkPublicKey(parameterSet, mldsaPubkey);
-  return sha256(concatBytes(u8(parameterSet, 'parameterSet'), mldsaPubkey));
-}
-
-export function createProgramAddress(seeds, programId) {
-  const h = sha256(concatBytes(...seeds, addressBytes(programId), utf8('ProgramDerivedAddress')));
-  if (isOnCurve(h)) throw new Error('invalid seeds: address is on the ed25519 curve');
-  return h;
-}
-
-export function findProgramAddress(seeds, programId) {
-  for (let bump = 255; bump >= 0; bump--) {
-    try {
-      const addr = createProgramAddress([...seeds, new Uint8Array([bump])], programId);
-      return { address: bs58encode(addr), bytes: addr, bump };
-    } catch {
-      // try next bump
-    }
-  }
-  throw new Error('no viable bump seed');
-}
-
-/** Vault PDA: seeds [b"mldsa-vault", sha256(44 || pubkey)]. ML-DSA-44 keys only. */
-export function vaultPda(parameterSet, mldsaPubkey, programId = VAULT_PROGRAM_ID) {
-  check44('the vault program', parameterSet, mldsaPubkey);
-  return findProgramAddress([VAULT_SEED_PREFIX, vaultSeedHash(parameterSet, mldsaPubkey)], programId);
-}
-
 /**
  * True if 32 bytes decompress to an Ed25519 point. zip215 decoding accepts
  * exactly what curve25519-dalek's `decompress` (Rust `Pubkey::is_on_curve`)
@@ -408,174 +362,6 @@ export function nativeAddress(parameterSet, mldsaPubkey) {
   return nativeAddressWithBump(parameterSet, mldsaPubkey).address;
 }
 
-// ------------------------------------------------------------ vault message
-
-/**
- * Payload of a vault action (the part after the tag in the v3 signed message,
- * see `vaultSignedMessage`). `action` is one of:
- *   { type: 'Transfer', destination, lamports }
- *   { type: 'TransferToken', tokenProgram, mint, source, destAta, amount }  (source = vault-owned token account, signed)
- *   { type: 'RotateKey', newParameterSet, newMldsaPubkey }
- *   { type: 'SetPolicy', policy, hybridEd25519 }
- *   { type: 'Cancel' }   (empty payload: consumes the nonce; signed by a new key it confirms a pending rotation)
- */
-export function vaultActionPayload(action) {
-  switch (action.type) {
-    case 'Cancel':
-      return new Uint8Array(0);
-    case 'Transfer':
-      return concatBytes(addressBytes(action.destination), u64le(action.lamports));
-    case 'TransferToken':
-      return concatBytes(
-        addressBytes(action.tokenProgram),
-        addressBytes(action.mint),
-        addressBytes(requireSource(action)),
-        addressBytes(action.destAta),
-        u64le(action.amount),
-      );
-    case 'RotateKey':
-      // The vault program keeps ML-DSA-44 across rotations.
-      check44('the vault program', action.newParameterSet, action.newMldsaPubkey);
-      return concatBytes(u8(action.newParameterSet, 'newParameterSet'), action.newMldsaPubkey);
-    case 'SetPolicy': {
-      if (action.policy !== 0 && action.policy !== 1) {
-        throw new RangeError(`policy must be 0 (ML-DSA only) or 1 (hybrid), got ${action.policy}`);
-      }
-      if (action.policy === 1 && action.hybridEd25519 == null) {
-        throw new Error('policy 1 (hybrid) needs hybridEd25519 (the co-signing Ed25519 key)');
-      }
-      const hybrid = addressBytes(action.hybridEd25519 ?? SYSTEM_PROGRAM_ID);
-      if (action.policy === 1 && hybrid.every((b) => b === 0)) {
-        throw new Error('policy 1 (hybrid) needs a real hybridEd25519 key, not the zero key');
-      }
-      if (action.policy === 0 && !hybrid.every((b) => b === 0)) {
-        throw new Error('policy 0 (ML-DSA only) needs the zero hybridEd25519 key (the program rejects any other with Custom 9)');
-      }
-      return concatBytes(u8(action.policy, 'policy'), hybrid);
-    }
-    default:
-      throw new Error(`unknown vault action ${action.type}`);
-  }
-}
-
-/**
- * `sha256("x1-mldsa-vault-cluster" || name)`: the cluster id the vault program
- * is built with (C's localnet builds use "x1-localnet"). `Create` stores it in
- * the vault account; every vault signature covers it.
- */
-export function clusterId(name) {
-  return sha256(concatBytes(VAULT_CLUSTER_DOMAIN, utf8(name)));
-}
-
-/** The known cluster name for a 32-byte id, or null. */
-export function clusterName(id) {
-  return KNOWN_CLUSTERS.find((n) => compareBytes(clusterId(n), id) === 0) ?? null;
-}
-
-function requireSource(action) {
-  if (action.source == null) throw new Error('TransferToken needs source (the vault-owned token account; it is signed)');
-  if (bs58encode(addressBytes(action.source)) === bs58encode(addressBytes(action.destAta))) {
-    throw new Error('TransferToken source and destAta must differ');
-  }
-  return action.source;
-}
-
-/**
- * Vault v3 signed message:
- * `"x1-mldsa-vault-v3" || clusterId (32) || vault (32) || nonce (u64 le) || validUntilSlot (u64 le) || tag (u8) || payload`.
- * `clusterIdBytes` must be derived locally from the cluster you mean to sign
- * for: `signingClusterId(vaultData, name)` when you have the account (it
- * refuses on mismatch), or `clusterId(name)` offline. Never pass the id read
- * from the account: a hostile or misconfigured RPC could serve the vault of
- * another cluster and obtain a signature valid there. `validUntilSlot` is the
- * last slot at which the action may execute (later: Custom 15 Expired; more
- * than MAX_VALIDITY_SLOTS ahead: Custom 19); keep it short:
- * `(await rpc.getSlot()) + BigInt(DEFAULT_VALID_FOR_SLOTS)`.
- */
-export function vaultSignedMessage(clusterIdBytes, vault, nonce, validUntilSlot, action) {
-  if (!(clusterIdBytes instanceof Uint8Array) || clusterIdBytes.length !== 32) {
-    throw new Error('vaultSignedMessage needs the 32-byte cluster id first (vault v3)');
-  }
-  if (action === undefined || typeof validUntilSlot === 'object') {
-    throw new TypeError('vaultSignedMessage(clusterId, vault, nonce, validUntilSlot, action): validUntilSlot is required (vault v3)');
-  }
-  const tag = VaultActionTag[action.type];
-  if (tag === undefined) throw new Error(`unknown vault action ${action.type}`);
-  if (action.type === 'Transfer' && compareBytes(addressBytes(action.destination), addressBytes(vault)) === 0) {
-    throw new Error('the transfer destination is the vault itself (the program rejects it with Custom 10)');
-  }
-  return concatBytes(
-    VAULT_MESSAGE_DOMAIN,
-    clusterIdBytes,
-    addressBytes(vault),
-    u64le(nonce),
-    u64le(validUntilSlot),
-    Uint8Array.of(tag),
-    vaultActionPayload(action),
-  );
-}
-
-/** Offset of the key cache in a v3 vault account (2752 for ML-DSA-44). */
-export const vaultCacheOffset = (pkLen) => 52 + 2 * pkLen + 76;
-/** Smallest / full v3 vault data length for a public key length (6912 / 23296 for ML-DSA-44). */
-export const vaultMinLen = (pkLen) => vaultCacheOffset(pkLen) + 64 + 4096;
-export const vaultFullLen = (pkLen) => vaultCacheOffset(pkLen) + 64 + 4096 + 16384;
-
-/**
- * Decode a version-3 vault account (pq-vault/notes/vault-ix.md, round 4):
- * 0 version=3 | 1 parameter_set | 2 policy | 3 bump | 4 nonce | 12 rotation | 20 hybrid(32)
- * | 52 pubkey(N) | 52+N seed_hash(32) | 84+N cluster_id(32) | 116+N previous_pubkey(N)
- * | 116+2N rotated_slot u64 | 124+2N cache_flags | 125+2N rotation_pending | 126+2N reserved(2) | 128+2N key cache.
- */
-export function decodeVaultAccount(data) {
-  if (!(data instanceof Uint8Array)) throw new TypeError('vault account data must be a Uint8Array');
-  if (data.length < 52) throw new Error('vault account too short');
-  if (data[0] !== VAULT_ACCOUNT_VERSION) {
-    throw new Error(`unsupported vault account version ${data[0]} (this SDK speaks vault v${VAULT_ACCOUNT_VERSION})`);
-  }
-  // Same acceptance as the program's VaultView::new: ML-DSA-44, 6912..=23296 bytes.
-  if (data[1] !== 44) throw new Error(`unsupported vault parameter set ${data[1]} (these vault helpers support ML-DSA-44 only)`);
-  const n = paramInfo(44).publicKeySize;
-  if (data.length < vaultMinLen(n) || data.length > vaultFullLen(n)) {
-    throw new Error(`vault account data length ${data.length} outside ${vaultMinLen(n)}..=${vaultFullLen(n)} (not an initialized v3 vault)`);
-  }
-  const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
-  const prev = 116 + n;
-  return {
-    version: data[0],
-    parameterSet: data[1],
-    policy: data[2],
-    bump: data[3],
-    nonce: dv.getBigUint64(4, true),
-    rotation: dv.getBigUint64(12, true),
-    hybridEd25519: bs58encode(data.slice(20, 52)),
-    mldsaPubkey: data.slice(52, 52 + n),
-    seedHash: data.slice(52 + n, 84 + n),
-    clusterId: data.slice(84 + n, 116 + n),
-    previousPubkey: data.slice(prev, prev + n),
-    rotatedSlot: dv.getBigUint64(prev + n, true),
-    cacheFlags: data[prev + n + 8],
-    rotationPending: data[prev + n + 9] !== 0,
-  };
-}
-/**
- * The cluster id to sign with: derived locally from `clusterName` (the
- * cluster you mean to act on) and returned only if it equals the id stored in
- * the vault account `vaultData`. Throws otherwise. Mirrors agent C's Rust
- * `instruction::signing_cluster_id`.
- */
-export function signingClusterId(vaultData, name) {
-  if (typeof name !== 'string' || name === '') throw new TypeError('cluster name must be a non-empty string');
-  const expected = clusterId(name);
-  const stored = decodeVaultAccount(vaultData).clusterId;
-  if (compareBytes(stored, expected) !== 0) {
-    const known = clusterName(stored);
-    throw new Error(`refusing to sign: the vault belongs to cluster ${known ? JSON.stringify(known) : '<unknown name>'} (${toHex(stored)}), `
-      + `not the selected cluster ${JSON.stringify(name)} (${toHex(expected)})`);
-  }
-  return expected;
-}
-
 /** Encode a registered ML-DSA pubkey account (8-byte header + key). */
 export function encodeRegisteredKeyAccount(parameterSet, publicKey, flags = 0) {
   if (publicKey.length !== paramInfo(parameterSet).publicKeySize) throw new Error('public key length mismatch');
@@ -616,8 +402,12 @@ export function mldsaInstruction(parameterSet, publicKey, signature, message, co
   };
 }
 
-/** Sign `message` with `keypair` and build the precompile instruction. */
+/**
+ * Sign `message` with `keypair` and build the precompile instruction.
+ * Refuses reserved protocol contexts (`RESERVED_SIGNING_CONTEXTS`).
+ */
 export function signedMldsaInstruction(keypair, message, context = new Uint8Array(0)) {
+  refuseReservedContext(context);
   const sig = keypair.sign(message, context);
   return mldsaInstruction(keypair.parameterSet, keypair.publicKey, sig, message, context);
 }
@@ -844,175 +634,18 @@ export async function readSolanaKeypair(path) {
   return Uint8Array.from(arr);
 }
 
-// --------------------------------------------------------------- vault program (pq-vault/notes/vault-ix.md)
-
-export const INSTRUCTIONS_SYSVAR_ID = 'Sysvar1nstructions1111111111111111111111111';
-export const TOKEN_PROGRAM_ID = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
-export const ATA_PROGRAM_ID = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
-export const VerifyMode = Object.freeze({ Inline: 0, Precompile: 1 });
-/** Vault txs run the ML-DSA verify in the program: give them a large budget. */
-export const VAULT_V1_CONFIG = Object.freeze({ computeUnitLimit: 1_400_000, loadedAccountsDataSizeLimit: 8 * 1024 * 1024 });
-
-export function associatedTokenAddress(owner, mint, tokenProgram = TOKEN_PROGRAM_ID) {
-  return findProgramAddress([addressBytes(owner), addressBytes(tokenProgram), addressBytes(mint)], ATA_PROGRAM_ID).address;
-}
-
-/** Vault `Create` (pq-vault/notes/vault-ix.md): payer(s,w) vault(w) system. */
-export function vaultCreateInstruction(payer, keypairOrPubkey, parameterSet) {
-  const pk = keypairOrPubkey.publicKey ?? keypairOrPubkey;
-  const p = parameterSet ?? keypairOrPubkey.parameterSet ?? 44;
-  if (keypairOrPubkey.parameterSet !== undefined && keypairOrPubkey.parameterSet !== p) {
-    throw new Error(`parameterSet ${p} does not match the keypair's ML-DSA-${keypairOrPubkey.parameterSet}`);
-  }
-  // These helpers build ML-DSA-44 vault instructions only.
-  if (p !== 44 || pk.length !== 1312) {
-    throw new Error(`these vault helpers support ML-DSA-44 keys only (ML-DSA-87 vaults need the syscall build of the program and the x1_mldsa_vault builders) (got parameter set ${p}, ${pk.length}-byte key)`);
-  }
-  const vault = vaultPda(p, pk).address;
-  return {
-    programId: VAULT_PROGRAM_ID,
-    accounts: [
-      { pubkey: payer, isSigner: true, isWritable: true },
-      { pubkey: vault, isSigner: false, isWritable: true },
-      { pubkey: SYSTEM_PROGRAM_ID, isSigner: false, isWritable: false },
-    ],
-    data: concatBytes(new Uint8Array([0, p]), pk),
-  };
-}
-
-/**
- * Vault `Prepare` (permissionless): data [5, rowMask], accounts [vault (w)].
- * Send 0x03 then 0x0c after Create and after every RotateKey.
- */
-export function vaultPrepareInstruction(vault, rowMask) {
-  if (!Number.isInteger(rowMask) || rowMask < 1 || rowMask > 0x0f) throw new RangeError(`rowMask must be in 1..=0x0f, got ${rowMask}`);
-  return { programId: VAULT_PROGRAM_ID, accounts: [{ pubkey: vault, isSigner: false, isWritable: true }], data: new Uint8Array([5, rowMask]) };
-}
-
-/** Next Prepare row mask (first two uncached rows) or null when complete. */
-export function nextPrepareMask(cacheFlags) {
-  const missing = [0, 1, 2, 3].filter((r) => (cacheFlags & (1 << (r + 1))) === 0).slice(0, 2);
-  return missing.length ? missing.reduce((m, r) => m | (1 << r), 0) : null;
-}
-
-/** cache_flags byte of a v3 vault account (offset 2748 for ML-DSA-44), or null. */
-export function vaultCacheFlags(data) {
-  if (data.length < 2 || data[0] !== VAULT_ACCOUNT_VERSION || !PARAMETER_SETS[data[1]]) return null;
-  const at = vaultCacheOffset(PARAMETER_SETS[data[1]].publicKeySize) - 4;
-  return data.length > at ? data[at] : null;
-}
-
-/** RevertRotate (permissionless): data `07`, accounts vault (w). Allowed after rotatedSlot + ROTATION_CONFIRM_SLOTS. */
-export function vaultRevertRotateInstruction(vault) {
-  return { programId: VAULT_PROGRAM_ID, accounts: [{ pubkey: vault, isSigner: false, isWritable: true }], data: new Uint8Array([7]) };
-}
-
-/**
- * Authorized vault instruction: data = tag | mode | validUntilSlot u64le | body | [sig if inline].
- * `signature` null/undefined selects precompile mode (instructions sysvar
- * appended; caller adds the MLDSASigVerify instruction). `validUntilSlot`
- * must equal the one in the signed message.
- */
-export function vaultInstruction({ feePayer, vault, action, validUntilSlot, signature, hybridSigners = [] }) {
-  if (validUntilSlot == null) throw new TypeError('vaultInstruction needs validUntilSlot (vault v3)');
-  const accounts = [
-    { pubkey: feePayer, isSigner: true, isWritable: true },
-    { pubkey: vault, isSigner: false, isWritable: true },
-  ];
-  let body;
-  switch (action.type) {
-    case 'Transfer':
-      accounts.push({ pubkey: action.destination, isSigner: false, isWritable: true });
-      body = u64le(action.lamports);
-      break;
-    case 'TransferToken':
-      accounts.push(
-        { pubkey: action.tokenProgram, isSigner: false, isWritable: false },
-        { pubkey: action.mint, isSigner: false, isWritable: false },
-        { pubkey: requireSource(action), isSigner: false, isWritable: true },
-        { pubkey: action.destAta, isSigner: false, isWritable: true },
-      );
-      body = u64le(action.amount);
-      break;
-    default:
-      body = vaultActionPayload(action);
-  }
-  const inline = signature != null;
-  if (!inline) accounts.push({ pubkey: INSTRUCTIONS_SYSVAR_ID, isSigner: false, isWritable: false });
-  const fp = bs58encode(addressBytes(feePayer));
-  for (const h of hybridSigners) {
-    if (bs58encode(addressBytes(h)) !== fp) accounts.push({ pubkey: h, isSigner: true, isWritable: false });
-  }
-  return {
-    programId: VAULT_PROGRAM_ID,
-    accounts,
-    data: concatBytes(
-      new Uint8Array([VaultActionTag[action.type], inline ? VerifyMode.Inline : VerifyMode.Precompile]),
-      u64le(validUntilSlot),
-      body,
-      inline ? signature : new Uint8Array(0),
-    ),
-  };
-}
-
-/**
- * Sign and build an inline-mode vault action tx. `cluster` is the name of the
- * cluster you mean to act on (e.g. 'x1-mainnet'); `vaultData` is the vault
- * account data (`await rpc.getAccountData(vault)`). The signed cluster id is
- * derived from `cluster`, and this throws if the account belongs to another
- * cluster, if `keypair` is not the vault's key, or if a hybrid-policy vault
- * lacks its co-signer. `nonce` defaults to the account's. `validUntilSlot`
- * (required) is the last slot the action may execute at: use
- * `(await rpc.getSlot()) + BigInt(DEFAULT_VALID_FOR_SLOTS)` (getSlot returns a
- * BigInt). `currentSlot` (the slot you based it on) is required and the window
- * is checked like the program does (currentSlot <= validUntilSlot <=
- * currentSlot + MAX_VALIDITY_SLOTS); opting out needs `uncheckedValidity:
- * true`. The slot and nonce normally come from the RPC, so a lying node can
- * still shift the window (not lengthen it past the cap) or pick a future
- * nonce: pass `maxValidUntilSlot` / `expectNonce` if you know bounds
- * independently. `hybrid` are Ed25519
- * seeds/keypairs that co-sign (hybrid policy / SetPolicy). After a RotateKey,
- * the first action signed by the new key (usually `{ type: 'Cancel' }`)
- * confirms the rotation.
- */
-export function buildVaultActionTx({ payer, keypair, cluster, vaultData, vault, nonce, validUntilSlot, currentSlot, uncheckedValidity = false, maxValidUntilSlot, expectNonce, action, hybrid = [], recentBlockhash, config = VAULT_V1_CONFIG, ...rest }) {
-  if (validUntilSlot == null) throw new TypeError('buildVaultActionTx needs validUntilSlot (e.g. (await rpc.getSlot()) + BigInt(DEFAULT_VALID_FOR_SLOTS))');
-  if (currentSlot == null && !uncheckedValidity) {
-    throw new TypeError('buildVaultActionTx needs currentSlot (the slot validUntilSlot is based on) to check the validity window; pass uncheckedValidity: true to skip the check');
-  }
-  if (currentSlot != null && !validityWindowOk(currentSlot, validUntilSlot)) {
-    throw new Error(`refusing to sign: validUntilSlot ${validUntilSlot} is not within [${currentSlot}, ${currentSlot} + ${MAX_VALIDITY_SLOTS}]`);
-  }
-  if (maxValidUntilSlot != null && BigInt(validUntilSlot) > BigInt(maxValidUntilSlot)) {
-    throw new Error(`refusing to sign: validUntilSlot ${validUntilSlot} exceeds maxValidUntilSlot ${maxValidUntilSlot}`);
-  }
-  if ('clusterId' in rest) throw new TypeError('buildVaultActionTx takes `cluster` (a name) and `vaultData`, not `clusterId`');
-  if (keypair.parameterSet !== 44) throw new Error(`these vault helpers support ML-DSA-44 keys only (ML-DSA-87 vaults need the syscall build of the program and the x1_mldsa_vault builders) (got ML-DSA-${keypair.parameterSet})`);
-  const cid = signingClusterId(vaultData, cluster);
-  const acct = decodeVaultAccount(vaultData);
-  if (compareBytes(acct.mldsaPubkey, keypair.publicKey) !== 0) throw new Error('keypair is not the vault\'s current ML-DSA key');
-  if (expectNonce != null && BigInt(expectNonce) !== acct.nonce) {
-    throw new Error(`refusing to sign: the account reports nonce ${acct.nonce}, expectNonce is ${expectNonce}`);
-  }
-  const payerPub = ed25519.getPublicKey(payer.slice(0, 32));
-  const hybridPubs = hybrid.map((h) => ed25519.getPublicKey(h.slice(0, 32)));
-  if (acct.policy === 1) {
-    const want = acct.hybridEd25519;
-    if (hybridPubs.length > 0 && bs58encode(hybridPubs[0]) !== want) throw new Error(`hybrid[0] is not the vault's hybrid co-signer ${want}`);
-    if (hybridPubs.length === 0 && bs58encode(payerPub) !== want) throw new Error(`the vault policy is hybrid: pass the co-signer ${want} in hybrid (or as payer)`);
-  }
-  const signature = keypair.sign(vaultSignedMessage(cid, vault, nonce ?? acct.nonce, validUntilSlot, action));
-  const ix = vaultInstruction({ feePayer: payerPub, vault, action, validUntilSlot, signature, hybridSigners: hybridPubs });
-  const msg = compileV1Message(payerPub, [ix], recentBlockhash, config);
-  const byKey = new Map([[bs58encode(payerPub), payer], ...hybrid.map((h, i) => [bs58encode(hybridPubs[i]), h])]);
-  return checkSize(signV1Transaction(msg, msg.accountKeys.slice(0, msg.numSigners).map((k) => byKey.get(k))));
-}
-
 // ---------------------------------------------- native ML-DSA accounts
-// native-accounts/notes/native-wire.md (feature enable_mldsa_accounts).
+// Wire format: docs/mldsa/native-accounts.md (feature enable_mldsa_accounts).
 
 export const NATIVE_AUTH_PROGRAM_ID = 'MLDSAAccountAuth111111111111111111111111111';
 export const NATIVE_SIGNING_CONTEXT = utf8('x1-mldsa-account-v1');
+/**
+ * Signing contexts reserved for protocol payloads. `x1-mldsa-account-v1` is
+ * the native-account transaction context: `MlDsaKeypair.sign`,
+ * `signedMldsaInstruction`, `buildVerifyTx` and `buildHybridTx` refuse it, so
+ * an application-level signature can never double as a transaction signature.
+ */
+export const RESERVED_SIGNING_CONTEXTS = Object.freeze(['x1-mldsa-account-v1']);
 export const NATIVE_DEFAULT_CONFIG = Object.freeze({ computeUnitLimit: 1_000, loadedAccountsDataSizeLimit: 64 * 1024 });
 /** Native scheme tags: 1 = ML-DSA-44, 3 = ML-DSA-87 (2 is reserved for ML-DSA-65 and rejected). */
 export const NATIVE_SCHEME_MLDSA_44 = 1;
@@ -1049,17 +682,24 @@ export const NATIVE_SLOT_MAGIC = utf8('x1mldsa');
 
 /**
  * 64-byte slot: sha256(sig) || sha256(0x01 || sig)[0..24] || scheme || b"x1mldsa"
- * (scheme 1 = ML-DSA-44, the default; 3 = ML-DSA-87).
+ * (scheme 1 = ML-DSA-44, 3 = ML-DSA-87; by default taken from the signature
+ * length, 4627 bytes = ML-DSA-87, 2420 = ML-DSA-44).
  * The magic is at the end so no 20-byte window of the tx id is constant
  * (the status cache indexes signatures by a random 20-byte slice).
  */
-export function nativeSignatureSlot(mldsaSignature, scheme = NATIVE_SCHEME_MLDSA_44) {
+export function nativeSignatureSlot(mldsaSignature, scheme = defaultSlotScheme(mldsaSignature)) {
   const slot = new Uint8Array(64);
   slot.set(sha256(mldsaSignature), 0);
   slot.set(sha256(concatBytes(new Uint8Array([1]), mldsaSignature)).subarray(0, 24), 32);
   slot[56] = u8(scheme, 'scheme');
   slot.set(NATIVE_SLOT_MAGIC, 57);
   return slot;
+}
+
+function defaultSlotScheme(sig) {
+  if (sig.length === PARAMETER_SETS[87].signatureSize) return NATIVE_SCHEME_MLDSA_87;
+  if (sig.length === PARAMETER_SETS[44].signatureSize) return NATIVE_SCHEME_MLDSA_44;
+  throw new Error(`cannot infer the native scheme from a ${sig.length}-byte signature; pass it explicitly`);
 }
 
 /** Scheme tag of a 64-byte slot if it is a native ML-DSA marker, else null. */
@@ -1090,7 +730,9 @@ export function buildNativeTx({ keypair, instructions, recentBlockhash, config =
   // Locate the auth instruction data in the serialized message: it is the
   // last instruction, so its data is the last bytes.
   const sigStart = msg.bytes.length - auth.data.length + 4 + keypair.publicKey.length;
-  const sig = keypair.sign(msg.bytes, NATIVE_SIGNING_CONTEXT); // signature bytes are still zero
+  // Internal path: the reserved context is allowed here only. Deterministic,
+  // so rebuilding the same tx yields the same bytes (status-cache dedup).
+  const sig = signDeterministic(keypair, msg.bytes, NATIVE_SIGNING_CONTEXT); // signature bytes are still zero
   const bytes = Uint8Array.from(msg.bytes);
   bytes.set(sig, sigStart);
   const slots = [nativeSignatureSlot(sig, scheme)];

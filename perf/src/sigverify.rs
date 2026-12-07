@@ -947,7 +947,7 @@ mod tests {
     }
 
     fn mldsa_transfer_tx() -> VersionedTransaction {
-        let key = x1_mldsa_account::builder::MlDsaAccountKeypair::from_seed(&[5u8; 32]);
+        let key = x1_mldsa_account::builder::MlDsaAccountKeypair::from_seed_44(&[5u8; 32]);
         x1_mldsa_account::builder::transfer(
             &key,
             &solana_pubkey::Pubkey::new_unique(),
