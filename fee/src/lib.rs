@@ -1675,13 +1675,15 @@ mod tests {
         }
     }
 
+    #[allow(clippy::arithmetic_side_effects)]
     #[test_case(0)]
     #[test_case(100)]
     #[test_case(4_000)]
     #[test_case(8_000)]
     fn test_v1_billable_transaction_size_matches_wire_size(data_len: usize) {
         // Without config values the billable size is the exact wire size.
-        let (message, size) = v1_sized_message(data_len, Default::default());
+        let (message, size) =
+            v1_sized_message(data_len, solana_message::v1::TransactionConfig::default());
         assert_eq!(v1_billable_transaction_size(&message), size as u64);
 
         // Config values are excluded (here: CU limit + priority fee = 12 bytes).
@@ -1694,12 +1696,17 @@ mod tests {
         assert_eq!(v1_billable_transaction_size(&message), size as u64 - 12);
     }
 
+    #[allow(clippy::arithmetic_side_effects)]
     #[test]
     fn test_large_transaction_size_fee() {
         let at = |size: usize| {
-            let (probe, probe_size) = v1_sized_message(512, Default::default());
+            let (probe, probe_size) =
+                v1_sized_message(512, solana_message::v1::TransactionConfig::default());
             let _ = probe;
-            let (message, actual) = v1_sized_message(size - (probe_size - 512), Default::default());
+            let (message, actual) = v1_sized_message(
+                size - (probe_size - 512),
+                solana_message::v1::TransactionConfig::default(),
+            );
             assert_eq!(actual, size);
             message
         };
@@ -1743,7 +1750,8 @@ mod tests {
 
     #[test]
     fn test_calculate_fee_includes_size_surcharge() {
-        let (message, size) = v1_sized_message(7_000, Default::default());
+        let (message, size) =
+            v1_sized_message(7_000, solana_message::v1::TransactionConfig::default());
         assert!(size > 4096);
         let off = calculate_fee(&message, 5000, 0, fee_features_8k(false));
         let on = calculate_fee(&message, 5000, 0, fee_features_8k(true));
@@ -1756,6 +1764,7 @@ mod tests {
         assert_eq!(calculate_fee(&message, 0, 0, fee_features_8k(true)), 0);
     }
 
+    #[allow(clippy::arithmetic_side_effects)]
     /// Sign and sanitize a v1 message; returns it with its exact serialized
     /// transaction size and its config-value bytes.
     fn signed_v1(
@@ -1801,6 +1810,7 @@ mod tests {
     }
 
     // Billable size == wire size - config bytes for richer v1 shapes.
+    #[allow(clippy::arithmetic_side_effects)]
     #[test_case(false; "no_config")]
     #[test_case(true; "full_config")]
     fn test_v1_billable_size_max_signers(with_config: bool) {
@@ -1817,7 +1827,7 @@ mod tests {
         let config = if with_config {
             full_config()
         } else {
-            Default::default()
+            solana_message::v1::TransactionConfig::default()
         };
         let (message, wire, config_size) = signed_v1(&ixs, &refs, config);
         assert_eq!(message.num_transaction_signatures(), 12);
@@ -1825,6 +1835,7 @@ mod tests {
         assert_eq!(v1_billable_transaction_size(&message), wire - config_size);
     }
 
+    #[allow(clippy::arithmetic_side_effects)]
     #[test_case(false; "no_config")]
     #[test_case(true; "full_config")]
     fn test_v1_billable_size_max_instructions(with_config: bool) {
@@ -1849,7 +1860,7 @@ mod tests {
         let config = if with_config {
             full_config()
         } else {
-            Default::default()
+            solana_message::v1::TransactionConfig::default()
         };
         let (message, wire, config_size) = signed_v1(&ixs, &[&payer], config);
         assert_eq!(message.instructions().len(), 64);
@@ -1862,6 +1873,7 @@ mod tests {
         );
     }
 
+    #[allow(clippy::arithmetic_side_effects)]
     #[test_case(false; "no_config")]
     #[test_case(true; "full_config")]
     fn test_v1_billable_size_max_addresses(with_config: bool) {
@@ -1889,7 +1901,7 @@ mod tests {
         let config = if with_config {
             full_config()
         } else {
-            Default::default()
+            solana_message::v1::TransactionConfig::default()
         };
         let (message, wire, config_size) = signed_v1(&ixs, &[&payer], config);
         assert_eq!(
@@ -1910,8 +1922,11 @@ mod tests {
             Vote::new(vec![1, 2, 3], Hash::default()),
         );
         ix.data.extend(std::iter::repeat_n(0u8, padding));
-        let (message, wire, config_size) =
-            signed_v1(&[ix], &[&authorized_voter], Default::default());
+        let (message, wire, config_size) = signed_v1(
+            &[ix],
+            &[&authorized_voter],
+            solana_message::v1::TransactionConfig::default(),
+        );
         assert_eq!(config_size, 0);
         (message, wire)
     }
@@ -2113,7 +2128,9 @@ mod tests {
                     ),
                 )
                 .unwrap(),
-                solana_message::SimpleAddressLoader::Enabled(Default::default()),
+                solana_message::SimpleAddressLoader::Enabled(
+                    solana_message::v0::LoadedAddresses::default(),
+                ),
                 &ReservedAccountKeys::empty_key_set(),
             )
             .unwrap();
@@ -2145,6 +2162,7 @@ mod tests {
     }
 
     // (enable_mldsa_87, scheme, expected CU besides the 150-CU transfer)
+    #[allow(clippy::arithmetic_side_effects)]
     #[test_case(true, x1_mldsa_account::SCHEME_MLDSA_44, 14_400; "44_gate_on")]
     #[test_case(false, x1_mldsa_account::SCHEME_MLDSA_44, 14_400; "44_gate_off")]
     #[test_case(true, x1_mldsa_account::SCHEME_MLDSA_87, 38_400; "87_gate_on")]
@@ -2196,6 +2214,7 @@ mod tests {
         solana_instruction::Instruction::new_with_bytes(x1_mldsa_program::id(), &data, vec![])
     }
 
+    #[allow(clippy::arithmetic_side_effects)]
     #[test_case(&[44], false, 14_400; "44_off")]
     #[test_case(&[44], true, 14_400; "44_on")]
     #[test_case(&[65], true, 14_400; "65_on")]

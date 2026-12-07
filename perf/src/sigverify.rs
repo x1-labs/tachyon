@@ -310,7 +310,7 @@ mod tests {
         assert!(!sigverify::verify_packet(
             &mut packet.as_mut(),
             false,
-            Default::default()
+            SigverifyFeatures::default()
         ));
     }
 
@@ -327,7 +327,7 @@ mod tests {
         assert!(!sigverify::verify_packet(
             &mut packet.as_mut(),
             false,
-            Default::default()
+            SigverifyFeatures::default()
         ));
     }
 
@@ -345,7 +345,7 @@ mod tests {
         assert!(!verify_packet(
             &mut packet.as_mut(),
             false,
-            Default::default()
+            SigverifyFeatures::default()
         ));
 
         packet.meta_mut().set_discard(false);
@@ -380,7 +380,7 @@ mod tests {
         assert!(!verify_packet(
             &mut packet.as_mut(),
             false,
-            Default::default()
+            SigverifyFeatures::default()
         ));
 
         packet.meta_mut().set_discard(false);
@@ -401,7 +401,7 @@ mod tests {
         assert!(!sigverify::verify_packet(
             &mut packet.as_mut(),
             false,
-            Default::default()
+            SigverifyFeatures::default()
         ));
     }
 
@@ -420,7 +420,7 @@ mod tests {
         assert!(!sigverify::verify_packet(
             &mut packet.as_mut(),
             false,
-            Default::default()
+            SigverifyFeatures::default()
         ));
     }
 
@@ -438,7 +438,7 @@ mod tests {
         assert!(!sigverify::verify_packet(
             &mut packet.as_mut(),
             false,
-            Default::default()
+            SigverifyFeatures::default()
         ));
     }
 
@@ -460,7 +460,7 @@ mod tests {
         assert!(!sigverify::verify_packet(
             &mut packet.as_mut(),
             false,
-            Default::default()
+            SigverifyFeatures::default()
         ));
     }
 
@@ -478,7 +478,7 @@ mod tests {
         assert!(!sigverify::verify_packet(
             &mut packet.as_mut(),
             false,
-            Default::default()
+            SigverifyFeatures::default()
         ));
     }
 
@@ -556,7 +556,7 @@ mod tests {
             batches,
             false,
             packet_count,
-            Default::default(),
+            SigverifyFeatures::default(),
         );
     }
 
@@ -763,7 +763,11 @@ mod tests {
         };
 
         assert_eq!(
-            sigverify::verify_packet(&mut packet.as_mut(), false, Default::default()),
+            sigverify::verify_packet(
+                &mut packet.as_mut(),
+                false,
+                sigverify::SigverifyFeatures::default()
+            ),
             !too_many_ixs
         );
     }

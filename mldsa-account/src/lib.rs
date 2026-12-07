@@ -139,7 +139,7 @@ const fn const_eq(a: &[u8], b: &[u8]) -> bool {
         if a[i] != b[i] {
             return false;
         }
-        i += 1;
+        i = i.saturating_add(1);
     }
     true
 }

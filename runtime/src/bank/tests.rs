@@ -13169,7 +13169,7 @@ fn test_mldsa_precompile_on_fee_model_off_cost_and_fee() {
     for declared in [0u8, 1, 8, 255] {
         let ix = Instruction::new_with_bytes(x1_mldsa_program::id(), &[declared, 0], vec![]);
         let legacy = VersionedTransaction::from(Transaction::new_signed_with_payer(
-            &[ix.clone()],
+            std::slice::from_ref(&ix),
             Some(&mint_keypair.pubkey()),
             &[&mint_keypair],
             bank.last_blockhash(),

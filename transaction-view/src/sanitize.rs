@@ -325,6 +325,7 @@ mod tests {
         );
     }
 
+    #[allow(clippy::arithmetic_side_effects)]
     /// Serialized transaction of exactly `size` bytes: one signer and one
     /// instruction whose data is padded to reach `size`.
     fn transaction_of_size(v1: bool, size: usize) -> Vec<u8> {
