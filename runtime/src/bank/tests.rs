@@ -8951,6 +8951,7 @@ fn calculate_test_fee(message: &impl SVMMessage, fee_structure: &FeeStructure) -
             require_vote_submission_for_fee_exemption: false,
             enable_mldsa_fee_model: false,
             enable_mldsa_precompile: false,
+            enable_tx_v1: false,
         },
     )
 }
@@ -12264,8 +12265,11 @@ fn mldsa_fee_bank(fee_model: bool) -> (Arc<Bank>, Arc<RwLock<BankForks>>, Keypai
     (bank, bank_forks, mint_keypair)
 }
 
-#[test_case(false, 2_000_000; "gate off: 200,000-CU non-builtin default")]
-#[test_case(true, 144_000; "gate on: 14,400 CU per ML-DSA signature")]
+// With `enable_tx_v1` and the precompile active, a v1 message is priced under
+// the v1 fee rules whether or not `enable_mldsa_fee_model` is active (that gate
+// only matters for legacy / v0, which cannot carry an ML-DSA signature).
+#[test_case(false, 144_000; "fee model off: v1 rules under enable_tx_v1")]
+#[test_case(true, 144_000; "fee model on: 14,400 CU per ML-DSA signature")]
 fn test_mldsa_fee_model_gate(fee_model: bool, expected_fee: u64) {
     let (bank, _bank_forks, mint_keypair) = mldsa_fee_bank(fee_model);
     let payer = mint_keypair.pubkey();
@@ -12668,7 +12672,8 @@ fn mldsa_elf_text(elf: &[u8]) -> &[u8] {
     let u16_at = |o: usize| u16::from_le_bytes(elf[o..o + 2].try_into().unwrap()) as usize;
     let u32_at = |o: usize| u32::from_le_bytes(elf[o..o + 4].try_into().unwrap()) as usize;
     let u64_at = |o: usize| u64::from_le_bytes(elf[o..o + 8].try_into().unwrap()) as usize;
-    let (shoff, shentsize, shnum, shstrndx) = (u64_at(0x28), u16_at(0x3a), u16_at(0x3c), u16_at(0x3e));
+    let (shoff, shentsize, shnum, shstrndx) =
+        (u64_at(0x28), u16_at(0x3a), u16_at(0x3c), u16_at(0x3e));
     let section = |i: usize| shoff + i * shentsize;
     let names = u64_at(section(shstrndx) + 0x18);
     (0..shnum)
@@ -12791,10 +12796,11 @@ fn mldsa44_precompile_instruction(tamper: bool, message_byte: u8) -> Instruction
     .unwrap()
 }
 
-/// Fable F-1 / F-2: precompile active, fee model not yet active. The cost
-/// model still charges 14,400 CU per ML-DSA signature (the precompile
-/// verifies), and a compute-budget instruction inside the v1 message no longer
-/// lowers the fee.
+/// Fable r2 F-1 / F-2, r3 F-4: precompile active, fee model not active. The
+/// cost model charges 14,400 CU per ML-DSA signature (the precompile
+/// verifies), a compute-budget instruction inside the v1 message does not
+/// lower the fee, and the v1 rules (on under `enable_tx_v1`) price the
+/// precompile per signature, exactly as with the fee model.
 #[test]
 fn test_mldsa_precompile_on_fee_model_off_cost_and_fee() {
     use solana_cost_model::{
@@ -12816,8 +12822,8 @@ fn test_mldsa_precompile_on_fee_model_off_cost_and_fee() {
         mldsa_v1_config(),
     )
     .unwrap();
-    let tx = VersionedTransaction::try_new(VersionedMessage::V1(message), &[&mint_keypair])
-        .unwrap();
+    let tx =
+        VersionedTransaction::try_new(VersionedMessage::V1(message), &[&mint_keypair]).unwrap();
 
     let runtime_tx = bank
         .verify_transaction(tx.clone(), TransactionVerificationMode::FullVerification)
@@ -12826,9 +12832,9 @@ fn test_mldsa_precompile_on_fee_model_off_cost_and_fee() {
     assert_eq!(cost.num_mldsa_instruction_signatures(), 1);
     assert_eq!(cost.signature_cost(), SIGNATURE_COST + MLDSA_VERIFY_COST);
 
-    // Fee: compute budget (150 CU) + the ML-DSA id as a 200,000-CU
-    // non-builtin; SetComputeUnitLimit(0) in a v1 message is ignored.
-    let expected_fee = (150 + 200_000) * 10;
+    // Fee: compute budget (150 CU) + one ML-DSA signature (14,400 CU);
+    // SetComputeUnitLimit(0) in a v1 message is ignored.
+    let expected_fee = (150 + 14_400) * 10;
     assert_eq!(mldsa_fee_for_message(&bank, &tx), Some(expected_fee));
     let before = bank.get_balance(&mint_keypair.pubkey());
     assert_eq!(
@@ -12841,14 +12847,28 @@ fn test_mldsa_precompile_on_fee_model_off_cost_and_fee() {
     );
 }
 
-/// Both new gates activate mid-chain, at an epoch boundary: the fee model
-/// reprices the precompile and the program cache picks up `sol_mldsa_verify`.
+/// The three ML-DSA gates activate mid-chain, at an epoch boundary, on a
+/// chain where `enable_tx_v1` is already active (Fable r3 F-6):
+/// * before: the `enable_tx_v1`-only state. v1 rules already apply (a
+///   compute-budget instruction in a v1 message does not lower the fee); the
+///   ML-DSA id is an ordinary missing program with no block cost; the syscall
+///   is unresolved.
+/// * after: the precompile verifies and costs 14,400 CU per signature (fee and
+///   block cost), and the program cache picks up `sol_mldsa_verify`.
 #[test]
 fn test_mldsa_gates_activate_at_epoch_boundary() {
-    use ml_dsa::{KeyExport, MlDsa44, SigningKey};
+    use {
+        ml_dsa::{KeyExport, MlDsa44, SigningKey},
+        solana_cost_model::{
+            block_cost_limits::{MLDSA_VERIFY_COST, SIGNATURE_COST},
+            cost_model::CostModel,
+        },
+    };
+    let precompile_gate = feature_set::enable_mldsa_precompile::id();
     let fee_model = feature_set::enable_mldsa_fee_model::id();
     let syscall = feature_set::enable_mldsa_verify_syscall::id();
-    let (bank, bank_forks, payer, program_id) = mldsa_syscall_bank(&[fee_model, syscall]);
+    let gates = [precompile_gate, fee_model, syscall];
+    let (bank, bank_forks, payer, program_id) = mldsa_syscall_bank(&gates);
     // Banks that collect fees are frozen below, so they need the genesis
     // leader (whose vote account exists) for fee distribution.
     let leader = *bank_forks.read().unwrap().root_bank().leader();
@@ -12858,8 +12878,16 @@ fn test_mldsa_gates_activate_at_epoch_boundary() {
         leader,
         bank.slot() + 1,
     );
-    assert!(!bank.feature_set.is_active(&fee_model));
-    assert!(!bank.feature_set.is_active(&syscall));
+    assert!(bank.feature_set.is_active(&feature_set::enable_tx_v1::id()));
+    for gate in &gates {
+        assert!(!bank.feature_set.is_active(gate));
+    }
+    let signature_cost = |bank: &Bank, tx: &VersionedTransaction| {
+        let runtime_tx = bank
+            .verify_transaction(tx.clone(), TransactionVerificationMode::FullVerification)
+            .unwrap();
+        CostModel::calculate_cost(&runtime_tx, &bank.feature_set).signature_cost()
+    };
 
     let signing_key = SigningKey::<MlDsa44>::from_seed(&[42u8; 32].into());
     let key_account = Pubkey::new_unique();
@@ -12896,9 +12924,34 @@ fn test_mldsa_gates_activate_at_epoch_boundary() {
         mldsa_syscall_v1_tx(&payer, &[ix], &[], bank.last_blockhash())
     };
 
-    // Before: legacy pricing, syscall unresolved.
+    // Before (`enable_tx_v1` only).
+    // A BPF instruction + SetComputeUnitLimit(0) in a v1 message (v1 limit
+    // 40,000): priced from the configured limit, not from the instruction.
+    let consume = Instruction::new_with_bytes(program_id, &[2, 7], vec![]);
+    let cbix = mldsa_syscall_v1_tx(
+        &payer,
+        &[consume, ComputeBudgetInstruction::set_compute_unit_limit(0)],
+        &[],
+        bank.last_blockhash(),
+    );
+    let expected_fee = (150 + 40_000) * 10;
+    assert_eq!(mldsa_fee_for_message(&bank, &cbix), Some(expected_fee));
+    let before = bank.get_balance(&payer.pubkey());
+    assert_eq!(
+        bank.try_process_entry_transactions(vec![cbix]).unwrap(),
+        vec![Ok(())]
+    );
+    assert_eq!(before - bank.get_balance(&payer.pubkey()), expected_fee);
+    // The ML-DSA id is not a precompile yet: priced as a non-builtin at the
+    // v1 limit (10,000 CU), no ML-DSA block cost, and it cannot execute.
     let precompile = mldsa44_v1_transaction(&payer, bank.last_blockhash(), false, 1);
-    assert_eq!(mldsa_fee_for_message(&bank, &precompile), Some(2_000_000));
+    assert_eq!(mldsa_fee_for_message(&bank, &precompile), Some(100_000));
+    assert_eq!(signature_cost(&bank, &precompile), SIGNATURE_COST);
+    assert_eq!(
+        bank.try_process_entry_transactions(vec![precompile])
+            .unwrap(),
+        vec![Err(TransactionError::ProgramAccountNotFound)]
+    );
     assert_eq!(
         bank.try_process_entry_transactions(vec![verify_tx(&bank)])
             .unwrap(),
@@ -12909,25 +12962,34 @@ fn test_mldsa_gates_activate_at_epoch_boundary() {
     );
 
     // Feature accounts are created; the activation happens at the next epoch.
-    for id in [fee_model, syscall] {
-        bank.store_account(&id, &feature::create_account(&Feature::default(), 42));
+    for id in &gates {
+        bank.store_account(id, &feature::create_account(&Feature::default(), 42));
     }
-    let next_epoch = bank.epoch_schedule().get_first_slot_in_epoch(bank.epoch() + 1);
+    let next_epoch = bank
+        .epoch_schedule()
+        .get_first_slot_in_epoch(bank.epoch() + 1);
     let still_old =
         Bank::new_from_parent_with_bank_forks(bank_forks.as_ref(), bank, leader, next_epoch - 1);
-    assert!(!still_old.feature_set.is_active(&fee_model));
+    assert!(!still_old.feature_set.is_active(&precompile_gate));
     goto_end_of_slot(still_old.clone());
     let bank =
         Bank::new_from_parent_with_bank_forks(bank_forks.as_ref(), still_old, leader, next_epoch);
-    assert!(bank.feature_set.is_active(&fee_model));
-    assert!(bank.feature_set.is_active(&syscall));
+    for gate in &gates {
+        assert!(bank.feature_set.is_active(gate));
+    }
 
-    // After: 14,400 CU per signature, and the syscall verifies.
+    // After: 14,400 CU per signature (fee and block cost), and the syscall
+    // verifies.
     let precompile = mldsa44_v1_transaction(&payer, bank.last_blockhash(), false, 2);
     assert_eq!(mldsa_fee_for_message(&bank, &precompile), Some(144_000));
+    assert_eq!(
+        signature_cost(&bank, &precompile),
+        SIGNATURE_COST + MLDSA_VERIFY_COST
+    );
     let before = bank.get_balance(&payer.pubkey());
     assert_eq!(
-        bank.try_process_entry_transactions(vec![precompile]).unwrap(),
+        bank.try_process_entry_transactions(vec![precompile])
+            .unwrap(),
         vec![Ok(())]
     );
     assert_eq!(before - bank.get_balance(&payer.pubkey()), 144_000);

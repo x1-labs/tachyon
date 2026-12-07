@@ -1739,15 +1739,23 @@ pub mod committed_update {
 pub mod enable_mldsa_precompile {
     //! X1: enable the ML-DSA (FIPS 204) signature verification precompile
     //! (`MLDSASigVerify11111111111111111111111111111`, see `x1-mldsa-program`).
+    //!
+    //! Also (with the ML-DSA fee/cost changes): the cost model charges
+    //! `MLDSA_VERIFY_COST` per ML-DSA signature once this is active, and v1
+    //! messages are priced under the v1 fee rules (`solana_fee`,
+    //! `FeeFeatures::v1_fee_rules`). A release must not contain this gate
+    //! without those changes: see `docs/mldsa/rollout.md`.
     solana_pubkey::declare_id!("7SRDB38VRAiYsUmFEgroXDQPzvmRVouGbmyj7ms8ferb");
 }
 
 pub mod enable_mldsa_fee_model {
     //! X1: price ML-DSA precompile transactions by what they consume. The
-    //! ML-DSA precompile is charged as a builtin at `MLDSA_VERIFY_COST` CU per
-    //! signature (instead of the 200,000-CU non-builtin default), and a v1
-    //! transaction's `TransactionConfig.compute_unit_limit` replaces the assumed
-    //! per-instruction cost of its non-builtin instructions.
+    //! ML-DSA precompile (once `enable_mldsa_precompile` is active) is charged
+    //! as a builtin at `MLDSA_VERIFY_COST` CU per signature instead of the
+    //! 200,000-CU non-builtin default, every non-vote transaction pays at least
+    //! the minimum base fee, and v1 messages follow the v1 fee rules (which
+    //! `enable_tx_v1` already switches on for them; see
+    //! `solana_fee::FeeFeatures::v1_fee_rules`).
     solana_pubkey::declare_id!("6tdHgfQSqJRzetPr9VscMEWq5Ca7JV7Phfjr8QJJeNg1");
 }
 
