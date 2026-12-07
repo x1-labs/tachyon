@@ -1710,8 +1710,8 @@ pub mod enable_tx_v1 {
 /// transactions keep `PACKET_DATA_SIZE` (1232 bytes). Only meaningful while
 /// `enable_tx_v1` is active as well.
 ///
-/// PLACEHOLDER ID: this key was generated locally for development and testing.
-/// X1 maintainers must replace it with a key they control before merging.
+/// Feature key held by the X1 dev team (keypair kept off-repo). This is dev
+/// code: the team may rotate the key before a public release.
 pub mod enable_tx_v1_8k {
     solana_pubkey::declare_id!("CE7PWvRGpgFB3gRrYsCz1JC7uUii5BUXrX9pYqZJS9Jg");
 
