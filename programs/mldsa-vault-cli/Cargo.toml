@@ -1,0 +1,30 @@
+[package]
+name = "x1-mldsa-vault-cli"
+description = "Localnet end-to-end driver for the X1 ML-DSA vault program (v1 transactions over JSON-RPC)."
+version = "0.1.0"
+license = "Apache-2.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "mldsa-vault-e2e"
+path = "src/main.rs"
+
+[dependencies]
+x1-mldsa-vault = { path = "../mldsa-vault", features = ["no-entrypoint", "syscall"] }
+solana-message = { version = "=4.1.1", features = ["wincode"] }
+solana-transaction = { version = "=4.1.1", features = ["wincode", "verify"] }
+solana-keypair = "=3.1.2"
+solana-signer = "=3.0.0"
+solana-hash = "=4.3.0"
+solana-instruction = "=3.4.0"
+solana-pubkey = "=4.2.0"
+wincode = "=0.5.3"
+ml-dsa = { version = "=0.1.2", default-features = false, features = ["alloc"] }
+ureq = { version = "2", features = ["json"] }
+serde_json = "1"
+base64 = "0.22"
+bs58 = "0.5"
+rand = "0.8"
+
+[workspace]
