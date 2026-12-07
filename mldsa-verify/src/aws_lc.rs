@@ -93,8 +93,12 @@
 //!    CPU path AWS-LC dispatched to on this machine; a wrong verdict aborts
 //!    before any transaction is verified. Cost: nine verifies, once.
 //!
-//! The crate has no `log` dependency, so the selected backend is not logged
-//! here; it is exposed as [`crate::BACKEND`].
+//! These run on the first [`crate::init`] or [`crate::verify`] call, whichever
+//! comes first. The validator calls `crate::init` at boot
+//! (`solana_core::validator::Validator::new`, unconditionally, whatever the
+//! log level) and logs the result as `ML-DSA verify backend: aws-lc`. This
+//! crate has no `log` dependency; the backend is also exposed as
+//! [`crate::BACKEND`].
 
 use {
     crate::{Level, MAX_CONTEXT_LEN},
