@@ -53,7 +53,7 @@ run() {
 }
 
 run verify-send          ok   verify-send
-run verify-send-tampered fail verify-send --tamper
+run verify-send-tampered custom:2 verify-send --tamper
 run hybrid-send          ok   hybrid-send --ed25519 "$K/ed.json" --msg-hex 78312d6d6c647361
-run hybrid-send-tampered fail hybrid-send --ed25519 "$K/ed.json" --msg-hex 78312d6d6c647361 --tamper
+run hybrid-send-tampered custom:2 hybrid-send --ed25519 "$K/ed.json" --msg-hex 78312d6d6c647361 --tamper
 finish

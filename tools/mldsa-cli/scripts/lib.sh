@@ -1,8 +1,11 @@
 # Shared helpers for the smoke scripts (sourced). Every recorded row is checked
 # against its expected outcome; `finish` exits 1 if any row did not match.
-#   ok      the transaction landed and succeeded
-#   fail    it did not succeed (rejected by RPC/simulation or failed on chain)
-#   refused the CLI refused before signing/sending (no signature in the row)
+#   ok          the transaction landed and succeeded
+#   custom:N    it landed and failed with InstructionError Custom(N) (exact code)
+#   error:TEXT  no successful transaction, and the CLI's error output contains
+#               TEXT (refused before signing, rejected by the RPC, or never
+#               confirmed); a dead validator or an unrelated CLI error does not
+#               match
 SMOKE_BAD=0
 SMOKE_ROWS=0
 
@@ -19,10 +22,14 @@ d.update(case=label, expect=expect, url=url)
 ok = d.get("ok") is True
 if expect == "ok":
     d["pass"] = ok
-elif expect == "fail":
-    d["pass"] = not ok
-elif expect == "refused":
-    d["pass"] = "signature" not in d and "error" in d
+elif expect.startswith("custom:"):
+    want = int(expect.split(":", 1)[1])
+    err = d.get("err") or {}
+    ie = err.get("InstructionError") if isinstance(err, dict) else None
+    d["pass"] = (not ok and "signature" in d and isinstance(ie, list) and len(ie) == 2
+                 and isinstance(ie[1], dict) and ie[1].get("Custom") == want)
+elif expect.startswith("error:"):
+    d["pass"] = not ok and expect.split(":", 1)[1] in d.get("error", "")
 else:
     d["pass"] = False
 print(json.dumps(d))

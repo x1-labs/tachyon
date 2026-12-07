@@ -13,6 +13,8 @@ export declare const VAULT_MESSAGE_DOMAIN: Uint8Array;
 export declare const VAULT_CLUSTER_DOMAIN: Uint8Array;
 export declare const VAULT_ACCOUNT_VERSION: 3;
 export declare const DEFAULT_VALID_FOR_SLOTS: 150;
+export declare const MAX_VALIDITY_SLOTS: 216000;
+export declare function validityWindowOk(currentSlot: bigint | number, validUntilSlot: bigint | number): boolean;
 export declare const ROTATION_CONFIRM_SLOTS: 216000;
 export declare const KNOWN_CLUSTERS: readonly string[];
 export declare function clusterId(name: string): Uint8Array;
@@ -195,8 +197,14 @@ export declare function vaultInstruction(o: {
 export declare function vaultRevertRotateInstruction(vault: Address): Instruction;
 export declare function buildVaultActionTx(o: {
   payer: Uint8Array; keypair: MlDsaKeypair; vault: Address; nonce?: bigint | number; action: VaultAction;
-  /** Last slot the action may execute at, e.g. (await rpc.getSlot()) + 150n. */
+  /** Last slot the action may execute at, e.g. (await rpc.getSlot()) + BigInt(DEFAULT_VALID_FOR_SLOTS); at most currentSlot + MAX_VALIDITY_SLOTS. */
   validUntilSlot: bigint | number;
+  /** Slot validUntilSlot was based on; if given, the program's window rule is checked. */
+  currentSlot?: bigint | number;
+  /** Independent upper bound for validUntilSlot (the RPC reports the slot). */
+  maxValidUntilSlot?: bigint | number;
+  /** Refuse unless the account's nonce is this (the RPC reports the nonce). */
+  expectNonce?: bigint | number;
   /** Name of the cluster you mean to sign for, e.g. 'x1-mainnet'. */
   cluster: string;
   /** Vault account data; must belong to `cluster`. */

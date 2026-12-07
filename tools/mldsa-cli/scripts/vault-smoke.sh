@@ -54,16 +54,16 @@ prep() {  # Prepare until the key cache is complete; one results row per tx
 }
 prep vault-prepare --key "$K/vault-key.json"
 run vault-transfer          ok      vault transfer "${CL[@]}" --key "$K/vault-key.json" --to "$DEST" --lamports 100000000
-run vault-transfer-replay   fail    vault transfer "${CL[@]}" --key "$K/vault-key.json" --to "$DEST" --lamports 100000000 --nonce 0
-run vault-transfer-tampered fail    vault transfer "${CL[@]}" --key "$K/vault-key.json" --to "$DEST" --lamports 100000000 --tamper
-run vault-wrong-cluster     refused vault transfer --cluster x1-mainnet --key "$K/vault-key.json" --to "$DEST" --lamports 100000000
-run vault-transfer-expired  fail    vault transfer "${CL[@]}" --key "$K/vault-key.json" --to "$DEST" --lamports 100000000 --valid-until-slot 1
+run vault-transfer-replay   custom:5 vault transfer "${CL[@]}" --key "$K/vault-key.json" --to "$DEST" --lamports 100000000 --nonce 0
+run vault-transfer-tampered custom:5 vault transfer "${CL[@]}" --key "$K/vault-key.json" --to "$DEST" --lamports 100000000 --tamper
+run vault-wrong-cluster     "error:refusing to sign" vault transfer --cluster x1-mainnet --key "$K/vault-key.json" --to "$DEST" --lamports 100000000
+run vault-transfer-expired  custom:15 vault transfer "${CL[@]}" --key "$K/vault-key.json" --to "$DEST" --lamports 100000000 --valid-until-slot 1
 run vault-cancel            ok      vault cancel "${CL[@]}" --key "$K/vault-key.json"
 run vault-rotate            ok      vault rotate "${CL[@]}" --key "$K/vault-key.json" --new-key "$K/vault-key2.json"
 prep vault-prepare-after-rotate --key "$K/vault-key2.json" --vault "$VAULT"
 run vault-confirm-rotation  ok      vault cancel "${CL[@]}" --key "$K/vault-key2.json" --vault "$VAULT"
-run vault-revert-none       refused vault revert-rotate --vault "$VAULT"
+run vault-revert-none       "error:no rotation is pending" vault revert-rotate --vault "$VAULT"
 run vault-transfer-newkey   ok      vault transfer "${CL[@]}" --key "$K/vault-key2.json" --vault "$VAULT" --to "$DEST" --lamports 100000000
-run vault-transfer-oldkey   refused vault transfer "${CL[@]}" --key "$K/vault-key.json" --vault "$VAULT" --to "$DEST" --lamports 100000000
+run vault-transfer-oldkey   "error:not the vault's current ML-DSA key" vault transfer "${CL[@]}" --key "$K/vault-key.json" --vault "$VAULT" --to "$DEST" --lamports 100000000
 "$CLI" vault show --url "$URL" --key "$K/vault-key2.json" --vault "$VAULT"
 finish

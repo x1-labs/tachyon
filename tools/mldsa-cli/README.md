@@ -117,11 +117,23 @@ and send it in **inline** mode, where the 2420-byte signature sits inside the va
 - **Expiry:** every signature carries `valid_until_slot` = current slot + `--valid-for-slots` (default 150, about a
   minute; `--valid-until-slot N` sets it directly). Later the program fails the action with `Custom(15)` (`Expired`).
   A signature is a bearer authorization until its nonce is used or it expires; `vault cancel` consumes the nonce to
-  void one that failed or never landed.
+  void one that failed or never landed. The program caps the window at 216,000 slots (about 24 h; `Custom(19)`), and
+  the CLI refuses to sign unless `slot <= valid_until_slot <= slot + 216000` and `--valid-for-slots` is 1..=216000.
+- **Hostile RPC caveat:** the current slot and the nonce both come from the RPC. A lying node cannot make a
+  signature valid for longer than the cap, but it can shift the window into the future or have you sign for a future
+  nonce, so a signature that failed to land could become usable later. Use a trusted RPC; if you know bounds
+  independently, pass `--max-valid-until-slot N` and `--expect-nonce N` (the CLI refuses outside them). To void an
+  outstanding signature, `vault cancel` at its nonce once the vault reaches it. The CLI prints the nonce, the RPC slot
+  and `valid_until_slot` before signing. Loopback detection (the `x1-localnet` default) parses the URL; a URL with
+  userinfo (`http://localhost:1@host`) is not loopback.
 - **Two-step rotation:** `vault rotate` (signed by the current key) switches the vault to the new key and marks the
   rotation pending. Run `vault prepare --key NEW --vault ADDR`, then confirm with `vault cancel --key NEW --vault ADDR`
   (the first action signed by the new key confirms it). Until confirmed, anyone may `vault revert-rotate` back to the
   old key after `rotated_slot + 216000` slots. `vault show` prints `rotation_pending`, `rotated_slot` and that slot.
+  **Do not stop after `vault rotate`:** if you rotated because the old key may be exposed and never confirm, the old
+  key becomes valid again about a day later. In automation, check `vault show` for `"rotation_pending": false`.
+- **Client checks** (also for offline `vault message`): policy 0 needs the zero hybrid key, policy 1 a non-zero one;
+  a transfer to the vault itself and `source == dest` token transfers are refused.
 - **Token transfers:** the signed `TransferToken` payload is `token_program || mint || source || dest || amount`, so
   the debited vault token account (`--source`, default the vault's ATA) is signed. `source == dest` is refused.
 - Account v3: `cluster_id` at 1396, `previous_pubkey` at 1428, `rotated_slot` at 2740, `cache_flags` at 2748,
@@ -173,7 +185,10 @@ tools/mldsa-cli/scripts/smoke.sh http://127.0.0.1:18899 /tmp/mldsa-smoke
 ```
 
 The script creates throwaway keys and airdrops to the payer. It then sends `verify-send` and `hybrid-send`, plus a
-`--tamper` version of each that must fail. Each result is appended to `results.jsonl`.
+`--tamper` version of each that must fail with `Custom(2)`. Each result is appended to `results.jsonl` with a `pass`
+field. Negative rows name the exact outcome (`custom:N` = landed and failed with that code, `error:TEXT` = refused or
+never confirmed with that message), so a dead validator or an unrelated error does not pass; the scripts exit 1 if any
+row does not match (`scripts/lib.sh`).
 
 ```sh
 tools/mldsa-cli/scripts/vault-smoke.sh http://127.0.0.1:38899 /tmp/mldsa-vault-smoke

@@ -21,6 +21,21 @@ pub const VAULT_ACCOUNT_VERSION: u8 = 3;
 /// Default signature lifetime: `valid_until_slot = current slot + 150`
 /// (about one minute at 400 ms slots).
 pub const DEFAULT_VALID_FOR_SLOTS: u64 = 150;
+/// Longest validity window the program accepts (C round 5, `c98eb3d`):
+/// `valid_until_slot` may be at most this many slots after the current slot,
+/// else Custom(19) `ValidityTooLong`. Clients apply the same bound before
+/// signing ([`validity_window_ok`]).
+pub const MAX_VALIDITY_SLOTS: u64 = 216_000;
+const _: () = assert!(DEFAULT_VALID_FOR_SLOTS <= MAX_VALIDITY_SLOTS);
+
+/// Same rule as the program and C's client: `current_slot <= valid_until_slot
+/// <= current_slot + MAX_VALIDITY_SLOTS`. `current_slot` comes from the RPC,
+/// so this bounds the window's length, not its start: an RPC that lies about
+/// the slot can still move the window (see README "hostile RPC").
+pub fn validity_window_ok(current_slot: u64, valid_until_slot: u64) -> bool {
+    valid_until_slot >= current_slot && valid_until_slot - current_slot <= MAX_VALIDITY_SLOTS
+}
+
 /// Slots the new key has to confirm a rotation before anyone may send
 /// `RevertRotate` (216,000 slots, about 24 h).
 pub const ROTATION_CONFIRM_SLOTS: u64 = 216_000;
@@ -115,8 +130,8 @@ pub enum VaultAction {
         destination: Pubkey,
         lamports: u64,
     },
-    /// `source` is the vault-owned token account debited; it is signed (v2)
-    /// and must differ from `dest_ata`.
+    /// `source` is the vault-owned token account debited; it is part of the
+    /// signed payload and must differ from `dest_ata`.
     TransferToken {
         token_program: Pubkey,
         mint: Pubkey,
@@ -140,11 +155,15 @@ pub enum VaultAction {
 impl VaultAction {
     /// The checks the vault program applies to the action's fields (shared by
     /// the sending path and offline `vault message`): ML-DSA-44 rotation key,
-    /// policy 0/1 with a non-zero hybrid key for policy 1, token source !=
-    /// destination.
-    pub fn validate(&self) -> Result<()> {
+    /// policy 0 with the zero hybrid key / policy 1 with a non-zero one, token
+    /// source != destination, no transfer to the vault itself.
+    pub fn validate(&self, vault: &Pubkey) -> Result<()> {
         match self {
-            Self::Transfer { .. } | Self::Cancel => {}
+            Self::Cancel => {}
+            Self::Transfer { destination, .. } => ensure!(
+                destination != vault,
+                "the transfer destination is the vault itself (the program rejects it with Custom 10)"
+            ),
             Self::TransferToken {
                 source, dest_ata, ..
             } => ensure!(
@@ -170,6 +189,10 @@ impl VaultAction {
                 ensure!(
                     *policy == 0 || *hybrid_ed25519 != Pubkey::default(),
                     "policy 1 (hybrid) needs a non-zero hybrid Ed25519 key"
+                );
+                ensure!(
+                    *policy == 1 || *hybrid_ed25519 == Pubkey::default(),
+                    "policy 0 (ML-DSA only) needs the zero hybrid key (the program rejects any other with Custom 9)"
                 );
             }
         }
@@ -890,6 +913,17 @@ mod tests {
     }
 
     #[test]
+    fn validity_window_matches_the_program() {
+        assert!(validity_window_ok(100, 100));
+        assert!(validity_window_ok(100, 100 + MAX_VALIDITY_SLOTS));
+        assert!(!validity_window_ok(100, 101 + MAX_VALIDITY_SLOTS));
+        assert!(!validity_window_ok(100, 99));
+        assert!(!validity_window_ok(0, u64::MAX));
+        assert!(validity_window_ok(u64::MAX, u64::MAX));
+        assert_eq!(MAX_VALIDITY_SLOTS, 216_000);
+    }
+
+    #[test]
     fn action_validation() {
         let ok = [
             VaultAction::Transfer {
@@ -918,7 +952,7 @@ mod tests {
             },
         ];
         for a in ok {
-            a.validate().unwrap();
+            a.validate(&pk(99)).unwrap();
         }
         let bad = [
             VaultAction::SetPolicy {
@@ -944,9 +978,19 @@ mod tests {
                 dest_ata: pk(3),
                 amount: 1,
             },
+            // Round 5 (Fable r3 F-3): policy 0 with a non-zero hybrid key,
+            // transfer to the vault itself.
+            VaultAction::SetPolicy {
+                policy: 0,
+                hybrid_ed25519: pk(2),
+            },
+            VaultAction::Transfer {
+                destination: pk(99),
+                lamports: 1,
+            },
         ];
         for a in bad {
-            assert!(a.validate().is_err(), "{a:?}");
+            assert!(a.validate(&pk(99)).is_err(), "{a:?}");
         }
     }
 

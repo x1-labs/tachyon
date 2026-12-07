@@ -550,3 +550,30 @@ test('F-4: hybrid-policy vault needs its co-signer', async () => {
   assert.ok(buildVaultActionTx({ ...base, hybrid: [h] }).size > 0);
   assert.ok(buildVaultActionTx({ ...base, payer: h }).size > 0, 'payer is the co-signer');
 });
+
+test('round 5: validity window, expectNonce, policy 0 key, transfer to self (Fable r3 F-1/F-3/F-4)', async () => {
+  const { buildVaultActionTx, clusterId: cidOf, validityWindowOk, MAX_VALIDITY_SLOTS, DEFAULT_VALID_FOR_SLOTS } = await import('../src/index.js');
+  assert.equal(MAX_VALIDITY_SLOTS, 216000);
+  assert.ok(validityWindowOk(100n, 100n) && validityWindowOk(100, 100 + MAX_VALIDITY_SLOTS));
+  assert.ok(!validityWindowOk(100, 101 + MAX_VALIDITY_SLOTS) && !validityWindowOk(100n, 99n));
+  assert.ok(!validityWindowOk(0n, 2n ** 64n - 1n));
+  // The documented expression works with a BigInt slot (F-4).
+  const slot = 1000n;
+  assert.equal(slot + BigInt(DEFAULT_VALID_FOR_SLOTS), 1150n);
+  const kp = new MlDsaKeypair(44, SEED);
+  const vault = kp.vaultAddress().address;
+  const base = { payer, keypair: kp, cluster: 'x1-localnet', vault, recentBlockhash: BLOCKHASH,
+    vaultData: vaultAccountData({ pk: kp.publicKey, cid: cidOf('x1-localnet'), nonce: 3n }),
+    action: { type: 'Transfer', destination: bs58encode(new Uint8Array(32).fill(3)), lamports: 1n } };
+  assert.ok(buildVaultActionTx({ ...base, currentSlot: slot, validUntilSlot: slot + 150n }).size > 0);
+  assert.throws(() => buildVaultActionTx({ ...base, currentSlot: slot, validUntilSlot: slot + 216001n }), /not within/);
+  assert.throws(() => buildVaultActionTx({ ...base, currentSlot: slot, validUntilSlot: slot - 1n }), /not within/);
+  // Hostile RPC reporting 2^63 as the slot: an independent bound refuses.
+  assert.throws(() => buildVaultActionTx({ ...base, currentSlot: 2n ** 63n, validUntilSlot: 2n ** 63n + 150n, maxValidUntilSlot: 5_000_000n }), /exceeds maxValidUntilSlot/);
+  assert.throws(() => buildVaultActionTx({ ...base, validUntilSlot: 1150n, expectNonce: 9n }), /nonce 3/);
+  assert.ok(buildVaultActionTx({ ...base, validUntilSlot: 1150n, expectNonce: 3 }).size > 0);
+  // F-3
+  assert.throws(() => vaultSignedMessage(CID, vault, 0n, 1n, { type: 'SetPolicy', policy: 0, hybridEd25519: bs58encode(new Uint8Array(32).fill(2)) }), /zero hybridEd25519/);
+  assert.throws(() => vaultSignedMessage(CID, vault, 0n, 1n, { type: 'Transfer', destination: vault, lamports: 1n }), /vault itself/);
+  assert.throws(() => buildVaultActionTx({ ...base, validUntilSlot: 1150n, action: { type: 'Transfer', destination: vault, lamports: 1n } }), /vault itself/);
+});

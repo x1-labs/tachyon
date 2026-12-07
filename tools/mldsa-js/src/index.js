@@ -24,6 +24,24 @@ export const VAULT_CLUSTER_DOMAIN = utf8('x1-mldsa-vault-cluster');
 export const VAULT_ACCOUNT_VERSION = 3;
 /** Default signature lifetime in slots (valid_until_slot = current slot + 150, about a minute). */
 export const DEFAULT_VALID_FOR_SLOTS = 150;
+/**
+ * Longest validity window the program accepts (C round 5): validUntilSlot may
+ * be at most this many slots after the current slot (else Custom 19
+ * ValidityTooLong). Clients apply the same bound before signing.
+ */
+export const MAX_VALIDITY_SLOTS = 216_000;
+
+/**
+ * The program's (and C's client's) rule: currentSlot <= validUntilSlot <=
+ * currentSlot + MAX_VALIDITY_SLOTS. Accepts numbers or BigInts. The current
+ * slot normally comes from the RPC, so this bounds the window's length, not
+ * its start; pass an independent upper bound (maxValidUntilSlot) if you have one.
+ */
+export function validityWindowOk(currentSlot, validUntilSlot) {
+  const s = BigInt(currentSlot);
+  const v = BigInt(validUntilSlot);
+  return v >= s && v - s <= BigInt(MAX_VALIDITY_SLOTS);
+}
 /** Slots the new key has to confirm a rotation before anyone may send RevertRotate. */
 export const ROTATION_CONFIRM_SLOTS = 216_000;
 export const KNOWN_CLUSTERS = Object.freeze(['x1-localnet', 'x1-devnet', 'x1-testnet', 'x1-mainnet']);
@@ -412,6 +430,9 @@ export function vaultActionPayload(action) {
       if (action.policy === 1 && hybrid.every((b) => b === 0)) {
         throw new Error('policy 1 (hybrid) needs a real hybridEd25519 key, not the zero key');
       }
+      if (action.policy === 0 && !hybrid.every((b) => b === 0)) {
+        throw new Error('policy 0 (ML-DSA only) needs the zero hybridEd25519 key (the program rejects any other with Custom 9)');
+      }
       return concatBytes(u8(action.policy, 'policy'), hybrid);
     }
     default:
@@ -449,8 +470,9 @@ function requireSource(action) {
  * refuses on mismatch), or `clusterId(name)` offline. Never pass the id read
  * from the account: a hostile or misconfigured RPC could serve the vault of
  * another cluster and obtain a signature valid there. `validUntilSlot` is the
- * last slot at which the action may execute (later: Custom 15 Expired); keep
- * it short (current slot + DEFAULT_VALID_FOR_SLOTS).
+ * last slot at which the action may execute (later: Custom 15 Expired; more
+ * than MAX_VALIDITY_SLOTS ahead: Custom 19); keep it short:
+ * `(await rpc.getSlot()) + BigInt(DEFAULT_VALID_FOR_SLOTS)`.
  */
 export function vaultSignedMessage(clusterIdBytes, vault, nonce, validUntilSlot, action) {
   if (!(clusterIdBytes instanceof Uint8Array) || clusterIdBytes.length !== 32) {
@@ -461,6 +483,9 @@ export function vaultSignedMessage(clusterIdBytes, vault, nonce, validUntilSlot,
   }
   const tag = VaultActionTag[action.type];
   if (tag === undefined) throw new Error(`unknown vault action ${action.type}`);
+  if (action.type === 'Transfer' && compareBytes(addressBytes(action.destination), addressBytes(vault)) === 0) {
+    throw new Error('the transfer destination is the vault itself (the program rejects it with Custom 10)');
+  }
   return concatBytes(
     VAULT_MESSAGE_DOMAIN,
     clusterIdBytes,
@@ -897,18 +922,31 @@ export function vaultInstruction({ feePayer, vault, action, validUntilSlot, sign
  * cluster, if `keypair` is not the vault's key, or if a hybrid-policy vault
  * lacks its co-signer. `nonce` defaults to the account's. `validUntilSlot`
  * (required) is the last slot the action may execute at: use
- * `await rpc.getSlot() + DEFAULT_VALID_FOR_SLOTS`. `hybrid` are Ed25519
+ * `(await rpc.getSlot()) + BigInt(DEFAULT_VALID_FOR_SLOTS)` (getSlot returns a
+ * BigInt). Pass `currentSlot` (the slot you based it on) to have the window
+ * checked like the program does, and `maxValidUntilSlot` / `expectNonce` if
+ * you know bounds independently of the RPC (which reports both the slot and
+ * the nonce). `hybrid` are Ed25519
  * seeds/keypairs that co-sign (hybrid policy / SetPolicy). After a RotateKey,
  * the first action signed by the new key (usually `{ type: 'Cancel' }`)
  * confirms the rotation.
  */
-export function buildVaultActionTx({ payer, keypair, cluster, vaultData, vault, nonce, validUntilSlot, action, hybrid = [], recentBlockhash, config = VAULT_V1_CONFIG, ...rest }) {
-  if (validUntilSlot == null) throw new TypeError('buildVaultActionTx needs validUntilSlot (e.g. await rpc.getSlot() + DEFAULT_VALID_FOR_SLOTS)');
+export function buildVaultActionTx({ payer, keypair, cluster, vaultData, vault, nonce, validUntilSlot, currentSlot, maxValidUntilSlot, expectNonce, action, hybrid = [], recentBlockhash, config = VAULT_V1_CONFIG, ...rest }) {
+  if (validUntilSlot == null) throw new TypeError('buildVaultActionTx needs validUntilSlot (e.g. (await rpc.getSlot()) + BigInt(DEFAULT_VALID_FOR_SLOTS))');
+  if (currentSlot != null && !validityWindowOk(currentSlot, validUntilSlot)) {
+    throw new Error(`refusing to sign: validUntilSlot ${validUntilSlot} is not within [${currentSlot}, ${currentSlot} + ${MAX_VALIDITY_SLOTS}]`);
+  }
+  if (maxValidUntilSlot != null && BigInt(validUntilSlot) > BigInt(maxValidUntilSlot)) {
+    throw new Error(`refusing to sign: validUntilSlot ${validUntilSlot} exceeds maxValidUntilSlot ${maxValidUntilSlot}`);
+  }
   if ('clusterId' in rest) throw new TypeError('buildVaultActionTx takes `cluster` (a name) and `vaultData`, not `clusterId`');
   if (keypair.parameterSet !== 44) throw new Error(`the vault program supports ML-DSA-44 keys only (got ML-DSA-${keypair.parameterSet})`);
   const cid = signingClusterId(vaultData, cluster);
   const acct = decodeVaultAccount(vaultData);
   if (compareBytes(acct.mldsaPubkey, keypair.publicKey) !== 0) throw new Error('keypair is not the vault\'s current ML-DSA key');
+  if (expectNonce != null && BigInt(expectNonce) !== acct.nonce) {
+    throw new Error(`refusing to sign: the account reports nonce ${acct.nonce}, expectNonce is ${expectNonce}`);
+  }
   const payerPub = ed25519.getPublicKey(payer.slice(0, 32));
   const hybridPubs = hybrid.map((h) => ed25519.getPublicKey(h.slice(0, 32)));
   if (acct.policy === 1) {

@@ -258,3 +258,62 @@ fn ed25519_keygen_force_sets_0600_before_writing() {
     let arr: Vec<u8> = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
     assert_eq!(arr.len(), 64);
 }
+
+#[test]
+fn round5_client_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    let k = keygen(dir.path(), "k.json", "44");
+    let (ok, vault, err) = cli(&["vault-address", "--key", &k]);
+    assert!(ok, "{err}");
+    let vault = vault.trim().to_string();
+    let msg = |extra: &[&str]| {
+        let mut a = vec![
+            "vault",
+            "message",
+            "--key",
+            &k,
+            "--cluster",
+            "x1-localnet",
+            "--nonce",
+            "0",
+            "--valid-until-slot",
+            "9",
+        ];
+        a.extend_from_slice(extra);
+        cli(&a)
+    };
+    // F-3: policy 0 with a non-zero hybrid key; transfer to the vault itself.
+    let (ok, _, err) = msg(&[
+        "set-policy",
+        "--policy",
+        "0",
+        "--hybrid-ed25519",
+        "11111111111111111111111111111112",
+    ]);
+    assert!(!ok && err.contains("zero hybrid key"), "{err}");
+    let (ok, _, err) = msg(&["transfer", "--to", &vault, "--lamports", "1"]);
+    assert!(!ok && err.contains("vault itself"), "{err}");
+    // F-1: an explicit upper bound applies offline too.
+    let (ok, _, err) = msg(&["--max-valid-until-slot", "8", "cancel"]);
+    assert!(!ok && err.contains("--max-valid-until-slot"), "{err}");
+    assert!(msg(&["--max-valid-until-slot", "9", "cancel"]).0);
+    // F-2: a userinfo URL is not loopback, so --cluster is required (refused
+    // before any network access).
+    let payer = dir.path().join("payer.json");
+    assert!(cli(&["ed25519-keygen", "--out", payer.to_str().unwrap()]).0);
+    let (ok, _, err) = cli(&[
+        "vault",
+        "transfer",
+        "--url",
+        "http://localhost:1@rpc.invalid",
+        "--payer",
+        payer.to_str().unwrap(),
+        "--key",
+        &k,
+        "--to",
+        "11111111111111111111111111111112",
+        "--lamports",
+        "1",
+    ]);
+    assert!(!ok && err.contains("--cluster NAME is required"), "{err}");
+}

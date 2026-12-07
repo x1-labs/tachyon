@@ -27,6 +27,8 @@ struct Cli {
     cmd: Cmd,
 }
 
+// Parsed once at startup; boxing the larger variants buys nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 enum Cmd {
     /// Generate an ML-DSA key file (mode 0600). The secret seed is never printed.
@@ -226,9 +228,15 @@ enum VaultCmd {
         /// Last slot at which the action may execute (required offline).
         #[arg(long)]
         valid_until_slot: Option<u64>,
-        /// With --url and no --valid-until-slot: current slot + this.
+        /// With --url and no --valid-until-slot: current slot + this (at most 216000).
         #[arg(long, default_value_t = vault::DEFAULT_VALID_FOR_SLOTS)]
         valid_for_slots: u64,
+        /// Refuse if valid_until_slot would exceed this.
+        #[arg(long)]
+        max_valid_until_slot: Option<u64>,
+        /// With --url: refuse unless the vault's nonce is this.
+        #[arg(long)]
+        expect_nonce: Option<u64>,
         /// Cluster to sign for (the name the vault program was built with,
         /// e.g. x1-localnet); cluster id = sha256("x1-mldsa-vault-cluster" || name).
         #[arg(long, conflicts_with = "cluster_id")]
@@ -355,11 +363,20 @@ struct VaultTxArgs {
     nonce: Option<u64>,
     /// The signature expires after current slot + this many slots (v3
     /// valid_until_slot; the program rejects later execution with Custom 15).
+    /// At most 216000 (the program's cap, Custom 19).
     #[arg(long, default_value_t = vault::DEFAULT_VALID_FOR_SLOTS)]
     valid_for_slots: u64,
-    /// Sign with this valid_until_slot instead of current slot + --valid-for-slots.
+    /// Sign with this valid_until_slot instead of current slot + --valid-for-slots
+    /// (must be within [slot, slot + 216000] of the RPC's slot).
     #[arg(long, conflicts_with = "valid_for_slots")]
     valid_until_slot: Option<u64>,
+    /// Refuse to sign if valid_until_slot would exceed this (an upper bound you
+    /// know independently of the RPC, which reports the current slot).
+    #[arg(long)]
+    max_valid_until_slot: Option<u64>,
+    /// Refuse to sign unless the vault's nonce (as reported by the RPC) is this.
+    #[arg(long)]
+    expect_nonce: Option<u64>,
     /// Cluster you intend to sign for (the name the vault program was built
     /// with, e.g. x1-mainnet). The signed cluster id is derived from it, and
     /// the CLI refuses to sign if the vault account belongs to another
@@ -413,7 +430,7 @@ enum ActionArgs {
 impl ActionArgs {
     fn to_action(&self, vault: &Pubkey) -> Result<VaultAction> {
         let action = self.to_action_unchecked(vault)?;
-        action.validate()?;
+        action.validate(vault)?;
         Ok(action)
     }
 
@@ -795,14 +812,73 @@ fn run(cli: Cli) -> Result<()> {
     Ok(())
 }
 
-/// `valid_until_slot` for a new signature: the RPC's current (confirmed) slot
-/// plus `valid_for`. The window bounds how long a signature, which anyone
-/// holding it may submit, stays usable.
-fn valid_until(client: &RpcClient, valid_for: u64) -> Result<u64> {
-    ensure!(valid_for > 0, "--valid-for-slots must be at least 1");
+/// `valid_until_slot` for a new signature: `explicit`, or the RPC's current
+/// (confirmed) slot plus `valid_for`. Refused unless it lies in
+/// `[slot, slot + MAX_VALIDITY_SLOTS]` (the program's rule) and, if given, at
+/// or below `max_until`. The window bounds how long a signature, which anyone
+/// holding it may submit, stays usable. The slot comes from the RPC: a
+/// hostile node can still shift the window (not lengthen it); pass
+/// `--max-valid-until-slot` from an independent source to bound it.
+fn valid_until(
+    client: &RpcClient,
+    explicit: Option<u64>,
+    valid_for: u64,
+    max_until: Option<u64>,
+) -> Result<u64> {
     let slot = client.get_slot().context("getSlot")?;
-    slot.checked_add(valid_for)
-        .ok_or_else(|| anyhow!("valid_until_slot overflows"))
+    let vu = match explicit {
+        Some(v) => v,
+        None => {
+            ensure!(
+                (1..=vault::MAX_VALIDITY_SLOTS).contains(&valid_for),
+                "--valid-for-slots must be 1..={} (the program's cap)",
+                vault::MAX_VALIDITY_SLOTS
+            );
+            slot.checked_add(valid_for)
+                .ok_or_else(|| anyhow!("valid_until_slot overflows (RPC slot {slot})"))?
+        }
+    };
+    check_window(Some(slot), vu, max_until)?;
+    eprintln!(
+        "signature valid until slot {vu} (RPC slot {slot} + {}); the slot and nonce come from the RPC",
+        vu.saturating_sub(slot)
+    );
+    Ok(vu)
+}
+
+/// The window checks shared by the online and offline paths.
+fn check_window(
+    rpc_slot: Option<u64>,
+    valid_until_slot: u64,
+    max_until: Option<u64>,
+) -> Result<()> {
+    if let Some(slot) = rpc_slot {
+        ensure!(
+            vault::validity_window_ok(slot, valid_until_slot),
+            "refusing to sign: valid_until_slot {valid_until_slot} is not within [{slot}, {slot} + {}] \
+             of the RPC's slot (the program rejects it with Custom 15 / 19)",
+            vault::MAX_VALIDITY_SLOTS
+        );
+    }
+    if let Some(max) = max_until {
+        ensure!(
+            valid_until_slot <= max,
+            "refusing to sign: valid_until_slot {valid_until_slot} exceeds --max-valid-until-slot {max} \
+             (is the RPC reporting a wrong slot?)"
+        );
+    }
+    Ok(())
+}
+
+/// `--expect-nonce`: the RPC also reports the nonce.
+fn check_nonce(expect: Option<u64>, account_nonce: u64) -> Result<()> {
+    if let Some(n) = expect {
+        ensure!(
+            n == account_nonce,
+            "refusing to sign: the RPC reports vault nonce {account_nonce}, --expect-nonce is {n}"
+        );
+    }
+    Ok(())
 }
 
 /// The cluster to sign for: `--cluster`, or `x1-localnet` when the RPC URL is
@@ -813,15 +889,7 @@ fn resolve_cluster(cluster: Option<String>, url: &str) -> Result<String> {
         ensure!(!c.is_empty(), "--cluster must not be empty");
         return Ok(c);
     }
-    let host = url
-        .split("://")
-        .nth(1)
-        .unwrap_or(url)
-        .split(['/', '?'])
-        .next()
-        .unwrap_or("");
-    let host = host.rsplit_once(':').map_or(host, |(h, _)| h);
-    if matches!(host, "127.0.0.1" | "localhost" | "[::1]") {
+    if is_loopback_url(url) {
         eprintln!(
             "signing for cluster x1-localnet (loopback RPC; pass --cluster to choose another)"
         );
@@ -830,6 +898,24 @@ fn resolve_cluster(cluster: Option<String>, url: &str) -> Result<String> {
     bail!(
         "--cluster NAME is required to sign for a non-local RPC ({url}), e.g. --cluster x1-mainnet"
     )
+}
+
+/// True if `url` parses and its host is a loopback IP or `localhost`, with no
+/// userinfo (`http://localhost:1@host` connects to `host`, so it is not
+/// loopback).
+fn is_loopback_url(url: &str) -> bool {
+    let Ok(u) = url::Url::parse(url) else {
+        return false;
+    };
+    if !u.username().is_empty() || u.password().is_some() {
+        return false;
+    }
+    match u.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        None => false,
+    }
 }
 
 /// A hybrid-policy vault needs its stored Ed25519 key to co-sign: refuse
@@ -898,9 +984,9 @@ fn vault_action(
     action: VaultAction,
     extra_hybrid: Option<Keypair>,
 ) -> Result<()> {
-    action.validate()?;
     let key = MlDsaKeypair::read(&va.key)?;
     let vault = vault_address_for(&key, va.vault)?;
+    action.validate(&vault)?;
     let cluster = resolve_cluster(va.cluster.clone(), &va.net.url)?;
     let client = rpc(&va.net.url);
     let acc = fetch_vault_account(&client, &vault)?;
@@ -925,11 +1011,14 @@ fn vault_action(
             "note: a key rotation is pending; this action (signed by the new key) confirms it"
         );
     }
+    check_nonce(va.expect_nonce, state.nonce)?;
     let nonce = va.nonce.unwrap_or(state.nonce);
-    let valid_until_slot = match va.valid_until_slot {
-        Some(s) => s,
-        None => valid_until(&client, va.valid_for_slots)?,
-    };
+    let valid_until_slot = valid_until(
+        &client,
+        va.valid_until_slot,
+        va.valid_for_slots,
+        va.max_valid_until_slot,
+    )?;
     let message =
         vault::vault_signed_message(&cluster_id, &vault, nonce, valid_until_slot, &action);
     let signature = key.sign(&message, b"")?;
@@ -1023,6 +1112,8 @@ fn vault_cmd(cmd: VaultCmd) -> Result<()> {
             nonce,
             valid_until_slot,
             valid_for_slots,
+            max_valid_until_slot,
+            expect_nonce,
             cluster,
             cluster_id,
             url,
@@ -1052,10 +1143,13 @@ fn vault_cmd(cmd: VaultCmd) -> Result<()> {
                             vault::signing_cluster_id(&acc.data, &resolve_cluster(name, &url)?)?
                         }
                     };
-                    let vu = match valid_until_slot {
-                        Some(v) => v,
-                        None => valid_until(&client, valid_for_slots)?,
-                    };
+                    check_nonce(expect_nonce, state.nonce)?;
+                    let vu = valid_until(
+                        &client,
+                        valid_until_slot,
+                        valid_for_slots,
+                        max_valid_until_slot,
+                    )?;
                     (cid, Some(nonce.unwrap_or(state.nonce)), Some(vu))
                 }
                 _ => bail!(
@@ -1065,6 +1159,8 @@ fn vault_cmd(cmd: VaultCmd) -> Result<()> {
             let nonce = nonce.ok_or_else(|| anyhow!("--nonce is required without --url"))?;
             let valid_until_slot = valid_until_slot
                 .ok_or_else(|| anyhow!("--valid-until-slot is required without --url"))?;
+            // Offline there is no current slot; only the explicit bound applies.
+            check_window(None, valid_until_slot, max_valid_until_slot)?;
             let m = vault::vault_signed_message(&cid, &pda, nonce, valid_until_slot, &action);
             println!("{}", hex::encode(m));
         }
@@ -1262,11 +1358,43 @@ mod tests {
         );
         assert!(resolve_cluster(None, "https://rpc.mainnet.x1.xyz").is_err());
         assert!(resolve_cluster(None, "http://127.0.0.1.evil.example:8899").is_err());
+        // Round 5 (Fable r3 F-2): userinfo is not a host.
+        assert!(resolve_cluster(None, "http://localhost:1@rpc.invalid").is_err());
+        assert!(resolve_cluster(None, "http://127.0.0.1:1@rpc.invalid:8899").is_err());
+        assert!(resolve_cluster(None, "http://user@127.0.0.1:8899").is_err());
+        assert!(resolve_cluster(None, "not a url").is_err());
+        assert_eq!(
+            resolve_cluster(None, "http://[::1]:8899").unwrap(),
+            "x1-localnet"
+        );
+        assert_eq!(
+            resolve_cluster(None, "http://127.0.0.2:8899").unwrap(),
+            "x1-localnet"
+        );
+        assert_eq!(
+            resolve_cluster(None, "http://LOCALHOST:8899").unwrap(),
+            "x1-localnet"
+        );
         assert_eq!(
             resolve_cluster(Some("x1-mainnet".into()), "http://127.0.0.1:8899").unwrap(),
             "x1-mainnet"
         );
         assert!(resolve_cluster(Some(String::new()), "http://127.0.0.1:8899").is_err());
+    }
+
+    #[test]
+    fn window_and_nonce_checks() {
+        assert!(check_window(Some(100), 250, None).is_ok());
+        assert!(check_window(Some(100), 99, None).is_err());
+        assert!(check_window(Some(100), 100 + 216_001, None).is_err());
+        // Hostile RPC reporting 2^63: an independent bound still refuses.
+        assert!(check_window(Some(1 << 63), (1 << 63) + 150, None).is_ok());
+        assert!(check_window(Some(1 << 63), (1 << 63) + 150, Some(5_000_000)).is_err());
+        assert!(check_window(None, 9, Some(9)).is_ok());
+        assert!(check_window(None, 10, Some(9)).is_err());
+        assert!(check_nonce(None, 9).is_ok());
+        assert!(check_nonce(Some(3), 3).is_ok());
+        assert!(check_nonce(Some(3), 9).is_err());
     }
 
     #[test]
