@@ -69,7 +69,7 @@ fn bench_verify_signatures(c: &mut Criterion) {
             |bencher| {
                 bencher.iter(|| {
                     black_box(&unverified_signatures)
-                        .verify()
+                        .verify(false)
                         .expect("signatures should verify");
                 });
             },

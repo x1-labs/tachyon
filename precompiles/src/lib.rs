@@ -6,6 +6,8 @@ use {
 };
 
 pub mod ed25519;
+pub mod mldsa;
+pub mod mldsa_account;
 pub mod secp256k1;
 pub mod secp256r1;
 
@@ -67,6 +69,16 @@ static PRECOMPILES: LazyLock<Vec<Precompile>> = LazyLock::new(|| {
             solana_sdk_ids::secp256r1_program::id(),
             None, // always enabled
             secp256r1::verify,
+        ),
+        Precompile::new(
+            x1_mldsa_program::id(),
+            Some(agave_feature_set::enable_mldsa_precompile::id()),
+            mldsa::verify,
+        ),
+        Precompile::new(
+            x1_mldsa_account::id(),
+            Some(agave_feature_set::enable_mldsa_accounts::id()),
+            mldsa_account::verify,
         ),
     ]
 });

@@ -35,6 +35,12 @@ pub trait TransactionMeta {
         feature_set: &FeatureSet,
     ) -> Result<TransactionConfiguration, TransactionError>;
     fn instruction_data_len(&self) -> u16;
+    /// Number of signatures verified by ML-DSA precompile instructions.
+    fn num_mldsa_instruction_signatures(&self) -> u64;
+    /// Number of native ML-DSA account signer entries declared by
+    /// `MLDSAAccountAuth` instructions. Not feature-gated here; consumers
+    /// (cost model) must only price it while `enable_mldsa_accounts` is active.
+    fn num_mldsa_account_signatures(&self) -> u64;
 }
 
 #[cfg_attr(feature = "dev-context-only-utils", derive(Clone))]
@@ -45,6 +51,8 @@ pub(crate) struct CachedTransactionMeta {
     pub(crate) signature_details: TransactionSignatureDetails,
     pub(crate) versioned_transaction_config: VersionedTransactionConfiguration,
     pub(crate) instruction_data_len: u16,
+    pub(crate) num_mldsa_instruction_signatures: u64,
+    pub(crate) num_mldsa_account_signatures: u64,
 }
 
 #[cfg_attr(feature = "dev-context-only-utils", derive(Clone))]

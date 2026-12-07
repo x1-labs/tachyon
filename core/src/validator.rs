@@ -722,6 +722,13 @@ impl Validator {
         const DEBUG_ASSERTION_STATUS: &str = "disabled";
         info!("debug-assertion status: {DEBUG_ASSERTION_STATUS}");
 
+        // X1: run the ML-DSA backend's start-up checks (AWS-LC: linked version
+        // + known-answer self-check, aborting on failure) now, at boot, rather
+        // than at the first ML-DSA verify mid-replay. x86_64 builds use AWS-LC,
+        // other architectures RustCrypto (see x1-mldsa-verify for the rollout
+        // precondition on mixed-backend clusters).
+        init_mldsa_backend(x1_mldsa_verify::init);
+
         let ValidatorTpuConfig {
             vote_use_quic,
             tpu_connection_pool_size,
@@ -2896,6 +2903,19 @@ pub fn is_snapshot_config_valid(snapshot_config: &SnapshotConfig) -> bool {
     }
 }
 
+/// X1: run the ML-DSA backend's start-up checks (`init`, i.e.
+/// `x1_mldsa_verify::init`) and log the backend it returns.
+///
+/// `init` runs unconditionally, whatever the log level: only the log line is
+/// level-gated. (Calling it inside the `info!` arguments would skip it below
+/// `info`, since `log` evaluates format arguments only for enabled levels, and
+/// a bad AWS-LC would then only be found by the first ML-DSA verify.)
+fn init_mldsa_backend(init: impl FnOnce() -> &'static str) -> &'static str {
+    let backend = init();
+    info!("ML-DSA verify backend: {backend}");
+    backend
+}
+
 #[cfg(test)]
 mod tests {
     use {
@@ -3370,5 +3390,28 @@ mod tests {
         };
         let bank = Bank::new_for_tests(&genesis_config);
         check_poh_speed(&bank, Some(10_000)).unwrap();
+    }
+
+    /// The boot-time ML-DSA backend check runs even when the log level is
+    /// below `info` (Fable #67 r7 F-1): only the log line is gated.
+    #[test]
+    fn test_init_mldsa_backend_runs_below_info() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let previous = log::max_level();
+        log::set_max_level(log::LevelFilter::Off);
+        let called = AtomicBool::new(false);
+        let backend = init_mldsa_backend(|| {
+            called.store(true, Ordering::SeqCst);
+            "test-backend"
+        });
+        log::set_max_level(previous);
+        assert!(called.load(Ordering::SeqCst));
+        assert_eq!(backend, "test-backend");
+        // The real init returns the compiled-in backend.
+        assert_eq!(
+            init_mldsa_backend(x1_mldsa_verify::init),
+            x1_mldsa_verify::BACKEND
+        );
     }
 }

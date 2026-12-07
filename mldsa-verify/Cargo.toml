@@ -1,0 +1,44 @@
+[package]
+name = "x1-mldsa-verify"
+description = "The single ML-DSA (FIPS 204) signature verification entry point used by the X1 validator (precompile, sol_mldsa_verify syscall, native ML-DSA account signers)."
+documentation = "https://docs.rs/x1-mldsa-verify"
+version = { workspace = true }
+authors = { workspace = true }
+repository = { workspace = true }
+homepage = { workspace = true }
+license = { workspace = true }
+edition = { workspace = true }
+
+[package.metadata.docs.rs]
+targets = ["x86_64-unknown-linux-gnu"]
+
+[features]
+# Backend selection (see "Backend selection" in src/lib.rs). One additive
+# feature, so cargo feature unification can only ever turn AWS-LC ON:
+# * `aws-lc` on (the default) -> AWS-LC (C, via aws-lc-sys) on x86_64 only;
+#   RustCrypto on every other arch until an aarch64 differential CI job exists
+#   (aws-lc-sys is a target-specific dependency, not built there)
+# * `aws-lc` off              -> RustCrypto `ml-dsa =0.1.2` (pure Rust), the
+#   previous implementation; requires `default-features = false` on every
+#   dependency edge, i.e. on the workspace dependency.
+# Every validator in a cluster must accept/reject identically: a verify
+# disagreement between validators is a consensus fork.
+default = ["aws-lc"]
+aws-lc = ["dep:aws-lc-sys"]
+
+[dependencies]
+# Always a dependency: the backend when `aws-lc` is off. (When AWS-LC is the
+# backend, no ml-dsa code is reachable from the library.)
+ml-dsa = { workspace = true, features = ["alloc"] }
+
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+aws-lc-sys = { workspace = true, optional = true }
+
+[dev-dependencies]
+# RustCrypto is also the differential oracle in the tests, whichever backend
+# is under test.
+hex = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

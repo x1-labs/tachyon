@@ -6,6 +6,14 @@ pub struct PrecompileSignatureDetails {
     pub num_secp256k1_instruction_signatures: u64,
     pub num_ed25519_instruction_signatures: u64,
     pub num_secp256r1_instruction_signatures: u64,
+    /// Number of ML-DSA (FIPS 204) precompile signatures. Tracked separately
+    /// because `solana_message::TransactionSignatureDetails` has no slot for it.
+    pub num_mldsa_instruction_signatures: u64,
+    /// Number of native ML-DSA account signer entries declared by
+    /// `MLDSAAccountAuth` instructions (first data byte). Kept separate from
+    /// the precompile count because it is only priced while
+    /// `enable_mldsa_accounts` is active (the cost model gates it).
+    pub num_mldsa_account_signatures: u64,
 }
 
 pub(crate) struct PrecompileSignatureDetailsBuilder {
@@ -21,6 +29,8 @@ impl Default for PrecompileSignatureDetailsBuilder {
                 num_secp256k1_instruction_signatures: 0,
                 num_ed25519_instruction_signatures: 0,
                 num_secp256r1_instruction_signatures: 0,
+                num_mldsa_instruction_signatures: 0,
+                num_mldsa_account_signatures: 0,
             },
         }
     }
@@ -48,6 +58,20 @@ impl PrecompileSignatureDetailsBuilder {
                     .value
                     .num_secp256r1_instruction_signatures
                     .wrapping_add(get_num_signatures_in_instruction(instruction));
+            }
+            ProgramIdStatus::MlDsa => {
+                self.value.num_mldsa_instruction_signatures = self
+                    .value
+                    .num_mldsa_instruction_signatures
+                    .wrapping_add(get_num_signatures_in_instruction(instruction));
+            }
+            ProgramIdStatus::MlDsaAccount => {
+                // Per-transaction total capped at MAX_AUTH_ENTRIES, same as
+                // the fee model.
+                self.value.num_mldsa_account_signatures = x1_mldsa_account::add_auth_signatures(
+                    self.value.num_mldsa_account_signatures,
+                    instruction.data,
+                );
             }
         }
     }
@@ -79,6 +103,8 @@ enum ProgramIdStatus {
     Secp256k1,
     Ed25519,
     Secp256r1,
+    MlDsa,
+    MlDsaAccount,
 }
 
 struct SignatureDetailsFilter {
@@ -116,6 +142,13 @@ impl SignatureDetailsFilter {
             ProgramIdStatus::Ed25519
         } else if program_id == &solana_sdk_ids::secp256r1_program::ID {
             ProgramIdStatus::Secp256r1
+        } else if program_id == &x1_mldsa_program::ID {
+            ProgramIdStatus::MlDsa
+        } else if program_id == &x1_mldsa_account::ID {
+            // Native ML-DSA account signers (auth instruction, first data
+            // byte = number of entries). Counted separately: the cost model
+            // prices these only while `enable_mldsa_accounts` is active.
+            ProgramIdStatus::MlDsaAccount
         } else {
             ProgramIdStatus::NotSignature
         }
@@ -187,6 +220,7 @@ mod tests {
         assert_eq!(signature_details.num_secp256k1_instruction_signatures, 6);
         assert_eq!(signature_details.num_ed25519_instruction_signatures, 5);
         assert_eq!(signature_details.num_secp256r1_instruction_signatures, 7);
+        assert_eq!(signature_details.num_mldsa_instruction_signatures, 0);
     }
 
     #[test]
@@ -224,5 +258,46 @@ mod tests {
         assert_eq!(signature_details.num_secp256k1_instruction_signatures, 2);
         assert_eq!(signature_details.num_ed25519_instruction_signatures, 3);
         assert_eq!(signature_details.num_secp256r1_instruction_signatures, 4);
+    }
+
+    #[test]
+    fn test_get_signature_details_mldsa_account_auth() {
+        let program_ids = [x1_mldsa_account::ID, x1_mldsa_program::ID];
+        let instructions = [
+            make_instruction(&program_ids, 0, &[1, 1]),
+            make_instruction(&program_ids, 1, &[2, 0]),
+            // a raw count above MAX_AUTH_ENTRIES (1) is capped; 0 stays 0
+            make_instruction(&program_ids, 0, &[255]),
+            make_instruction(&program_ids, 0, &[0]),
+        ];
+        let signature_details = get_precompile_signature_details(instructions.into_iter());
+        // The auth instruction is not a precompile signature: it has its own
+        // counter, priced by the cost model only with the feature active.
+        assert_eq!(signature_details.num_mldsa_instruction_signatures, 2);
+        // per-transaction cap: at most MAX_AUTH_ENTRIES (1) in total
+        assert_eq!(signature_details.num_mldsa_account_signatures, 1);
+    }
+
+    #[test]
+    fn test_get_signature_details_mldsa() {
+        let program_ids = [
+            Pubkey::new_unique(),
+            x1_mldsa_program::ID,
+            solana_sdk_ids::ed25519_program::ID,
+        ];
+        let instructions = [
+            make_instruction(&program_ids, 1, &[1, 0]),
+            make_instruction(&program_ids, 2, &[2]),
+            make_instruction(&program_ids, 0, &[9]),
+            make_instruction(&program_ids, 1, &[3]),
+            // missing num_signatures counts as zero
+            make_instruction(&program_ids, 1, &[]),
+        ];
+
+        let signature_details = get_precompile_signature_details(instructions.into_iter());
+        assert_eq!(signature_details.num_mldsa_instruction_signatures, 4);
+        assert_eq!(signature_details.num_ed25519_instruction_signatures, 2);
+        assert_eq!(signature_details.num_secp256k1_instruction_signatures, 0);
+        assert_eq!(signature_details.num_secp256r1_instruction_signatures, 0);
     }
 }
