@@ -268,7 +268,8 @@ pub fn registered_public_key_data(
     if public_key.len() != parameter_set.public_key_size() {
         return None;
     }
-    let mut data = Vec::with_capacity(REGISTERED_PUBLIC_KEY_HEADER_LEN.saturating_add(public_key.len()));
+    let mut data =
+        Vec::with_capacity(REGISTERED_PUBLIC_KEY_HEADER_LEN.saturating_add(public_key.len()));
     data.extend_from_slice(&[
         REGISTERED_PUBLIC_KEY_VERSION,
         parameter_set as u8,
@@ -444,13 +445,25 @@ mod tests {
         let data = registered_public_key_data(MlDsaParameterSet::MlDsa44, &key).unwrap();
         assert_eq!(data.len(), 1320);
         // The key length must match the parameter set.
-        assert_eq!(registered_public_key_data(MlDsaParameterSet::MlDsa44, &key[..1311]), None);
-        assert_eq!(registered_public_key_data(MlDsaParameterSet::MlDsa65, &key), None);
-        assert_eq!(registered_public_key_data(MlDsaParameterSet::MlDsa44, &[]), None);
+        assert_eq!(
+            registered_public_key_data(MlDsaParameterSet::MlDsa44, &key[..1311]),
+            None
+        );
+        assert_eq!(
+            registered_public_key_data(MlDsaParameterSet::MlDsa65, &key),
+            None
+        );
+        assert_eq!(
+            registered_public_key_data(MlDsaParameterSet::MlDsa44, &[]),
+            None
+        );
         for parameter_set in MlDsaParameterSet::ALL {
             let key = vec![1u8; parameter_set.public_key_size()];
             let data = registered_public_key_data(parameter_set, &key).unwrap();
-            assert_eq!(parse_registered_public_key(&data), Some((parameter_set, &key[..])));
+            assert_eq!(
+                parse_registered_public_key(&data),
+                Some((parameter_set, &key[..]))
+            );
         }
         assert_eq!(&data[..8], &[1, 44, 0, 0, 0, 0, 0, 0]);
         assert_eq!(

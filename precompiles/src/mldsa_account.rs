@@ -48,8 +48,7 @@ pub fn verify(
     _instruction_datas: &[&[u8]],
     feature_set: &FeatureSet,
 ) -> Result<(), PrecompileError> {
-    let entries =
-        parse_auth_data(data).map_err(|_| PrecompileError::InvalidInstructionDataSize)?;
+    let entries = parse_auth_data(data).map_err(|_| PrecompileError::InvalidInstructionDataSize)?;
     // X1 `enable_mldsa_87`: an ML-DSA-87 entry is structurally invalid until
     // the gate is active (as it was before the gate existed).
     if !feature_set.is_active(&agave_feature_set::enable_mldsa_87::id())

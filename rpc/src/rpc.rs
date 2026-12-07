@@ -4056,8 +4056,7 @@ pub mod rpc_full {
             check_mldsa_accounts_gate(&unsanitized_tx, bank)?;
             // Verify before sanitizing: see `verify_transaction_signatures`.
             let verification_error = if sig_verify {
-                verify_transaction_signatures(&unsanitized_tx, bank.mldsa_account_features())
-                    .err()
+                verify_transaction_signatures(&unsanitized_tx, bank.mldsa_account_features()).err()
             } else {
                 None
             };
@@ -9593,7 +9592,10 @@ pub mod tests {
         let tx =
             x1_mldsa_account::builder::transfer(&key, &Pubkey::new_unique(), 5, Hash::default())
                 .unwrap();
-        assert_eq!(verify_transaction_signatures(&tx, x1_mldsa_account::AccountFeatures::all()), Ok(()));
+        assert_eq!(
+            verify_transaction_signatures(&tx, x1_mldsa_account::AccountFeatures::all()),
+            Ok(())
+        );
         assert_eq!(
             verify_transaction_signatures(&tx, x1_mldsa_account::AccountFeatures::default()),
             Err(TransactionError::SignatureFailure)
@@ -9624,8 +9626,14 @@ pub mod tests {
         let tx =
             x1_mldsa_account::builder::transfer(&key, &Pubkey::new_unique(), 5, Hash::default())
                 .unwrap();
-        assert_eq!(verify_transaction_signatures(&tx, AccountFeatures::all()), Ok(()));
-        for features in [AccountFeatures::new(true, false), AccountFeatures::default()] {
+        assert_eq!(
+            verify_transaction_signatures(&tx, AccountFeatures::all()),
+            Ok(())
+        );
+        for features in [
+            AccountFeatures::new(true, false),
+            AccountFeatures::default(),
+        ] {
             assert_eq!(
                 verify_transaction_signatures(&tx, features),
                 Err(TransactionError::SignatureFailure)
@@ -9714,7 +9722,10 @@ pub mod tests {
     #[test]
     fn test_verify_transaction_signatures_v1() {
         let tx = large_versioned_transaction(true, 2_000);
-        assert_eq!(verify_transaction_signatures(&tx, x1_mldsa_account::AccountFeatures::default()), Ok(()));
+        assert_eq!(
+            verify_transaction_signatures(&tx, x1_mldsa_account::AccountFeatures::default()),
+            Ok(())
+        );
         // `SanitizedTransaction::verify()` signs over the v1 message without
         // its V1_PREFIX byte and therefore rejects this valid transaction;
         // that is why RPC verifies the unsanitized transaction instead.
@@ -9736,7 +9747,10 @@ pub mod tests {
 
         // Legacy transactions: unchanged behavior, both paths agree.
         let legacy = large_versioned_transaction(false, 100);
-        assert_eq!(verify_transaction_signatures(&legacy, x1_mldsa_account::AccountFeatures::default()), Ok(()));
+        assert_eq!(
+            verify_transaction_signatures(&legacy, x1_mldsa_account::AccountFeatures::default()),
+            Ok(())
+        );
         let sanitized = sanitize_transaction(
             legacy,
             SimpleAddressLoader::Disabled,

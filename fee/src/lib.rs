@@ -2,9 +2,9 @@
 use {
     agave_feature_set::{
         FeatureSet, V1_DEFAULT_MAX_TRANSACTION_SIZE, enable_mldsa_87, enable_mldsa_accounts,
-        enable_mldsa_fee_model, enable_mldsa_precompile, enable_secp256r1_precompile, enable_tx_v1, enable_tx_v1_8k,
-        enforce_minimum_transaction_fee, require_vote_submission_for_fee_exemption,
-        validate_fee_vote_transaction_instructions,
+        enable_mldsa_fee_model, enable_mldsa_precompile, enable_secp256r1_precompile, enable_tx_v1,
+        enable_tx_v1_8k, enforce_minimum_transaction_fee,
+        require_vote_submission_for_fee_exemption, validate_fee_vote_transaction_instructions,
     },
     log::{debug, trace},
     solana_bincode::limited_deserialize,
@@ -416,9 +416,7 @@ fn get_transaction_cost(
             let total = mldsa_account_signers.add_auth_data(instruction.data);
             let cost = total
                 .compute_units(fee_features.enable_mldsa_87)
-                .saturating_sub(
-                    mldsa_account_signers.compute_units(fee_features.enable_mldsa_87),
-                );
+                .saturating_sub(mldsa_account_signers.compute_units(fee_features.enable_mldsa_87));
             mldsa_account_signers = total;
             builtin_costs = builtin_costs.saturating_add(cost);
             trace!("ML-DSA account auth {program_id:?}: {cost} CU (total: {builtin_costs})");
@@ -2206,8 +2204,13 @@ mod tests {
             ..fee_features(true, true, true)
         };
         let to = Pubkey::new_unique();
-        let tx44 = transfer(&MlDsaAccountKeypair::from_seed(&[1; 32]), &to, 1, Hash::default())
-            .unwrap();
+        let tx44 = transfer(
+            &MlDsaAccountKeypair::from_seed(&[1; 32]),
+            &to,
+            1,
+            Hash::default(),
+        )
+        .unwrap();
         let tx87 = transfer(
             &MlDsaAccountKeypair::from_seed_87(&[1; 32]),
             &to,
@@ -2240,4 +2243,3 @@ mod tests {
         );
     }
 }
-

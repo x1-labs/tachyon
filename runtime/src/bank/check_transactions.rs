@@ -166,10 +166,10 @@ impl Bank {
                     // rejected like any signer slot with the accounts gate off.
                     features.check_slots(tx.signatures()).is_err()
                         || !has_mldsa_signer
-                        && !tx.signatures().iter().any(|s| *s == Signature::default())
-                        && tx
-                            .program_instructions_iter()
-                            .any(|(program_id, _)| x1_mldsa_account::check_id(program_id))
+                            && !tx.signatures().iter().any(|s| *s == Signature::default())
+                            && tx
+                                .program_instructions_iter()
+                                .any(|(program_id, _)| x1_mldsa_account::check_id(program_id))
                 } else {
                     has_mldsa_signer
                 };

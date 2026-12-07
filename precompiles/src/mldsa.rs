@@ -83,12 +83,7 @@ pub fn verify(
             .try_into()
             .map_err(|_| PrecompileError::InvalidInstructionDataSize)?;
         let offsets = MlDsaSignatureOffsets::from_bytes(record);
-        requests.push(resolve(
-            data,
-            instruction_datas,
-            &offsets,
-            enable_mldsa_87,
-        )?);
+        requests.push(resolve(data, instruction_datas, &offsets, enable_mldsa_87)?);
     }
 
     // Pass 2: verify (expensive).
@@ -363,7 +358,11 @@ pub mod tests {
             } else {
                 Ok(())
             };
-            assert_eq!(verify(&data, &[&data], &gate_off), expected, "{parameter_set:?}");
+            assert_eq!(
+                verify(&data, &[&data], &gate_off),
+                expected,
+                "{parameter_set:?}"
+            );
         }
         // a 44 + 87 instruction fails as a whole with the gate off, and the
         // gate check comes before any verification (bad 87 signature, same

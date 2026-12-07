@@ -3674,9 +3674,7 @@ mod tests {
         let params = mldsa_params(44, signature.len(), public_key.len(), message.len(), 0);
         // An 8-byte aligned host buffer; the params start at byte offset 1.
         let mut backing = [0u64; 10];
-        let bytes = unsafe {
-            std::slice::from_raw_parts_mut(backing.as_mut_ptr() as *mut u8, 80)
-        };
+        let bytes = unsafe { std::slice::from_raw_parts_mut(backing.as_mut_ptr() as *mut u8, 80) };
         bytes[1..1 + SOL_MLDSA_VERIFY_PARAMS_SIZE]
             .copy_from_slice(unsafe { &*bytes_of_slice(std::slice::from_ref(&params)) });
         let bytes: *const [u8] = bytes;
@@ -3805,7 +3803,13 @@ mod tests {
             );
             for gate in [false, true] {
                 let (result, consumed) = run_mldsa_verify_with_gate(
-                    params, &signature, &public_key, &message, b"", 100_000, gate,
+                    params,
+                    &signature,
+                    &public_key,
+                    &message,
+                    b"",
+                    100_000,
+                    gate,
                 );
                 let is_87 = parameter_set == MlDsaParameterSet::MlDsa87;
                 if is_87 && !gate {

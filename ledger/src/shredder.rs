@@ -439,7 +439,8 @@ mod tests {
         let program_id = Pubkey::new_unique();
         let build = |data_len: usize| {
             let ix = Instruction::new_with_bytes(program_id, &vec![0xa5; data_len], vec![]);
-            let message = v1::Message::try_compile(&payer.pubkey(), &[ix], Hash::default()).unwrap();
+            let message =
+                v1::Message::try_compile(&payer.pubkey(), &[ix], Hash::default()).unwrap();
             VersionedTransaction::try_new(VersionedMessage::V1(message), &[&payer]).unwrap()
         };
         let overhead = wincode::serialized_size(&build(512)).unwrap() as usize - 512;
