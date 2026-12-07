@@ -1,7 +1,7 @@
 # X1 ML-DSA technical design guide
 
 *For engineers working on, reviewing, integrating with or operating X1's ML-DSA (FIPS 204) support.
-Branch `feat/mldsa-combined` (x1-labs/tachyon → `v4.1`). The rationale and threat model are in
+PR x1-labs/tachyon#71, branch `feat/mldsa-v41-combined` → `v4.1`. The rationale and threat model are in
 [`WHITEPAPER.md`](WHITEPAPER.md); this guide is the reference for how it works. Code references are
 `path:line` at the branch head and may drift by a few lines.*
 
@@ -70,7 +70,7 @@ SBF programs cannot link it: the vault's default build carries its own ML-DSA-44
 
 ## 3. Feature gates
 
-All in `feature-set/src/lib.rs` (lines 1708–1846). All are inactive by default; `tachyon-test-validator`
+All in `feature-set/src/lib.rs` (lines 1708–1855). All are inactive by default; `tachyon-test-validator`
 activates all of them unless `--deactivate-feature` is given.
 
 | gate | public key | enables | requires |
@@ -81,13 +81,18 @@ activates all of them unless `--deactivate-feature` is given.
 | `enable_mldsa_verify_syscall` | `5co3FDpRTR5MPsakzHoy3Gi1XcTAXHqZEJHiBiyPKgy4` | `sol_mldsa_verify` (levels 44, 65) | – |
 | `enable_mldsa_accounts` | `A27ygqEhsViuDE3TA6QzCsudfxawNsjTfoRuJpn8Pjmo` | native ML-DSA-44 signers, `MLDSAAccountAuth111…`, their fee and block cost | `enable_tx_v1` |
 | `enable_tx_v1_8k` | `CE7PWvRGpgFB3gRrYsCz1JC7uUii5BUXrX9pYqZJS9Jg` | v1 ≤ 8,192 B, 10 lamports/byte above 4,096, `MAX_BLOCK_TX_BYTES` 16 MiB | `enable_tx_v1` |
-| `enable_mldsa_87` | `CHeGhZ2gGUW8hM9LMbvpQ8nRrLpF7C9MVUBZ8DfTKQ6Q` | level 87 in the precompile, the syscall and native accounts (tag 3), priced 38,400 CU | 8 KB for anything but the syscall with a short message |
+| `enable_mldsa_87` | `CHeGhZ2gGUW8hM9LMbvpQ8nRrLpF7C9MVUBZ8DfTKQ6Q` | level 87 in the precompile, the syscall and native accounts (tag 3), priced 38,400 CU 8 KB for every ML-DSA-87 transaction that carries a signature (4,627 bytes): native, precompile, syscall verify, vault |
 
 **Gate-off behaviour that matters (F-1).** With `enable_mldsa_87` inactive, a precompile record with
 parameter set 87 fails the instruction with `InvalidDataOffsets`, and `sol_mldsa_verify` with level 87 returns
 `InvalidParameterSet` (1) after charging base + variable cost. PRs #62 / #66 on their own accepted level 87
 under their own gates; the combined release rejects it until `enable_mldsa_87`. Native tag-3 signers were
 already rejected and stay rejected (`SignatureFailure`, no fee).
+
+**Programs that call `sol_mldsa_verify` cannot be loaded before `enable_mldsa_verify_syscall`.** The syscall is
+not registered while the gate is off, so the ELF loader rejects such programs (`Unresolved symbol
+(sol_mldsa_verify)`): they cannot be deployed, and a test validator given them at genesis refuses to start
+(checked by the `all-off` e2e run). The vault's `syscall` build is such a program; deploy it only after the gate.
 
 Activation order and the release rule: §16.
 
@@ -330,12 +335,17 @@ Design summary (details: `programs/mldsa-vault/README.md`):
 * **Default build:** built-in ML-DSA-44 verifier with an on-chain key cache (20.5 KB, two `Prepare`
   calls after Create / RotateKey), ~0.7M CU per action (RotateKey ~1.07M). Use on localnet/test clusters.
 * **`syscall` build:** `sol_mldsa_verify`; ML-DSA-44 and **ML-DSA-87** vaults. Same instruction format,
-  accounts and signed message for ML-DSA-44, and the same account size, so a cluster can switch builds in
-  either direction (after switching back to the built-in verifier, two `Prepare` calls rebuild the cache).
+  accounts and signed message for ML-DSA-44, and the same account size, so while only ML-DSA-44 vaults exist a
+  cluster can switch builds in either direction (after switching back to the built-in verifier, two `Prepare`
+  calls rebuild the cache). **Once any ML-DSA-87 vault exists the switch is one-way:** the default build refuses
+  every instruction on an ML-DSA-87 vault with `UnsupportedParameterSet` (Custom 1), freezing its funds until the
+  `syscall` build is back (test `mldsa87_vault_frozen_in_default_build`). Only the `syscall` build may then be
+  made immutable.
 * **ML-DSA-87 decision.** The vault already verified through the syscall in its `syscall` build and stores
   the parameter set per vault, so ML-DSA-87 is a clean extension once 8 KB transactions exist: parameter set 87,
   2,592-byte key, 4,627-byte signature, 5,312-byte account without a cache, rotation within the same
-  parameter set. It is **not** added to the default build (the built-in verifier would need an ML-DSA-87
+  parameter set (a `RotateKey` from ML-DSA-44 to ML-DSA-87 or back is refused, so a vault cannot be upgraded to a
+  higher level in place: create a new vault and transfer). It is **not** added to the default build (the built-in verifier would need an ML-DSA-87
   implementation and far more CU). With `enable_mldsa_87` off every signed action of an ML-DSA-87 vault fails
   with `SyscallFailed` (12); with `enable_tx_v1_8k` off it does not fit. `Create` verifies nothing, so clients
   must not create or fund an ML-DSA-87 vault before `enable_mldsa_87` is active.
@@ -386,17 +396,23 @@ generated by `mldsa-cli`). Exact signatures: `tools/mldsa-js/src/index.d.ts`.
 
 ## 13. Test suite
 
-`mldsa-tests/` (README there): `run.sh unit | clippy | js | fmt | build | e2e | analyze | all`. Every path,
-port and lock is an environment variable (`lib/common.sh`); results go to `mldsa-tests/out/` (no ledgers, no
-keys). The e2e runs one `tachyon-test-validator` at a time (refuses to start if one is running), stops it
-after each run and deletes the key directory on exit.
+`mldsa-tests/` (README there): `run.sh unit | clippy | js | fmt | build | e2e | analyze | selfcheck | all`.
+Every path, port and lock is an environment variable (`lib/common.sh`); results go to `mldsa-tests/out/` (no
+ledgers, no keys). The e2e runs one `tachyon-test-validator` at a time (refuses to start if one is running),
+stops it after each run and deletes the key directory on exit.
 
-Gate matrix: `on`, `mldsa87-off`, `tx8k-off`, `accts-off`, `register-on`, `register-mldsa87-off`; drivers
-`mldsa_e2e_full` (native accounts), `mldsa-localnet-tool` (precompile, syscall, register, hybrid, zero-sig,
-zero-CU, CPI introspection) and `mldsa-vault-e2e` (vault -44 full scenario on both builds, vault -87 scenario).
-Each step has an expected outcome per gate combination; "pass" means the outcome matched, including
-expected rejections. Every landed transaction is captured with `getTransaction` (json, jsonParsed, base64)
-and decoded by `py/analyze.py`.
+Gate matrix: `on`, `mldsa87-off`, `tx8k-off`, `accts-off`, `all-off` (every ML-DSA gate off, `enable_tx_v1` on),
+`register-on`, `register-mldsa87-off`; drivers `mldsa_e2e_full` (native accounts), `mldsa-localnet-tool`
+(precompile, syscall, register, hybrid, zero-sig, zero-CU, CPI introspection) and `mldsa-vault-e2e` (vault -44
+full scenario on both builds, vault -87 scenario). Each step has an expected outcome per gate combination;
+"pass" means the outcome matched, including expected rejections. Every landed transaction is captured with
+`getTransaction` (json, jsonParsed, base64) and decoded by `py/analyze.py`. Gaps (single-gate-off runs for the
+precompile, syscall, fee-model and v1 gates; mixed-binary clusters) are listed in §17.
+
+Every command exits non-zero if anything it ran failed. The only accepted unit-test failures are tests that
+fail with `ENOMEM` in the 4-thread run (the locked-memory limit of small sandboxes) and, re-run alone, pass or
+fail with `ENOMEM` again; any other failure in the parallel run fails the suite even if the re-run passes. `run.sh selfcheck` checks the
+two result judges (`parse_unit.py`, `summarize_e2e.py`) against synthetic passing and failing logs.
 
 ## 14. Test results
 
@@ -408,40 +424,47 @@ should produce, including expected rejections.
 
 | run | row | pass | fail |
 |---|---|---:|---:|
-| `accts-off` | accounts (mldsa_e2e_full) | 37 | 0 |
-| `mldsa87-off` | accounts (mldsa_e2e_full) | 36 | 0 |
 | `on` | accounts (mldsa_e2e_full) | 91 | 0 |
-| `tx8k-off` | accounts (mldsa_e2e_full) | 36 | 0 |
-| `accts-off` | tool acctsoff-v0-44 | 3 | 0 |
-| `accts-off` | tool acctsoff-v0-87 | 1 | 0 |
-| `mldsa87-off` | tool m87off-v0-44 | 3 | 0 |
-| `mldsa87-off` | tool m87off-v0-87 | 2 | 0 |
-| `mldsa87-off` | tool m87off-v3-87 | 1 | 0 |
 | `on` | tool on-v0-44 | 12 | 0 |
 | `on` | tool on-v0-87 | 9 | 0 |
 | `on` | tool on-v3-44 | 3 | 0 |
 | `on` | tool on-v3-87 | 3 | 0 |
-| `register-mldsa87-off` | tool reg-m87off-v0-44 | 2 | 0 |
-| `register-mldsa87-off` | tool reg-m87off-v0-87 | 1 | 0 |
-| `register-mldsa87-off` | tool reg-m87off-v3-87 | 1 | 0 |
-| `register-on` | tool reg-on-v0-44 | 2 | 0 |
-| `register-on` | tool reg-on-v3-44 | 2 | 0 |
-| `register-on` | tool reg-on-v0-87 | 2 | 0 |
-| `register-on` | tool reg-on-v3-87 | 2 | 0 |
-| `tx8k-off` | tool tx8koff-v0-44 | 3 | 0 |
-| `tx8k-off` | tool tx8koff-v0-87 | 3 | 0 |
-| `accts-off` | vault 44-syscall (full) | 56 | 0 |
-| `accts-off` | vault 87-syscall (mldsa87) | 19 | 0 |
-| `mldsa87-off` | vault 44-syscall (full) | 56 | 0 |
-| `mldsa87-off` | vault 87-syscall (mldsa87) | 19 | 0 |
 | `on` | vault 44-default (full) | 56 | 0 |
 | `on` | vault 44-syscall (full) | 56 | 0 |
 | `on` | vault 87-syscall (mldsa87) | 19 | 0 |
+| `mldsa87-off` | accounts (mldsa_e2e_full) | 36 | 0 |
+| `mldsa87-off` | tool m87off-v0-44 | 3 | 0 |
+| `mldsa87-off` | tool m87off-v0-87 | 2 | 0 |
+| `mldsa87-off` | tool m87off-v3-87 | 1 | 0 |
+| `mldsa87-off` | vault 44-syscall (full) | 56 | 0 |
+| `mldsa87-off` | vault 87-syscall (mldsa87) | 19 | 0 |
+| `tx8k-off` | accounts (mldsa_e2e_full) | 36 | 0 |
+| `tx8k-off` | tool tx8koff-v0-44 | 3 | 0 |
+| `tx8k-off` | tool tx8koff-v0-87 | 3 | 0 |
 | `tx8k-off` | vault 44-default (full) | 56 | 0 |
 | `tx8k-off` | vault 87-syscall (mldsa87) | 19 | 0 |
-| **total** | | **611** | **0** |
+| `accts-off` | accounts (mldsa_e2e_full) | 37 | 0 |
+| `accts-off` | tool acctsoff-v0-44 | 3 | 0 |
+| `accts-off` | tool acctsoff-v0-87 | 1 | 0 |
+| `accts-off` | vault 44-syscall (full) | 56 | 0 |
+| `accts-off` | vault 87-syscall (mldsa87) | 19 | 0 |
+| `all-off` | accounts (mldsa_e2e_full) | 39 | 0 |
+| `all-off` | checks (e2e.sh) | 1 | 0 |
+| `all-off` | tool alloff-44 | 1 | 0 |
+| `all-off` | tool alloff-87 | 1 | 0 |
+| `all-off` | vault 44-default (full) | 56 | 0 |
+| `register-on` | tool reg-on-v0-44 | 2 | 0 |
+| `register-on` | tool reg-on-v0-87 | 2 | 0 |
+| `register-on` | tool reg-on-v3-44 | 2 | 0 |
+| `register-on` | tool reg-on-v3-87 | 2 | 0 |
+| `register-mldsa87-off` | tool reg-m87off-v0-44 | 2 | 0 |
+| `register-mldsa87-off` | tool reg-m87off-v0-87 | 1 | 0 |
+| `register-mldsa87-off` | tool reg-m87off-v3-87 | 1 | 0 |
+| **total** | | **709** | **0** |
 
-All 404 landed transactions were captured (json, jsonParsed, base64). No validator was left running.
+All 462 landed transactions were captured (json, jsonParsed, base64). No validator was left running. The
+`all-off` run (added after review) also checks that the validator refuses to start with genesis programs that call
+`sol_mldsa_verify` while that syscall does not exist (`checks (e2e.sh)` row).
 
 ### 14.2 Unit tests, clippy, JS
 
@@ -464,7 +487,7 @@ crates:
 | `solana-perf` | 78 | 0 | 0 |
 | `solana-rpc` | 119 | 0 | 0 |
 | `solana-rpc-client` | 21 | 0 | 0 |
-| `solana-runtime` | 692 | 0 | 3 |
+| `solana-runtime` | 690 | 2 | 3 |
 | `solana-runtime-transaction` | 33 | 0 | 0 |
 | `solana-streamer` | 74 | 0 | 0 |
 | `solana-svm-feature-set` | 0 | 0 | 0 |
@@ -475,15 +498,17 @@ crates:
 | `x1-mldsa-program` | 15 | 0 | 0 |
 | `x1-mldsa-verify` | 17 | 0 | 0 |
 | `solana-core` | 661 | 0 | 4 |
-| `x1-mldsa-vault (default build)` | 34 | 0 | 0 |
-| `x1-mldsa-vault (`syscall` build)` | 34 | 0 | 0 |
+| `x1-mldsa-vault` (default build) | 35 | 0 | 0 |
+| `x1-mldsa-vault` (syscall build) | 34 | 0 | 0 |
 | `x1-mldsa-vault-cli` | 3 | 0 | 0 |
-| **total** | **3,092** | **0** | **12** |
+| **total** | **3,091** | **2** | **12** |
 
-The 10 snapshot tests in `solana-runtime` (`accounts_lt_hash::tests::test_snapshots*`,
+The 2 failures are known-OK: 14 snapshot tests in `solana-runtime` (`accounts_lt_hash::tests::test_snapshots*`,
 `test_verify_accounts_lt_hash_at_startup*`, `snapshot_bank_utils::tests::*snapshot*`) failed in the 4-thread run with
-`ENOMEM` (the sandbox's locked-memory limit for io_uring) and passed when re-run with 1 thread; they are counted
-as passed. Benches need nightly and are not built.
+`ENOMEM` (the sandbox's locked-memory limit for io_uring). Re-run with 1 thread, 12 passed and are counted as passed;
+2 (`test_bank_fields_from_snapshot::storageaccess_file_expects`, `test_incremental_snapshots_handle_zero_lamport_accounts`)
+failed with `ENOMEM` again and are the 2 failures above. v4.1 fails them identically in this sandbox. `unit.sh` exited 0.
+Benches need nightly and are not built.
 
 * **clippy** `-D warnings` (`--lib --bins --tests --examples` on the workspace crates, the vault in both builds, the
   vault CLI and `localnet-tool`): clean.
@@ -513,7 +538,7 @@ What to look for (all values from the run in §14):
   the default build uses ~0.7–1.07M CU.
 * **8 KB v1:** `version: 1` and a wire size above 4,096 bytes (base64 length > 5,464).
 
-All 404 landed transactions of the run in §14 were fetched with `getTransaction` in `json`, `jsonParsed` and
+All 462 landed transactions of the run in §14 were fetched with `getTransaction` in `json`, `jsonParsed` and
 `base64` encodings and decoded by `mldsa-tests/py/analyze.py`; `mldsa-tests/py/onchain_guide.py` groups them by type.
 "landed ok / total" counts successful vs all landed transactions of that type (failed ones are the expected
 rejections of the test matrix). Size, fee and CU are from the first successful example. Keys other than
@@ -522,17 +547,17 @@ well-known program ids are shortened; long values are truncated.
 | transaction type | level | landed ok / total | size (B) | fee (lamports) | CU |
 |---|---|---|---|---|---|
 | ML-DSA precompile verify | – | 0 / 1 | 184 | 144,000 | 0 |
-| ML-DSA precompile verify | 44 | 5 / 7 | 3,970 | 144,000 | 0 |
+| ML-DSA precompile verify | 44 | 5 / 8 | 3,970 | 144,000 | 0 |
 | ML-DSA precompile verify | 87 | 2 / 5 | 7,457 | 417,530 | 0 |
-| mldsa-vault (default build) Cancel | 44 | 2 / 4 | 2,646 | 14,000,000 | 703,916 |
-| mldsa-vault (default build) Create | 44 | 4 / 6 | 1,563 | 14,000,000 | 266,884 |
-| mldsa-vault (default build) Prepare | 44 | 16 / 16 | 217 | 14,000,000 | 587,116 |
-| mldsa-vault (default build) RevertRotate | 44 | 0 / 6 | 216 | 14,000,000 | 736 |
-| mldsa-vault (default build) RotateKey | 44 | 4 / 4 | 3,959 | 14,000,000 | 1,066,143 |
-| mldsa-vault (default build) SetPolicy | 44 | 4 / 4 | 2,776 | 14,000,000 | 704,011 |
-| mldsa-vault (default build) Transfer | 44 | 8 / 32 | 2,687 | 14,000,000 | 704,353 |
+| mldsa-vault (default build) Cancel | 44 | 3 / 6 | 2,646 | 14,000,000 | 703,916 |
+| mldsa-vault (default build) Create | 44 | 6 / 9 | 1,563 | 14,000,000 | 266,884 |
+| mldsa-vault (default build) Prepare | 44 | 24 / 24 | 217 | 14,000,000 | 587,116 |
+| mldsa-vault (default build) RevertRotate | 44 | 0 / 9 | 216 | 14,000,000 | 736 |
+| mldsa-vault (default build) RotateKey | 44 | 6 / 6 | 3,959 | 14,000,000 | 1,066,143 |
+| mldsa-vault (default build) SetPolicy | 44 | 6 / 6 | 2,776 | 14,000,000 | 704,011 |
+| mldsa-vault (default build) Transfer | 44 | 12 / 48 | 2,687 | 14,000,000 | 704,353 |
 | mldsa-vault (default build) Transfer (precompile mode) + ML-DSA precompile | 44 | 1 / 1 | 4,230 | 14,145,260 | 3,635 |
-| mldsa-vault (default build) TransferToken | 44 | 2 / 8 | 2,786 | 14,000,000 | 718,782 |
+| mldsa-vault (default build) TransferToken | 44 | 3 / 12 | 2,786 | 14,000,000 | 718,782 |
 | mldsa-vault (syscall build) Cancel | 44 | 3 / 6 | 2,646 | 2,000,000 | 16,154 |
 | mldsa-vault (syscall build) Cancel | 87 | 2 / 3 | 4,853 | 2,007,490 | 40,373 |
 | mldsa-vault (syscall build) Create | 44 | 6 / 9 | 1,563 | 2,000,000 | 7,989 |
@@ -1179,9 +1204,25 @@ Run `on`, `vault-on-87-syscall:11`, slot 600, v1, 7,717 bytes, fee 2,420,130, CU
    4. `enable_tx_v1_8k`;
    5. `enable_mldsa_87` (with or after accounts and 8 KB).
 4. **Deploy the vault** (`--features syscall` build, built with the cluster's `X1_MLDSA_VAULT_CLUSTER`, under
-   a program key the team controls), then make it immutable or hand its upgrade authority to a PQ-controlled
-   key.
-5. **Feature keys** are dev-team keys held off-repo; rotate them before the public release.
+   a program key the team controls; `BRh9YB57…88cJm` in `programs/mldsa-vault/src/lib.rs` is a placeholder id
+   whose keypair lives on a dev box), then make it immutable or hand its upgrade authority to a PQ-controlled
+   key. Once any ML-DSA-87 vault exists, never redeploy the default build (§11).
+5. **Feature keys** are dev-team keys held off-repo; rotate them, and the placeholder vault program id, before
+   any public cluster.
+
+**What changes with the binary, not with a gate.** Every consensus change is gated: with all gates inactive a
+validator computes the same bank hashes, fees and block costs as one without this release. Some non-consensus
+behaviour changes as soon as the binary runs: TPU and TPU-forward QUIC streams accept up to 8,192 bytes (oversized
+packets are dropped later, by gate, in sigverify) with a per-connection limit on transactions over 1,232 bytes;
+`x1_mldsa_verify::init` aborts start-up if the linked AWS-LC version or its self-check is wrong; and Ed25519
+signature checks go through `x1_mldsa_account::check_transaction_signatures`, which runs the same per-signer
+`Signature::verify` as before for transactions without an ML-DSA marker slot.
+
+**Gates that changed meaning in place.** `enable_tx_v1` (v4.1 base) now selects the v1 fee rules, and
+`enable_mldsa_precompile` / `enable_mldsa_verify_syscall` now reject level 87 until `enable_mldsa_87`. Binaries with
+and without this release disagree as soon as one of them is active, so safety rests on the release rule: none of
+the three may be active on any cluster before every validator runs this release. Confirm that against mainnet and
+testnet before deploying the binary.
 
 Every price is enforced in code from the moment its gate is active, so no activation order opens a cheap
 window. Rolling back a gate is not possible once it is active; rolling back the binary is only safe while all
@@ -1192,7 +1233,23 @@ ML-DSA gates are inactive.
 * One native ML-DSA signer per transaction (more would allow replay by re-signing); ML-DSA multisig needs a
   program (syscall) or a signature-independent dedup key (future work).
 * ML-DSA-65: precompile and syscall only.
-* ML-DSA-87 needs 8 KB transactions for anything but a syscall verify with a registered key and a short message.
+* Every ML-DSA-87 transaction that carries a signature needs 8 KB transactions (the signature alone is 4,627
+  bytes; a syscall verify of a 32-byte message is 4,875 bytes). Only a program that reads a stored signature
+  from account data could stay under 4,096 bytes.
+* Vault: a `RotateKey` between ML-DSA-44 and ML-DSA-87 is refused (no in-place level upgrade); the default build
+  cannot serve ML-DSA-87 vaults, so the switch to the `syscall` build is one-way once one exists (§11).
+* **Block byte budget is cheap to fill (follow-up, inherited from #63).** Only bytes above 4,096 are surcharged.
+  Once `enable_tx_v1_8k` is active, 4,096 minimum-fee transactions of 4,096 bytes (1,500 lamports each,
+  6,144,000 lamports ≈ 0.006 XNT in base fees) fill the 16 MiB `MAX_BLOCK_TX_BYTES` budget, while filling the
+  block compute limit at 10 lamports/CU costs 0.6 XNT (60M CU; 1 XNT at 100M CU). Normal fee payers still
+  outrank such transactions in the scheduler, so an attacker has to add priority fees, but bytes remain the
+  cheapest block resource, and a byte-full block is reported as `WouldExceedMaxBlockCostLimit`. Fee semantics are
+  unchanged in this release; before activating `enable_tx_v1_8k`, either price every v1 byte (a small per-byte
+  term below 4,096) or include bytes in the scheduler's priority, and add a byte-full metric.
+* Not every gate combination has a localnet run: the matrix turns `enable_mldsa_87`, `enable_tx_v1_8k` and
+  `enable_mldsa_accounts` off one at a time and all ML-DSA gates off together (§13). Single-gate-off runs for
+  `enable_mldsa_precompile`, `enable_mldsa_verify_syscall`, `enable_mldsa_fee_model` and `enable_tx_v1`, and a
+  mixed-binary run (base binary next to this one), are covered only by unit and bank tests.
 * The vault default build is ML-DSA-44 only and expensive (~0.7M CU/action); `mldsa-cli vault` and the JS
   vault builders handle ML-DSA-44 only.
 * Legacy/v0 transactions stay at 1,232 bytes; there are no lookup tables in v1.

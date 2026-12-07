@@ -1,6 +1,6 @@
 # ML-DSA wallet integration
 
-*Status: matches the combined ML-DSA release (`feat/mldsa-combined`). Implemented: the precompile, the
+*Status: matches the combined ML-DSA release (PR #71, branch `feat/mldsa-v41-combined`). Implemented: the precompile, the
 `sol_mldsa_verify` syscall, native ML-DSA accounts (ML-DSA-44 and -87), the vault program, the Rust crates, the
 `mldsa-cli` command-line client and the JavaScript SDK `x1-mldsa-sdk` (`tools/mldsa-js`). Marked 📝 PROPOSAL:
 the recovery-phrase key derivation (§2.2) and the wallet-standard extension (§6), which no wallet implements yet.*

@@ -25,12 +25,12 @@ h1{font-size:26px}h2{font-size:21px;margin-top:28px}h3{font-size:17px}
 .gen{color:var(--muted);font-size:12px}
 @media (max-width:800px){.wrap{display:block}nav{position:static;height:auto;border-right:0;border-bottom:1px solid var(--border)}main{padding:16px}}
 </style></head>
-<body><div class="wrap"><nav><a class="doc" href="#whitepaper">White paper</a><a class="sec" href="#whitepaper-ml-dsa-fips-204-in-the-x1-validator-precompile-syscall-native-accounts-vault">ML-DSA (FIPS 204) in the X1 validator: precompile, syscall, native accounts, vault</a><a class="sec" href="#whitepaper-1-summary">1. Summary</a><a class="sec" href="#whitepaper-2-the-problem">2. The problem</a><a class="sec" href="#whitepaper-3-design-goals">3. Design goals</a><a class="sec" href="#whitepaper-4-what-ships">4. What ships</a><a class="sec" href="#whitepaper-5-sizes">5. Sizes</a><a class="sec" href="#whitepaper-6-fees-and-costs">6. Fees and costs</a><a class="sec" href="#whitepaper-7-threat-model">7. Threat model</a><a class="sec" href="#whitepaper-8-why-this-is-quantum-safe-and-how-to-migrate">8. Why this is quantum-safe, and how to migrate</a><a class="sec" href="#whitepaper-9-activation-and-the-release-rule">9. Activation and the release rule</a><a class="sec" href="#whitepaper-10-known-limits">10. Known limits</a><a class="sec" href="#whitepaper-11-how-it-was-tested">11. How it was tested</a><a class="sec" href="#whitepaper-12-how-this-compares-to-other-chains">12. How this compares to other chains</a><a class="doc" href="#tech-design-guide">Technical design guide</a><a class="sec" href="#tech-design-guide-1-architecture">1. Architecture</a><a class="sec" href="#tech-design-guide-2-crate-map">2. Crate map</a><a class="sec" href="#tech-design-guide-3-feature-gates">3. Feature gates</a><a class="sec" href="#tech-design-guide-4-transaction-formats-and-byte-layouts">4. Transaction formats and byte layouts</a><a class="sec" href="#tech-design-guide-5-addresses">5. Addresses</a><a class="sec" href="#tech-design-guide-6-signing-payloads-and-context-strings">6. Signing payloads and context strings</a><a class="sec" href="#tech-design-guide-7-fees-and-costs">7. Fees and costs</a><a class="sec" href="#tech-design-guide-8-verification-paths">8. Verification paths</a><a class="sec" href="#tech-design-guide-9-rpc">9. RPC</a><a class="sec" href="#tech-design-guide-10-quic-tpu">10. QUIC / TPU</a><a class="sec" href="#tech-design-guide-11-vault-program">11. Vault program</a><a class="sec" href="#tech-design-guide-12-cli-and-js-sdk">12. CLI and JS SDK</a><a class="sec" href="#tech-design-guide-13-test-suite">13. Test suite</a><a class="sec" href="#tech-design-guide-14-test-results">14. Test results</a><a class="sec" href="#tech-design-guide-15-identifying-ml-dsa-transactions-on-chain">15. Identifying ML-DSA transactions on chain</a><a class="sec" href="#tech-design-guide-16-upgrade-and-activation-plan">16. Upgrade and activation plan</a><a class="sec" href="#tech-design-guide-17-known-limits">17. Known limits</a><a class="sec" href="#tech-design-guide-18-related-documents">18. Related documents</a><a class="doc" href="#design">Precompile specification</a><a class="sec" href="#design-1-scope">1. Scope</a><a class="sec" href="#design-2-program-id-and-registration">2. Program id and registration</a><a class="sec" href="#design-3-feature-gates">3. Feature gates</a><a class="sec" href="#design-4-instruction-layout">4. Instruction layout</a><a class="sec" href="#design-5-verification-semantics">5. Verification semantics</a><a class="sec" href="#design-6-parameter-sets">6. Parameter sets</a><a class="sec" href="#design-7-context-strings">7. Context strings</a><a class="sec" href="#design-8-fee-and-block-cost">8. Fee and block cost</a><a class="sec" href="#design-9-errors">9. Errors</a><a class="sec" href="#design-10-security-considerations">10. Security considerations</a><a class="sec" href="#design-11-testing">11. Testing</a><a class="doc" href="#wallet-api">Wallet integration</a><a class="sec" href="#wallet-api-1-what-a-wallet-does">1. What a wallet does</a><a class="sec" href="#wallet-api-2-key-generation-and-storage">2. Key generation and storage</a><a class="sec" href="#wallet-api-3-vault-messages">3. Vault messages</a><a class="sec" href="#wallet-api-4-native-account-signing-details">4. Native-account signing details</a><a class="sec" href="#wallet-api-5-rust-sdk">5. Rust SDK</a><a class="sec" href="#wallet-api-6-wallet-standard-extension-proposal">6. Wallet-standard extension (📝 PROPOSAL)</a><a class="sec" href="#wallet-api-7-error-codes">7. Error codes</a><a class="doc" href="#native-accounts">Native accounts</a><a class="sec" href="#native-accounts-summary">Summary</a><a class="sec" href="#native-accounts-address-v2-off-curve">Address (v2, off-curve)</a><a class="sec" href="#native-accounts-wire-format">Wire format</a><a class="sec" href="#native-accounts-where-it-is-enforced">Where it is enforced</a><a class="sec" href="#native-accounts-costs-and-fees">Costs and fees</a><a class="sec" href="#native-accounts-what-mainnet-would-still-need">What mainnet would still need</a><a class="sec" href="#native-accounts-risks">Risks</a><a class="doc" href="#mldsa-87">ML-DSA-87</a><a class="sec" href="#mldsa-87-design-decisions">Design decisions</a><a class="sec" href="#mldsa-87-gate-behaviour">Gate behaviour</a><a class="sec" href="#mldsa-87-price-per-level">Price per level</a><a class="sec" href="#mldsa-87-sizes-4-096-8-192">Sizes (4,096 / 8,192)</a><a class="sec" href="#mldsa-87-block-byte-cap">Block byte cap</a><a class="sec" href="#mldsa-87-known-limits">Known limits</a><a class="doc" href="#rollout">Rollout</a><a class="sec" href="#rollout-v1-fee-rules">v1 fee rules</a><a class="sec" href="#rollout-activation-order">Activation order</a><a class="sec" href="#rollout-release-rule-fork-risk-confirmed-by-the-owner">Release rule (fork risk), confirmed by the owner</a><a class="sec" href="#rollout-feature-keys">Feature keys</a><a class="sec" href="#rollout-enable-mldsa-87-activation">enable_mldsa_87 activation</a></nav><main>
+<body><div class="wrap"><nav><a class="doc" href="#whitepaper">White paper</a><a class="sec" href="#whitepaper-ml-dsa-fips-204-in-the-x1-validator-precompile-syscall-native-accounts-vault">ML-DSA (FIPS 204) in the X1 validator: precompile, syscall, native accounts, vault</a><a class="sec" href="#whitepaper-1-summary">1. Summary</a><a class="sec" href="#whitepaper-2-the-problem">2. The problem</a><a class="sec" href="#whitepaper-3-design-goals">3. Design goals</a><a class="sec" href="#whitepaper-4-what-ships">4. What ships</a><a class="sec" href="#whitepaper-5-sizes">5. Sizes</a><a class="sec" href="#whitepaper-6-fees-and-costs">6. Fees and costs</a><a class="sec" href="#whitepaper-7-threat-model">7. Threat model</a><a class="sec" href="#whitepaper-8-why-this-is-quantum-safe-and-how-to-migrate">8. Why this is quantum-safe, and how to migrate</a><a class="sec" href="#whitepaper-9-activation-and-the-release-rule">9. Activation and the release rule</a><a class="sec" href="#whitepaper-10-known-limits">10. Known limits</a><a class="sec" href="#whitepaper-11-how-it-was-tested">11. How it was tested</a><a class="sec" href="#whitepaper-12-how-this-compares-to-other-chains">12. How this compares to other chains</a><a class="doc" href="#tech-design-guide">Technical design guide</a><a class="sec" href="#tech-design-guide-1-architecture">1. Architecture</a><a class="sec" href="#tech-design-guide-2-crate-map">2. Crate map</a><a class="sec" href="#tech-design-guide-3-feature-gates">3. Feature gates</a><a class="sec" href="#tech-design-guide-4-transaction-formats-and-byte-layouts">4. Transaction formats and byte layouts</a><a class="sec" href="#tech-design-guide-5-addresses">5. Addresses</a><a class="sec" href="#tech-design-guide-6-signing-payloads-and-context-strings">6. Signing payloads and context strings</a><a class="sec" href="#tech-design-guide-7-fees-and-costs">7. Fees and costs</a><a class="sec" href="#tech-design-guide-8-verification-paths">8. Verification paths</a><a class="sec" href="#tech-design-guide-9-rpc">9. RPC</a><a class="sec" href="#tech-design-guide-10-quic-tpu">10. QUIC / TPU</a><a class="sec" href="#tech-design-guide-11-vault-program">11. Vault program</a><a class="sec" href="#tech-design-guide-12-cli-and-js-sdk">12. CLI and JS SDK</a><a class="sec" href="#tech-design-guide-13-test-suite">13. Test suite</a><a class="sec" href="#tech-design-guide-14-test-results">14. Test results</a><a class="sec" href="#tech-design-guide-15-identifying-ml-dsa-transactions-on-chain">15. Identifying ML-DSA transactions on chain</a><a class="sec" href="#tech-design-guide-16-upgrade-and-activation-plan">16. Upgrade and activation plan</a><a class="sec" href="#tech-design-guide-17-known-limits">17. Known limits</a><a class="sec" href="#tech-design-guide-18-related-documents">18. Related documents</a><a class="doc" href="#design">Precompile specification</a><a class="sec" href="#design-1-scope">1. Scope</a><a class="sec" href="#design-2-program-id-and-registration">2. Program id and registration</a><a class="sec" href="#design-3-feature-gates">3. Feature gates</a><a class="sec" href="#design-4-instruction-layout">4. Instruction layout</a><a class="sec" href="#design-5-verification-semantics">5. Verification semantics</a><a class="sec" href="#design-6-parameter-sets">6. Parameter sets</a><a class="sec" href="#design-7-context-strings">7. Context strings</a><a class="sec" href="#design-8-fee-and-block-cost">8. Fee and block cost</a><a class="sec" href="#design-9-errors">9. Errors</a><a class="sec" href="#design-10-security-considerations">10. Security considerations</a><a class="sec" href="#design-11-testing">11. Testing</a><a class="doc" href="#wallet-api">Wallet integration</a><a class="sec" href="#wallet-api-1-what-a-wallet-does">1. What a wallet does</a><a class="sec" href="#wallet-api-2-key-generation-and-storage">2. Key generation and storage</a><a class="sec" href="#wallet-api-3-vault-messages">3. Vault messages</a><a class="sec" href="#wallet-api-4-native-account-signing-details">4. Native-account signing details</a><a class="sec" href="#wallet-api-5-rust-sdk">5. Rust SDK</a><a class="sec" href="#wallet-api-6-wallet-standard-extension-proposal">6. Wallet-standard extension (📝 PROPOSAL)</a><a class="sec" href="#wallet-api-7-error-codes">7. Error codes</a><a class="doc" href="#native-accounts">Native accounts</a><a class="sec" href="#native-accounts-summary">Summary</a><a class="sec" href="#native-accounts-address-v2-off-curve">Address (v2, off-curve)</a><a class="sec" href="#native-accounts-wire-format">Wire format</a><a class="sec" href="#native-accounts-where-it-is-enforced">Where it is enforced</a><a class="sec" href="#native-accounts-costs-and-fees">Costs and fees</a><a class="sec" href="#native-accounts-what-mainnet-would-still-need">What mainnet would still need</a><a class="sec" href="#native-accounts-risks">Risks</a><a class="doc" href="#mldsa-87">ML-DSA-87</a><a class="sec" href="#mldsa-87-design-decisions">Design decisions</a><a class="sec" href="#mldsa-87-gate-behaviour">Gate behaviour</a><a class="sec" href="#mldsa-87-price-per-level">Price per level</a><a class="sec" href="#mldsa-87-sizes-4-096-8-192">Sizes (4,096 / 8,192)</a><a class="sec" href="#mldsa-87-block-byte-cap">Block byte cap</a><a class="sec" href="#mldsa-87-known-limits">Known limits</a><a class="doc" href="#rollout">Rollout</a><a class="sec" href="#rollout-v1-fee-rules">v1 fee rules</a><a class="sec" href="#rollout-activation-order">Activation order</a><a class="sec" href="#rollout-release-rule-fork-risk-confirmed-by-the-owner">Release rule (fork risk), confirmed by the owner</a><a class="sec" href="#rollout-feature-keys">Feature keys</a><a class="sec" href="#rollout-enable-mldsa-87-activation">enable_mldsa_87 activation</a><a class="sec" href="#rollout-not-gated-what-changes-with-the-binary">Not gated: what changes with the binary</a><a class="sec" href="#rollout-gates-whose-meaning-changed-in-place">Gates whose meaning changed in place</a><a class="sec" href="#rollout-keys-to-replace-before-a-public-cluster">Keys to replace before a public cluster</a></nav><main>
 <p class="gen">Generated from the Markdown files in docs/mldsa by build-docs.py. Do not edit by hand.</p>
 <article id="whitepaper"><p class="gen">WHITEPAPER.md</p><h1 id="whitepaper-post-quantum-signatures-for-x1">Post-quantum signatures for X1</h1>
 <h3 id="whitepaper-ml-dsa-fips-204-in-the-x1-validator-precompile-syscall-native-accounts-vault">ML-DSA (FIPS 204) in the X1 validator: precompile, syscall, native accounts, vault</h3>
-<p><em>Version 1.0 (2026-12-07). Describes the combined implementation on branch <code>feat/mldsa-combined</code>
-(x1-labs/tachyon, targeting <code>v4.1</code>), which folds in PRs #62 #63 #64 #65 #66 #67 #68 #69 #70. Every number
+<p><em>Version 1.0 (2026-12-07). Describes the combined implementation in PR x1-labs/tachyon#71 (branch <code>feat/mldsa-v41-combined</code>,
+targeting <code>v4.1</code>), which folds in PRs #62 #63 #64 #65 #66 #67 #68 #69 #70. Every number
 below was checked against the code and the localnet test run listed in §11. Statements about other
 blockchains summarize public proposals at the time of writing and may be out of date. The engineering
 reference is <a href="#tech-design-guide"><code>TECH-DESIGN-GUIDE.md</code></a>.</em></p>
@@ -102,7 +102,7 @@ feature nobody has to use); the cost of being late is unbounded.</p>
 <tbody>
 <tr>
 <td>Opt-in, non-breaking</td>
-<td>Every behaviour change is behind a feature gate; Ed25519 users, existing transactions and existing fees are unchanged. Native ML-DSA signers are encoded <em>inside</em> the existing v1 wire format.</td>
+<td>Every consensus change is behind a feature gate; Ed25519 users, existing transactions and existing fees are unchanged. (Network limits change with the binary: QUIC accepts 8,192-byte streams, and start-up checks the AWS-LC backend.) Native ML-DSA signers are encoded <em>inside</em> the existing v1 wire format.</td>
 </tr>
 <tr>
 <td>Standard cryptography</td>
@@ -442,15 +442,24 @@ is active.</p>
 <li>Consensus (votes, identity, gossip, shreds) remains Ed25519.</li>
 <li>Hardware wallets need ML-DSA signing and v1 display flows; none exists yet.</li>
 <li>The vault's default (built-in verifier) build costs ~0.7M CU per action and should not run on a public
-  cluster without CU-proportional fees; the <code>syscall</code> build should be deployed instead.</li>
+  cluster without CU-proportional fees; the <code>syscall</code> build should be deployed instead. Once any ML-DSA-87 vault
+  exists the program must stay on the <code>syscall</code> build (the default build would freeze those vaults), and a vault
+  cannot change its level in place (<code>RotateKey</code> between 44 and 87 is refused).</li>
+<li>Only bytes above 4,096 are surcharged, so once <code>enable_tx_v1_8k</code> is active the 16 MiB per-block byte budget is
+  the cheapest block resource to fill: about 0.006 XNT of minimum fees (4,096 transactions of 4,096 bytes at
+  1,500 lamports) versus 0.6 XNT for the 60M-CU compute limit. Fee rules are unchanged here; pricing every v1 byte
+  (or counting bytes in scheduler priority) is a follow-up before <code>enable_tx_v1_8k</code> is activated.</li>
+<li>Feature-gate keys and the vault program id are development keys and must be replaced before any public
+  cluster.</li>
 </ul>
 <h2 id="whitepaper-11-how-it-was-tested">11. How it was tested</h2>
 <p>The in-repo suite <code>mldsa-tests/</code> runs the Rust tests of every touched crate, clippy, the JS SDK tests, and a
 localnet <strong>gate matrix</strong> (all gates on; <code>enable_mldsa_87</code> off; <code>enable_tx_v1_8k</code> off;
-<code>enable_mldsa_accounts</code> off; Register with level gate on/off) with native-account, precompile, syscall,
+<code>enable_mldsa_accounts</code> off; every ML-DSA gate off; Register with level gate on/off) with native-account, precompile, syscall,
 hybrid and vault transactions at both levels, each step checked against the outcome expected for that run's
-gates, and every landed transaction captured with <code>getTransaction</code>. In the run for this release all 611
-e2e steps over 6 gate combinations matched their expected outcome (404 landed transactions of 41 types).
+gates, and every landed transaction captured with <code>getTransaction</code>. In the run for this release all 709
+e2e steps over 7 gate combinations, including one with every ML-DSA gate off, matched their expected outcome
+(462 landed transactions of 41 types).
 See <code>mldsa-tests/README.md</code>, §14 of the technical design guide for the unit-test and e2e results, and its
 §15 for how to recognize each ML-DSA transaction type on chain.</p>
 <h2 id="whitepaper-12-how-this-compares-to-other-chains">12. How this compares to other chains</h2>
@@ -472,7 +481,7 @@ BIP-360 discussion (https://groups.google.com/g/bitcoindev/c/oQKezDOc4us); Ether
 (https://pq.ethereum.org/); EIP-8051/8052 overview (https://pq.ethereum.org/blog/pq-precompiles-eip-8051-8052/).
 Engineering details: <a href="#tech-design-guide"><code>TECH-DESIGN-GUIDE.md</code></a>.</p></article><article id="tech-design-guide"><p class="gen">TECH-DESIGN-GUIDE.md</p><h1 id="tech-design-guide-x1-ml-dsa-technical-design-guide">X1 ML-DSA technical design guide</h1>
 <p><em>For engineers working on, reviewing, integrating with or operating X1's ML-DSA (FIPS 204) support.
-Branch <code>feat/mldsa-combined</code> (x1-labs/tachyon → <code>v4.1</code>). The rationale and threat model are in
+PR x1-labs/tachyon#71, branch <code>feat/mldsa-v41-combined</code> → <code>v4.1</code>. The rationale and threat model are in
 <a href="#whitepaper"><code>WHITEPAPER.md</code></a>; this guide is the reference for how it works. Code references are
 <code>path:line</code> at the branch head and may drift by a few lines.</em></p>
 <p>Contents: 1 Architecture · 2 Crate map · 3 Feature gates · 4 Transaction formats · 5 Addresses ·
@@ -599,7 +608,7 @@ SBF programs cannot link it: the vault's default build carries its own ML-DSA-44
 </tbody>
 </table>
 <h2 id="tech-design-guide-3-feature-gates">3. Feature gates</h2>
-<p>All in <code>feature-set/src/lib.rs</code> (lines 1708–1846). All are inactive by default; <code>tachyon-test-validator</code>
+<p>All in <code>feature-set/src/lib.rs</code> (lines 1708–1855). All are inactive by default; <code>tachyon-test-validator</code>
 activates all of them unless <code>--deactivate-feature</code> is given.</p>
 <table>
 <thead>
@@ -650,8 +659,8 @@ activates all of them unless <code>--deactivate-feature</code> is given.</p>
 <tr>
 <td><code>enable_mldsa_87</code></td>
 <td><code>CHeGhZ2gGUW8hM9LMbvpQ8nRrLpF7C9MVUBZ8DfTKQ6Q</code></td>
-<td>level 87 in the precompile, the syscall and native accounts (tag 3), priced 38,400 CU</td>
-<td>8 KB for anything but the syscall with a short message</td>
+<td>level 87 in the precompile, the syscall and native accounts (tag 3), priced 38,400 CU 8 KB for every ML-DSA-87 transaction that carries a signature (4,627 bytes): native, precompile, syscall verify, vault</td>
+<td></td>
 </tr>
 </tbody>
 </table>
@@ -660,6 +669,10 @@ parameter set 87 fails the instruction with <code>InvalidDataOffsets</code>, and
 <code>InvalidParameterSet</code> (1) after charging base + variable cost. PRs #62 / #66 on their own accepted level 87
 under their own gates; the combined release rejects it until <code>enable_mldsa_87</code>. Native tag-3 signers were
 already rejected and stay rejected (<code>SignatureFailure</code>, no fee).</p>
+<p><strong>Programs that call <code>sol_mldsa_verify</code> cannot be loaded before <code>enable_mldsa_verify_syscall</code>.</strong> The syscall is
+not registered while the gate is off, so the ELF loader rejects such programs (<code>Unresolved symbol
+(sol_mldsa_verify)</code>): they cannot be deployed, and a test validator given them at genesis refuses to start
+(checked by the <code>all-off</code> e2e run). The vault's <code>syscall</code> build is such a program; deploy it only after the gate.</p>
 <p>Activation order and the release rule: §16.</p>
 <h2 id="tech-design-guide-4-transaction-formats-and-byte-layouts">4. Transaction formats and byte layouts</h2>
 <h3 id="tech-design-guide-4-1-v1-transactions-simd-0385">4.1 v1 transactions (SIMD-0385)</h3>
@@ -1032,12 +1045,17 @@ AWS-LC version or its known-answer self-check is wrong.</p>
 <li><strong>Default build:</strong> built-in ML-DSA-44 verifier with an on-chain key cache (20.5 KB, two <code>Prepare</code>
   calls after Create / RotateKey), ~0.7M CU per action (RotateKey ~1.07M). Use on localnet/test clusters.</li>
 <li><strong><code>syscall</code> build:</strong> <code>sol_mldsa_verify</code>; ML-DSA-44 and <strong>ML-DSA-87</strong> vaults. Same instruction format,
-  accounts and signed message for ML-DSA-44, and the same account size, so a cluster can switch builds in
-  either direction (after switching back to the built-in verifier, two <code>Prepare</code> calls rebuild the cache).</li>
+  accounts and signed message for ML-DSA-44, and the same account size, so while only ML-DSA-44 vaults exist a
+  cluster can switch builds in either direction (after switching back to the built-in verifier, two <code>Prepare</code>
+  calls rebuild the cache). <strong>Once any ML-DSA-87 vault exists the switch is one-way:</strong> the default build refuses
+  every instruction on an ML-DSA-87 vault with <code>UnsupportedParameterSet</code> (Custom 1), freezing its funds until the
+  <code>syscall</code> build is back (test <code>mldsa87_vault_frozen_in_default_build</code>). Only the <code>syscall</code> build may then be
+  made immutable.</li>
 <li><strong>ML-DSA-87 decision.</strong> The vault already verified through the syscall in its <code>syscall</code> build and stores
   the parameter set per vault, so ML-DSA-87 is a clean extension once 8 KB transactions exist: parameter set 87,
   2,592-byte key, 4,627-byte signature, 5,312-byte account without a cache, rotation within the same
-  parameter set. It is <strong>not</strong> added to the default build (the built-in verifier would need an ML-DSA-87
+  parameter set (a <code>RotateKey</code> from ML-DSA-44 to ML-DSA-87 or back is refused, so a vault cannot be upgraded to a
+  higher level in place: create a new vault and transfer). It is <strong>not</strong> added to the default build (the built-in verifier would need an ML-DSA-87
   implementation and far more CU). With <code>enable_mldsa_87</code> off every signed action of an ML-DSA-87 vault fails
   with <code>SyscallFailed</code> (12); with <code>enable_tx_v1_8k</code> off it does not fit. <code>Create</code> verifies nothing, so clients
   must not create or fund an ML-DSA-87 vault before <code>enable_mldsa_87</code> is active.</li>
@@ -1077,16 +1095,21 @@ console.log(await rpc.confirm(tx.signature));
 <code>account-transfer</code>. The SDK produces byte-identical transactions to the Rust CLI (its tests check vectors
 generated by <code>mldsa-cli</code>). Exact signatures: <code>tools/mldsa-js/src/index.d.ts</code>.</p>
 <h2 id="tech-design-guide-13-test-suite">13. Test suite</h2>
-<p><code>mldsa-tests/</code> (README there): <code>run.sh unit | clippy | js | fmt | build | e2e | analyze | all</code>. Every path,
-port and lock is an environment variable (<code>lib/common.sh</code>); results go to <code>mldsa-tests/out/</code> (no ledgers, no
-keys). The e2e runs one <code>tachyon-test-validator</code> at a time (refuses to start if one is running), stops it
-after each run and deletes the key directory on exit.</p>
-<p>Gate matrix: <code>on</code>, <code>mldsa87-off</code>, <code>tx8k-off</code>, <code>accts-off</code>, <code>register-on</code>, <code>register-mldsa87-off</code>; drivers
-<code>mldsa_e2e_full</code> (native accounts), <code>mldsa-localnet-tool</code> (precompile, syscall, register, hybrid, zero-sig,
-zero-CU, CPI introspection) and <code>mldsa-vault-e2e</code> (vault -44 full scenario on both builds, vault -87 scenario).
-Each step has an expected outcome per gate combination; "pass" means the outcome matched, including
-expected rejections. Every landed transaction is captured with <code>getTransaction</code> (json, jsonParsed, base64)
-and decoded by <code>py/analyze.py</code>.</p>
+<p><code>mldsa-tests/</code> (README there): <code>run.sh unit | clippy | js | fmt | build | e2e | analyze | selfcheck | all</code>.
+Every path, port and lock is an environment variable (<code>lib/common.sh</code>); results go to <code>mldsa-tests/out/</code> (no
+ledgers, no keys). The e2e runs one <code>tachyon-test-validator</code> at a time (refuses to start if one is running),
+stops it after each run and deletes the key directory on exit.</p>
+<p>Gate matrix: <code>on</code>, <code>mldsa87-off</code>, <code>tx8k-off</code>, <code>accts-off</code>, <code>all-off</code> (every ML-DSA gate off, <code>enable_tx_v1</code> on),
+<code>register-on</code>, <code>register-mldsa87-off</code>; drivers <code>mldsa_e2e_full</code> (native accounts), <code>mldsa-localnet-tool</code>
+(precompile, syscall, register, hybrid, zero-sig, zero-CU, CPI introspection) and <code>mldsa-vault-e2e</code> (vault -44
+full scenario on both builds, vault -87 scenario). Each step has an expected outcome per gate combination;
+"pass" means the outcome matched, including expected rejections. Every landed transaction is captured with
+<code>getTransaction</code> (json, jsonParsed, base64) and decoded by <code>py/analyze.py</code>. Gaps (single-gate-off runs for the
+precompile, syscall, fee-model and v1 gates; mixed-binary clusters) are listed in §17.</p>
+<p>Every command exits non-zero if anything it ran failed. The only accepted unit-test failures are tests that
+fail with <code>ENOMEM</code> in the 4-thread run (the locked-memory limit of small sandboxes) and, re-run alone, pass or
+fail with <code>ENOMEM</code> again; any other failure in the parallel run fails the suite even if the re-run passes. <code>run.sh selfcheck</code> checks the
+two result judges (<code>parse_unit.py</code>, <code>summarize_e2e.py</code>) against synthetic passing and failing logs.</p>
 <h2 id="tech-design-guide-14-test-results">14. Test results</h2>
 <p>Run of 2026-12-07 at the branch head (<code>mldsa-tests/run.sh build</code> then <code>run.sh e2e</code>; release binaries, vault
 built for cluster <code>x1-localnet</code>). "pass" means the step's outcome matched what the run's gate combination
@@ -1103,57 +1126,9 @@ should produce, including expected rejections.</p>
 </thead>
 <tbody>
 <tr>
-<td><code>accts-off</code></td>
-<td>accounts (mldsa_e2e_full)</td>
-<td style="text-align: right;">37</td>
-<td style="text-align: right;">0</td>
-</tr>
-<tr>
-<td><code>mldsa87-off</code></td>
-<td>accounts (mldsa_e2e_full)</td>
-<td style="text-align: right;">36</td>
-<td style="text-align: right;">0</td>
-</tr>
-<tr>
 <td><code>on</code></td>
 <td>accounts (mldsa_e2e_full)</td>
 <td style="text-align: right;">91</td>
-<td style="text-align: right;">0</td>
-</tr>
-<tr>
-<td><code>tx8k-off</code></td>
-<td>accounts (mldsa_e2e_full)</td>
-<td style="text-align: right;">36</td>
-<td style="text-align: right;">0</td>
-</tr>
-<tr>
-<td><code>accts-off</code></td>
-<td>tool acctsoff-v0-44</td>
-<td style="text-align: right;">3</td>
-<td style="text-align: right;">0</td>
-</tr>
-<tr>
-<td><code>accts-off</code></td>
-<td>tool acctsoff-v0-87</td>
-<td style="text-align: right;">1</td>
-<td style="text-align: right;">0</td>
-</tr>
-<tr>
-<td><code>mldsa87-off</code></td>
-<td>tool m87off-v0-44</td>
-<td style="text-align: right;">3</td>
-<td style="text-align: right;">0</td>
-</tr>
-<tr>
-<td><code>mldsa87-off</code></td>
-<td>tool m87off-v0-87</td>
-<td style="text-align: right;">2</td>
-<td style="text-align: right;">0</td>
-</tr>
-<tr>
-<td><code>mldsa87-off</code></td>
-<td>tool m87off-v3-87</td>
-<td style="text-align: right;">1</td>
 <td style="text-align: right;">0</td>
 </tr>
 <tr>
@@ -1181,6 +1156,174 @@ should produce, including expected rejections.</p>
 <td style="text-align: right;">0</td>
 </tr>
 <tr>
+<td><code>on</code></td>
+<td>vault 44-default (full)</td>
+<td style="text-align: right;">56</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><code>on</code></td>
+<td>vault 44-syscall (full)</td>
+<td style="text-align: right;">56</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><code>on</code></td>
+<td>vault 87-syscall (mldsa87)</td>
+<td style="text-align: right;">19</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><code>mldsa87-off</code></td>
+<td>accounts (mldsa_e2e_full)</td>
+<td style="text-align: right;">36</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><code>mldsa87-off</code></td>
+<td>tool m87off-v0-44</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><code>mldsa87-off</code></td>
+<td>tool m87off-v0-87</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><code>mldsa87-off</code></td>
+<td>tool m87off-v3-87</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><code>mldsa87-off</code></td>
+<td>vault 44-syscall (full)</td>
+<td style="text-align: right;">56</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><code>mldsa87-off</code></td>
+<td>vault 87-syscall (mldsa87)</td>
+<td style="text-align: right;">19</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><code>tx8k-off</code></td>
+<td>accounts (mldsa_e2e_full)</td>
+<td style="text-align: right;">36</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><code>tx8k-off</code></td>
+<td>tool tx8koff-v0-44</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><code>tx8k-off</code></td>
+<td>tool tx8koff-v0-87</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><code>tx8k-off</code></td>
+<td>vault 44-default (full)</td>
+<td style="text-align: right;">56</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><code>tx8k-off</code></td>
+<td>vault 87-syscall (mldsa87)</td>
+<td style="text-align: right;">19</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><code>accts-off</code></td>
+<td>accounts (mldsa_e2e_full)</td>
+<td style="text-align: right;">37</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><code>accts-off</code></td>
+<td>tool acctsoff-v0-44</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><code>accts-off</code></td>
+<td>tool acctsoff-v0-87</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><code>accts-off</code></td>
+<td>vault 44-syscall (full)</td>
+<td style="text-align: right;">56</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><code>accts-off</code></td>
+<td>vault 87-syscall (mldsa87)</td>
+<td style="text-align: right;">19</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><code>all-off</code></td>
+<td>accounts (mldsa_e2e_full)</td>
+<td style="text-align: right;">39</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><code>all-off</code></td>
+<td>checks (e2e.sh)</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><code>all-off</code></td>
+<td>tool alloff-44</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><code>all-off</code></td>
+<td>tool alloff-87</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><code>all-off</code></td>
+<td>vault 44-default (full)</td>
+<td style="text-align: right;">56</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><code>register-on</code></td>
+<td>tool reg-on-v0-44</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><code>register-on</code></td>
+<td>tool reg-on-v0-87</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><code>register-on</code></td>
+<td>tool reg-on-v3-44</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td><code>register-on</code></td>
+<td>tool reg-on-v3-87</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
 <td><code>register-mldsa87-off</code></td>
 <td>tool reg-m87off-v0-44</td>
 <td style="text-align: right;">2</td>
@@ -1199,104 +1342,16 @@ should produce, including expected rejections.</p>
 <td style="text-align: right;">0</td>
 </tr>
 <tr>
-<td><code>register-on</code></td>
-<td>tool reg-on-v0-44</td>
-<td style="text-align: right;">2</td>
-<td style="text-align: right;">0</td>
-</tr>
-<tr>
-<td><code>register-on</code></td>
-<td>tool reg-on-v3-44</td>
-<td style="text-align: right;">2</td>
-<td style="text-align: right;">0</td>
-</tr>
-<tr>
-<td><code>register-on</code></td>
-<td>tool reg-on-v0-87</td>
-<td style="text-align: right;">2</td>
-<td style="text-align: right;">0</td>
-</tr>
-<tr>
-<td><code>register-on</code></td>
-<td>tool reg-on-v3-87</td>
-<td style="text-align: right;">2</td>
-<td style="text-align: right;">0</td>
-</tr>
-<tr>
-<td><code>tx8k-off</code></td>
-<td>tool tx8koff-v0-44</td>
-<td style="text-align: right;">3</td>
-<td style="text-align: right;">0</td>
-</tr>
-<tr>
-<td><code>tx8k-off</code></td>
-<td>tool tx8koff-v0-87</td>
-<td style="text-align: right;">3</td>
-<td style="text-align: right;">0</td>
-</tr>
-<tr>
-<td><code>accts-off</code></td>
-<td>vault 44-syscall (full)</td>
-<td style="text-align: right;">56</td>
-<td style="text-align: right;">0</td>
-</tr>
-<tr>
-<td><code>accts-off</code></td>
-<td>vault 87-syscall (mldsa87)</td>
-<td style="text-align: right;">19</td>
-<td style="text-align: right;">0</td>
-</tr>
-<tr>
-<td><code>mldsa87-off</code></td>
-<td>vault 44-syscall (full)</td>
-<td style="text-align: right;">56</td>
-<td style="text-align: right;">0</td>
-</tr>
-<tr>
-<td><code>mldsa87-off</code></td>
-<td>vault 87-syscall (mldsa87)</td>
-<td style="text-align: right;">19</td>
-<td style="text-align: right;">0</td>
-</tr>
-<tr>
-<td><code>on</code></td>
-<td>vault 44-default (full)</td>
-<td style="text-align: right;">56</td>
-<td style="text-align: right;">0</td>
-</tr>
-<tr>
-<td><code>on</code></td>
-<td>vault 44-syscall (full)</td>
-<td style="text-align: right;">56</td>
-<td style="text-align: right;">0</td>
-</tr>
-<tr>
-<td><code>on</code></td>
-<td>vault 87-syscall (mldsa87)</td>
-<td style="text-align: right;">19</td>
-<td style="text-align: right;">0</td>
-</tr>
-<tr>
-<td><code>tx8k-off</code></td>
-<td>vault 44-default (full)</td>
-<td style="text-align: right;">56</td>
-<td style="text-align: right;">0</td>
-</tr>
-<tr>
-<td><code>tx8k-off</code></td>
-<td>vault 87-syscall (mldsa87)</td>
-<td style="text-align: right;">19</td>
-<td style="text-align: right;">0</td>
-</tr>
-<tr>
 <td><strong>total</strong></td>
 <td></td>
-<td style="text-align: right;"><strong>611</strong></td>
+<td style="text-align: right;"><strong>709</strong></td>
 <td style="text-align: right;"><strong>0</strong></td>
 </tr>
 </tbody>
 </table>
-<p>All 404 landed transactions were captured (json, jsonParsed, base64). No validator was left running.</p>
+<p>All 462 landed transactions were captured (json, jsonParsed, base64). No validator was left running. The
+<code>all-off</code> run (added after review) also checks that the validator refuses to start with genesis programs that call
+<code>sol_mldsa_verify</code> while that syscall does not exist (<code>checks (e2e.sh)</code> row).</p>
 <h3 id="tech-design-guide-14-2-unit-tests-clippy-js">14.2 Unit tests, clippy, JS</h3>
 <p><code>mldsa-tests/run.sh unit</code> (<code>cargo test --lib --bins --tests</code> of every touched workspace crate, debug, 4 test
 threads; <code>solana-core</code>'s <code>tests/snapshots.rs</code> alone with 1 thread) plus the stand-alone vault and vault-CLI
@@ -1391,8 +1446,8 @@ crates:</p>
 </tr>
 <tr>
 <td><code>solana-runtime</code></td>
-<td style="text-align: right;">692</td>
-<td style="text-align: right;">0</td>
+<td style="text-align: right;">690</td>
+<td style="text-align: right;">2</td>
 <td style="text-align: right;">3</td>
 </tr>
 <tr>
@@ -1456,13 +1511,13 @@ crates:</p>
 <td style="text-align: right;">4</td>
 </tr>
 <tr>
-<td><code>x1-mldsa-vault (default build)</code></td>
-<td style="text-align: right;">34</td>
+<td><code>x1-mldsa-vault</code> (default build)</td>
+<td style="text-align: right;">35</td>
 <td style="text-align: right;">0</td>
 <td style="text-align: right;">0</td>
 </tr>
 <tr>
-<td><code>x1-mldsa-vault (</code>syscall<code>build)</code></td>
+<td><code>x1-mldsa-vault</code> (syscall build)</td>
 <td style="text-align: right;">34</td>
 <td style="text-align: right;">0</td>
 <td style="text-align: right;">0</td>
@@ -1475,16 +1530,18 @@ crates:</p>
 </tr>
 <tr>
 <td><strong>total</strong></td>
-<td style="text-align: right;"><strong>3,092</strong></td>
-<td style="text-align: right;"><strong>0</strong></td>
+<td style="text-align: right;"><strong>3,091</strong></td>
+<td style="text-align: right;"><strong>2</strong></td>
 <td style="text-align: right;"><strong>12</strong></td>
 </tr>
 </tbody>
 </table>
-<p>The 10 snapshot tests in <code>solana-runtime</code> (<code>accounts_lt_hash::tests::test_snapshots*</code>,
+<p>The 2 failures are known-OK: 14 snapshot tests in <code>solana-runtime</code> (<code>accounts_lt_hash::tests::test_snapshots*</code>,
 <code>test_verify_accounts_lt_hash_at_startup*</code>, <code>snapshot_bank_utils::tests::*snapshot*</code>) failed in the 4-thread run with
-<code>ENOMEM</code> (the sandbox's locked-memory limit for io_uring) and passed when re-run with 1 thread; they are counted
-as passed. Benches need nightly and are not built.</p>
+<code>ENOMEM</code> (the sandbox's locked-memory limit for io_uring). Re-run with 1 thread, 12 passed and are counted as passed;
+2 (<code>test_bank_fields_from_snapshot::storageaccess_file_expects</code>, <code>test_incremental_snapshots_handle_zero_lamport_accounts</code>)
+failed with <code>ENOMEM</code> again and are the 2 failures above. v4.1 fails them identically in this sandbox. <code>unit.sh</code> exited 0.
+Benches need nightly and are not built.</p>
 <ul>
 <li><strong>clippy</strong> <code>-D warnings</code> (<code>--lib --bins --tests --examples</code> on the workspace crates, the vault in both builds, the
   vault CLI and <code>localnet-tool</code>): clean.</li>
@@ -1513,7 +1570,7 @@ as passed. Benches need nightly and are not built.</p>
   the default build uses ~0.7–1.07M CU.</li>
 <li><strong>8 KB v1:</strong> <code>version: 1</code> and a wire size above 4,096 bytes (base64 length &gt; 5,464).</li>
 </ul>
-<p>All 404 landed transactions of the run in §14 were fetched with <code>getTransaction</code> in <code>json</code>, <code>jsonParsed</code> and
+<p>All 462 landed transactions of the run in §14 were fetched with <code>getTransaction</code> in <code>json</code>, <code>jsonParsed</code> and
 <code>base64</code> encodings and decoded by <code>mldsa-tests/py/analyze.py</code>; <code>mldsa-tests/py/onchain_guide.py</code> groups them by type.
 "landed ok / total" counts successful vs all landed transactions of that type (failed ones are the expected
 rejections of the test matrix). Size, fee and CU are from the first successful example. Keys other than
@@ -1541,7 +1598,7 @@ well-known program ids are shortened; long values are truncated.</p>
 <tr>
 <td>ML-DSA precompile verify</td>
 <td>44</td>
-<td>5 / 7</td>
+<td>5 / 8</td>
 <td>3,970</td>
 <td>144,000</td>
 <td>0</td>
@@ -1557,7 +1614,7 @@ well-known program ids are shortened; long values are truncated.</p>
 <tr>
 <td>mldsa-vault (default build) Cancel</td>
 <td>44</td>
-<td>2 / 4</td>
+<td>3 / 6</td>
 <td>2,646</td>
 <td>14,000,000</td>
 <td>703,916</td>
@@ -1565,7 +1622,7 @@ well-known program ids are shortened; long values are truncated.</p>
 <tr>
 <td>mldsa-vault (default build) Create</td>
 <td>44</td>
-<td>4 / 6</td>
+<td>6 / 9</td>
 <td>1,563</td>
 <td>14,000,000</td>
 <td>266,884</td>
@@ -1573,7 +1630,7 @@ well-known program ids are shortened; long values are truncated.</p>
 <tr>
 <td>mldsa-vault (default build) Prepare</td>
 <td>44</td>
-<td>16 / 16</td>
+<td>24 / 24</td>
 <td>217</td>
 <td>14,000,000</td>
 <td>587,116</td>
@@ -1581,7 +1638,7 @@ well-known program ids are shortened; long values are truncated.</p>
 <tr>
 <td>mldsa-vault (default build) RevertRotate</td>
 <td>44</td>
-<td>0 / 6</td>
+<td>0 / 9</td>
 <td>216</td>
 <td>14,000,000</td>
 <td>736</td>
@@ -1589,7 +1646,7 @@ well-known program ids are shortened; long values are truncated.</p>
 <tr>
 <td>mldsa-vault (default build) RotateKey</td>
 <td>44</td>
-<td>4 / 4</td>
+<td>6 / 6</td>
 <td>3,959</td>
 <td>14,000,000</td>
 <td>1,066,143</td>
@@ -1597,7 +1654,7 @@ well-known program ids are shortened; long values are truncated.</p>
 <tr>
 <td>mldsa-vault (default build) SetPolicy</td>
 <td>44</td>
-<td>4 / 4</td>
+<td>6 / 6</td>
 <td>2,776</td>
 <td>14,000,000</td>
 <td>704,011</td>
@@ -1605,7 +1662,7 @@ well-known program ids are shortened; long values are truncated.</p>
 <tr>
 <td>mldsa-vault (default build) Transfer</td>
 <td>44</td>
-<td>8 / 32</td>
+<td>12 / 48</td>
 <td>2,687</td>
 <td>14,000,000</td>
 <td>704,353</td>
@@ -1621,7 +1678,7 @@ well-known program ids are shortened; long values are truncated.</p>
 <tr>
 <td>mldsa-vault (default build) TransferToken</td>
 <td>44</td>
-<td>2 / 8</td>
+<td>3 / 12</td>
 <td>2,786</td>
 <td>14,000,000</td>
 <td>718,782</td>
@@ -2445,10 +2502,24 @@ well-known program ids are shortened; long values are truncated.</p>
 <li><code>enable_tx_v1_8k</code>;</li>
 <li><code>enable_mldsa_87</code> (with or after accounts and 8 KB).</li>
 <li><strong>Deploy the vault</strong> (<code>--features syscall</code> build, built with the cluster's <code>X1_MLDSA_VAULT_CLUSTER</code>, under
-   a program key the team controls), then make it immutable or hand its upgrade authority to a PQ-controlled
-   key.</li>
-<li><strong>Feature keys</strong> are dev-team keys held off-repo; rotate them before the public release.</li>
+   a program key the team controls; <code>BRh9YB57…88cJm</code> in <code>programs/mldsa-vault/src/lib.rs</code> is a placeholder id
+   whose keypair lives on a dev box), then make it immutable or hand its upgrade authority to a PQ-controlled
+   key. Once any ML-DSA-87 vault exists, never redeploy the default build (§11).</li>
+<li><strong>Feature keys</strong> are dev-team keys held off-repo; rotate them, and the placeholder vault program id, before
+   any public cluster.</li>
 </ol>
+<p><strong>What changes with the binary, not with a gate.</strong> Every consensus change is gated: with all gates inactive a
+validator computes the same bank hashes, fees and block costs as one without this release. Some non-consensus
+behaviour changes as soon as the binary runs: TPU and TPU-forward QUIC streams accept up to 8,192 bytes (oversized
+packets are dropped later, by gate, in sigverify) with a per-connection limit on transactions over 1,232 bytes;
+<code>x1_mldsa_verify::init</code> aborts start-up if the linked AWS-LC version or its self-check is wrong; and Ed25519
+signature checks go through <code>x1_mldsa_account::check_transaction_signatures</code>, which runs the same per-signer
+<code>Signature::verify</code> as before for transactions without an ML-DSA marker slot.</p>
+<p><strong>Gates that changed meaning in place.</strong> <code>enable_tx_v1</code> (v4.1 base) now selects the v1 fee rules, and
+<code>enable_mldsa_precompile</code> / <code>enable_mldsa_verify_syscall</code> now reject level 87 until <code>enable_mldsa_87</code>. Binaries with
+and without this release disagree as soon as one of them is active, so safety rests on the release rule: none of
+the three may be active on any cluster before every validator runs this release. Confirm that against mainnet and
+testnet before deploying the binary.</p>
 <p>Every price is enforced in code from the moment its gate is active, so no activation order opens a cheap
 window. Rolling back a gate is not possible once it is active; rolling back the binary is only safe while all
 ML-DSA gates are inactive.</p>
@@ -2457,7 +2528,23 @@ ML-DSA gates are inactive.</p>
 <li>One native ML-DSA signer per transaction (more would allow replay by re-signing); ML-DSA multisig needs a
   program (syscall) or a signature-independent dedup key (future work).</li>
 <li>ML-DSA-65: precompile and syscall only.</li>
-<li>ML-DSA-87 needs 8 KB transactions for anything but a syscall verify with a registered key and a short message.</li>
+<li>Every ML-DSA-87 transaction that carries a signature needs 8 KB transactions (the signature alone is 4,627
+  bytes; a syscall verify of a 32-byte message is 4,875 bytes). Only a program that reads a stored signature
+  from account data could stay under 4,096 bytes.</li>
+<li>Vault: a <code>RotateKey</code> between ML-DSA-44 and ML-DSA-87 is refused (no in-place level upgrade); the default build
+  cannot serve ML-DSA-87 vaults, so the switch to the <code>syscall</code> build is one-way once one exists (§11).</li>
+<li><strong>Block byte budget is cheap to fill (follow-up, inherited from #63).</strong> Only bytes above 4,096 are surcharged.
+  Once <code>enable_tx_v1_8k</code> is active, 4,096 minimum-fee transactions of 4,096 bytes (1,500 lamports each,
+  6,144,000 lamports ≈ 0.006 XNT in base fees) fill the 16 MiB <code>MAX_BLOCK_TX_BYTES</code> budget, while filling the
+  block compute limit at 10 lamports/CU costs 0.6 XNT (60M CU; 1 XNT at 100M CU). Normal fee payers still
+  outrank such transactions in the scheduler, so an attacker has to add priority fees, but bytes remain the
+  cheapest block resource, and a byte-full block is reported as <code>WouldExceedMaxBlockCostLimit</code>. Fee semantics are
+  unchanged in this release; before activating <code>enable_tx_v1_8k</code>, either price every v1 byte (a small per-byte
+  term below 4,096) or include bytes in the scheduler's priority, and add a byte-full metric.</li>
+<li>Not every gate combination has a localnet run: the matrix turns <code>enable_mldsa_87</code>, <code>enable_tx_v1_8k</code> and
+  <code>enable_mldsa_accounts</code> off one at a time and all ML-DSA gates off together (§13). Single-gate-off runs for
+  <code>enable_mldsa_precompile</code>, <code>enable_mldsa_verify_syscall</code>, <code>enable_mldsa_fee_model</code> and <code>enable_tx_v1</code>, and a
+  mixed-binary run (base binary next to this one), are covered only by unit and bank tests.</li>
 <li>The vault default build is ML-DSA-44 only and expensive (~0.7M CU/action); <code>mldsa-cli vault</code> and the JS
   vault builders handle ML-DSA-44 only.</li>
 <li>Legacy/v0 transactions stay at 1,232 bytes; there are no lookup tables in v1.</li>
@@ -2486,7 +2573,7 @@ ML-DSA gates are inactive.</p>
 <tbody>
 <tr>
 <td>Status</td>
-<td>Part of the combined ML-DSA release (<code>feat/mldsa-combined</code>; originally PR #62). <strong>Feature-gated and inactive by default.</strong></td>
+<td>Part of the combined ML-DSA release (PR #71, branch <code>feat/mldsa-v41-combined</code>; originally PR #62). <strong>Feature-gated and inactive by default.</strong></td>
 </tr>
 <tr>
 <td>Program id</td>
@@ -2855,7 +2942,7 @@ gate on/off; <code>test_mldsa_87_feature_gate</code>), <code>x1-mldsa-program</c
 RustCrypto, ACVP, Wycheproof), bank tests, and the localnet e2e (<code>mldsa-tests/</code>, precompile rows at both levels,
 including bad signature, wrong message, zero signatures and CPI introspection). Results:
 <code>TECH-DESIGN-GUIDE.md</code> §14.</p></article><article id="wallet-api"><p class="gen">WALLET_API.md</p><h1 id="wallet-api-ml-dsa-wallet-integration">ML-DSA wallet integration</h1>
-<p><em>Status: matches the combined ML-DSA release (<code>feat/mldsa-combined</code>). Implemented: the precompile, the
+<p><em>Status: matches the combined ML-DSA release (PR #71, branch <code>feat/mldsa-v41-combined</code>). Implemented: the precompile, the
 <code>sol_mldsa_verify</code> syscall, native ML-DSA accounts (ML-DSA-44 and -87), the vault program, the Rust crates, the
 <code>mldsa-cli</code> command-line client and the JavaScript SDK <code>x1-mldsa-sdk</code> (<code>tools/mldsa-js</code>). Marked 📝 PROPOSAL:
 the recovery-phrase key derivation (§2.2) and the wallet-standard extension (§6), which no wallet implements yet.</em></p>
@@ -3889,7 +3976,7 @@ checks it with real ML-DSA-87 transfers:</p>
 <li><code>enable_mldsa_87</code> gates all three entry points (precompile, syscall,
   native) together. They cannot be activated separately.</li>
 </ul></article><article id="rollout"><p class="gen">rollout.md</p><h1 id="rollout-ml-dsa-feature-rollout">ML-DSA feature rollout</h1>
-<p>All of the PRs named below ship together in the combined ML-DSA release (<code>feat/mldsa-combined</code>). Gate public keys and the recommended activation order: <a href="#tech-design-guide">TECH-DESIGN-GUIDE.md</a> §3 and §16.</p>
+<p>All of the PRs named below ship together in the combined ML-DSA release (PR #71, branch <code>feat/mldsa-v41-combined</code>). Gate public keys and the recommended activation order: <a href="#tech-design-guide">TECH-DESIGN-GUIDE.md</a> §3 and §16.</p>
 <p>These X1 feature gates are involved in ML-DSA support:</p>
 <table>
 <thead>
@@ -3997,4 +4084,29 @@ once either older gate is active. So:</p>
    release (rule below).</li>
 </ol>
 <h3 id="rollout-enable-mldsa-87-activation"><code>enable_mldsa_87</code> activation</h3>
-<p><code>enable_mldsa_87</code> changes fees and block cost of ML-DSA-87 signatures only once active (inactive: priced exactly as before), so it follows the same release rule: activate it only after every validator runs a release containing it. Activate it with or after <code>enable_mldsa_accounts</code> and <code>enable_tx_v1_8k</code>; before <code>enable_tx_v1_8k</code> a native ML-DSA-87 transaction is simply too large.</p></article></main></div></body></html>
+<p><code>enable_mldsa_87</code> changes fees and block cost of ML-DSA-87 signatures only once active (inactive: priced exactly as before), so it follows the same release rule: activate it only after every validator runs a release containing it. Activate it with or after <code>enable_mldsa_accounts</code> and <code>enable_tx_v1_8k</code>; before <code>enable_tx_v1_8k</code> a native ML-DSA-87 transaction is simply too large.</p>
+<h2 id="rollout-not-gated-what-changes-with-the-binary">Not gated: what changes with the binary</h2>
+<p>Every consensus change is behind a gate: with all gates inactive, this release computes the same bank hashes,
+fees and block costs as v4.1. These changes take effect as soon as a validator runs the binary:</p>
+<ul>
+<li>TPU and TPU-forward QUIC streams accept up to 8,192 bytes (oversized transactions are dropped later in
+  sigverify according to the gates), with a per-connection limit on transactions larger than 1,232 bytes in
+  flight (<code>--tpu-max-large-transactions-in-flight-per-connection</code>, default 64).</li>
+<li><code>x1_mldsa_verify::init</code> aborts start-up if the linked AWS-LC version or its known-answer self-check is wrong
+  (fail-fast for a mis-built binary).</li>
+<li>Ed25519 signature checks run through <code>x1_mldsa_account::check_transaction_signatures</code>; for transactions without
+  an ML-DSA marker slot it performs the same per-signer verification as before.</li>
+</ul>
+<h2 id="rollout-gates-whose-meaning-changed-in-place">Gates whose meaning changed in place</h2>
+<p>Three existing gates now do more than before: <code>enable_tx_v1</code> selects the v1 fee rules (#66), and
+<code>enable_mldsa_precompile</code> / <code>enable_mldsa_verify_syscall</code> reject level 87 until <code>enable_mldsa_87</code> (#70). Binaries with
+and without this release disagree as soon as any of them is active, so their safety rests entirely on the release
+rules above: none of the three may be active on any cluster until every validator runs this release. The owner has
+confirmed that none is active anywhere; check it against mainnet and testnet again before the binary is deployed.</p>
+<h2 id="rollout-keys-to-replace-before-a-public-cluster">Keys to replace before a public cluster</h2>
+<p>The six gate keys this work adds (<code>enable_tx_v1_8k</code>, <code>enable_mldsa_precompile</code>, <code>enable_mldsa_accounts</code>,
+<code>enable_mldsa_fee_model</code>, <code>enable_mldsa_verify_syscall</code>, <code>enable_mldsa_87</code>; <code>enable_tx_v1</code> is in the v4.1 base) are
+X1 dev-team keys, and
+the vault program id <code>BRh9YB57t4HBQtUnyd8F1B24TLXVziexFdeoMnQ88cJm</code> is a placeholder whose keypair was generated on
+a development machine. Rotate the gate keys and deploy the vault under a program key the team controls (built with
+a distinct <code>X1_MLDSA_VAULT_CLUSTER</code> per cluster) before any public cluster.</p></article></main></div></body></html>

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Part of the combined ML-DSA release (`feat/mldsa-combined`; originally PR #62). **Feature-gated and inactive by default.** |
+| Status | Part of the combined ML-DSA release (PR #71, branch `feat/mldsa-v41-combined`; originally PR #62). **Feature-gated and inactive by default.** |
 | Program id | `MLDSASigVerify11111111111111111111111111111` |
 | Feature gates | `enable_mldsa_precompile` = `7SRDB38VRAiYsUmFEgroXDQPzvmRVouGbmyj7ms8ferb`; parameter set 87 also `enable_mldsa_87` = `CHeGhZ2gGUW8hM9LMbvpQ8nRrLpF7C9MVUBZ8DfTKQ6Q` |
 | Algorithm | Pure ML-DSA (`ML-DSA.Verify`, FIPS 204 Algorithm 3), ML-DSA-44 / 65 / 87, context 0..=255 bytes |

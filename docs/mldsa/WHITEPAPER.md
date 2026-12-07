@@ -2,8 +2,8 @@
 
 ### ML-DSA (FIPS 204) in the X1 validator: precompile, syscall, native accounts, vault
 
-*Version 1.0 (2026-12-07). Describes the combined implementation on branch `feat/mldsa-combined`
-(x1-labs/tachyon, targeting `v4.1`), which folds in PRs #62 #63 #64 #65 #66 #67 #68 #69 #70. Every number
+*Version 1.0 (2026-12-07). Describes the combined implementation in PR x1-labs/tachyon#71 (branch `feat/mldsa-v41-combined`,
+targeting `v4.1`), which folds in PRs #62 #63 #64 #65 #66 #67 #68 #69 #70. Every number
 below was checked against the code and the localnet test run listed in §11. Statements about other
 blockchains summarize public proposals at the time of writing and may be out of date. The engineering
 reference is [`TECH-DESIGN-GUIDE.md`](TECH-DESIGN-GUIDE.md).*
@@ -51,7 +51,7 @@ feature nobody has to use); the cost of being late is unbounded.
 
 | goal | how |
 |---|---|
-| Opt-in, non-breaking | Every behaviour change is behind a feature gate; Ed25519 users, existing transactions and existing fees are unchanged. Native ML-DSA signers are encoded *inside* the existing v1 wire format. |
+| Opt-in, non-breaking | Every consensus change is behind a feature gate; Ed25519 users, existing transactions and existing fees are unchanged. (Network limits change with the binary: QUIC accepts 8,192-byte streams, and start-up checks the AWS-LC backend.) Native ML-DSA signers are encoded *inside* the existing v1 wire format. |
 | Standard cryptography | NIST FIPS 204 ML-DSA (pure mode, context string), tested against NIST ACVP vectors; one verification crate for every validator path. |
 | Defense in depth | Hybrid modes everywhere: an Ed25519 co-signer next to a native ML-DSA signer, the vault's hybrid policy, precompile + Ed25519 precompile in one transaction. |
 | Small consensus surface | One verifier crate, length checks before any cryptography, deterministic per-signature pricing, every gate default-off. |
@@ -274,16 +274,25 @@ is active.
 * Consensus (votes, identity, gossip, shreds) remains Ed25519.
 * Hardware wallets need ML-DSA signing and v1 display flows; none exists yet.
 * The vault's default (built-in verifier) build costs ~0.7M CU per action and should not run on a public
-  cluster without CU-proportional fees; the `syscall` build should be deployed instead.
+  cluster without CU-proportional fees; the `syscall` build should be deployed instead. Once any ML-DSA-87 vault
+  exists the program must stay on the `syscall` build (the default build would freeze those vaults), and a vault
+  cannot change its level in place (`RotateKey` between 44 and 87 is refused).
+* Only bytes above 4,096 are surcharged, so once `enable_tx_v1_8k` is active the 16 MiB per-block byte budget is
+  the cheapest block resource to fill: about 0.006 XNT of minimum fees (4,096 transactions of 4,096 bytes at
+  1,500 lamports) versus 0.6 XNT for the 60M-CU compute limit. Fee rules are unchanged here; pricing every v1 byte
+  (or counting bytes in scheduler priority) is a follow-up before `enable_tx_v1_8k` is activated.
+* Feature-gate keys and the vault program id are development keys and must be replaced before any public
+  cluster.
 
 ## 11. How it was tested
 
 The in-repo suite `mldsa-tests/` runs the Rust tests of every touched crate, clippy, the JS SDK tests, and a
 localnet **gate matrix** (all gates on; `enable_mldsa_87` off; `enable_tx_v1_8k` off;
-`enable_mldsa_accounts` off; Register with level gate on/off) with native-account, precompile, syscall,
+`enable_mldsa_accounts` off; every ML-DSA gate off; Register with level gate on/off) with native-account, precompile, syscall,
 hybrid and vault transactions at both levels, each step checked against the outcome expected for that run's
-gates, and every landed transaction captured with `getTransaction`. In the run for this release all 611
-e2e steps over 6 gate combinations matched their expected outcome (404 landed transactions of 41 types).
+gates, and every landed transaction captured with `getTransaction`. In the run for this release all 709
+e2e steps over 7 gate combinations, including one with every ML-DSA gate off, matched their expected outcome
+(462 landed transactions of 41 types).
 See `mldsa-tests/README.md`, §14 of the technical design guide for the unit-test and e2e results, and its
 §15 for how to recognize each ML-DSA transaction type on chain.
 

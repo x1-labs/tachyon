@@ -1,6 +1,6 @@
 # ML-DSA feature rollout
 
-All of the PRs named below ship together in the combined ML-DSA release (`feat/mldsa-combined`). Gate public keys and the recommended activation order: [TECH-DESIGN-GUIDE.md](TECH-DESIGN-GUIDE.md) §3 and §16.
+All of the PRs named below ship together in the combined ML-DSA release (PR #71, branch `feat/mldsa-v41-combined`). Gate public keys and the recommended activation order: [TECH-DESIGN-GUIDE.md](TECH-DESIGN-GUIDE.md) §3 and §16.
 
 These X1 feature gates are involved in ML-DSA support:
 
@@ -83,3 +83,32 @@ once either older gate is active. So:
 
 `enable_mldsa_87` changes fees and block cost of ML-DSA-87 signatures only once active (inactive: priced exactly as before), so it follows the same release rule: activate it only after every validator runs a release containing it. Activate it with or after `enable_mldsa_accounts` and `enable_tx_v1_8k`; before `enable_tx_v1_8k` a native ML-DSA-87 transaction is simply too large.
 
+## Not gated: what changes with the binary
+
+Every consensus change is behind a gate: with all gates inactive, this release computes the same bank hashes,
+fees and block costs as v4.1. These changes take effect as soon as a validator runs the binary:
+
+- TPU and TPU-forward QUIC streams accept up to 8,192 bytes (oversized transactions are dropped later in
+  sigverify according to the gates), with a per-connection limit on transactions larger than 1,232 bytes in
+  flight (`--tpu-max-large-transactions-in-flight-per-connection`, default 64).
+- `x1_mldsa_verify::init` aborts start-up if the linked AWS-LC version or its known-answer self-check is wrong
+  (fail-fast for a mis-built binary).
+- Ed25519 signature checks run through `x1_mldsa_account::check_transaction_signatures`; for transactions without
+  an ML-DSA marker slot it performs the same per-signer verification as before.
+
+## Gates whose meaning changed in place
+
+Three existing gates now do more than before: `enable_tx_v1` selects the v1 fee rules (#66), and
+`enable_mldsa_precompile` / `enable_mldsa_verify_syscall` reject level 87 until `enable_mldsa_87` (#70). Binaries with
+and without this release disagree as soon as any of them is active, so their safety rests entirely on the release
+rules above: none of the three may be active on any cluster until every validator runs this release. The owner has
+confirmed that none is active anywhere; check it against mainnet and testnet again before the binary is deployed.
+
+## Keys to replace before a public cluster
+
+The six gate keys this work adds (`enable_tx_v1_8k`, `enable_mldsa_precompile`, `enable_mldsa_accounts`,
+`enable_mldsa_fee_model`, `enable_mldsa_verify_syscall`, `enable_mldsa_87`; `enable_tx_v1` is in the v4.1 base) are
+X1 dev-team keys, and
+the vault program id `BRh9YB57t4HBQtUnyd8F1B24TLXVziexFdeoMnQ88cJm` is a placeholder whose keypair was generated on
+a development machine. Rotate the gate keys and deploy the vault under a program key the team controls (built with
+a distinct `X1_MLDSA_VAULT_CLUSTER` per cluster) before any public cluster.
