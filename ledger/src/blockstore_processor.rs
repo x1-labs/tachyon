@@ -6211,6 +6211,109 @@ pub mod tests {
         assert!(check_block_cost_limits(&bank, &tx_costs[0..1]).is_ok());
     }
 
+    // enable_tx_v1_8k: replay enforces the per-block transaction byte budget
+    // (`MAX_BLOCK_TX_BYTES`), so a block packed past it with cheap 8 KiB v1
+    // transactions is rejected. With the gate off the same block is accepted
+    // (compute units are the only block limit, as before).
+    #[test_case::test_case(true; "gate_on")]
+    #[test_case::test_case(false; "gate_off")]
+    fn test_check_block_cost_limit_tx_bytes(enable_tx_v1_8k: bool) {
+        use {
+            solana_cost_model::block_cost_limits::MAX_BLOCK_TX_BYTES,
+            solana_message::{SimpleAddressLoader, VersionedMessage, v1},
+            solana_transaction::{sanitized::MessageHash, versioned::VersionedTransaction},
+            std::collections::HashSet,
+        };
+
+        let GenesisConfigInfo {
+            mut genesis_config, ..
+        } = create_genesis_config(500);
+        if enable_tx_v1_8k {
+            genesis_utils::activate_feature(
+                &mut genesis_config,
+                agave_feature_set::enable_tx_v1_8k::id(),
+            );
+        } else {
+            genesis_utils::deactivate_features(
+                &mut genesis_config,
+                &vec![agave_feature_set::enable_tx_v1_8k::id()],
+            );
+        }
+        let bank = Bank::new_for_tests(&genesis_config);
+        assert_eq!(
+            bank.feature_set
+                .is_active(&agave_feature_set::enable_tx_v1_8k::id()),
+            enable_tx_v1_8k
+        );
+        assert_eq!(
+            bank.read_cost_tracker().unwrap().get_block_tx_bytes_limit(),
+            enable_tx_v1_8k.then_some(MAX_BLOCK_TX_BYTES)
+        );
+
+        // 8,127-byte v1 transactions (7,900 data bytes + 227 bytes of fixed
+        // fields, keys, config, instruction header and signature) with a small
+        // compute budget: ~4,300 CU each, so ~2,060 of them use ~9M CU, far
+        // below the CU limits.
+        let payer = Keypair::new();
+        let make_tx = || {
+            let ix = Instruction::new_with_bytes(
+                Pubkey::new_unique(),
+                &[1u8; 7_900],
+                vec![solana_instruction::AccountMeta::new(
+                    Pubkey::new_unique(),
+                    false,
+                )],
+            );
+            let config = v1::TransactionConfig {
+                priority_fee: Some(0),
+                compute_unit_limit: Some(1_000),
+                loaded_accounts_data_size_limit: Some(32 * 1024),
+                heap_size: Some(32 * 1024),
+            };
+            let message = v1::Message::try_compile_with_config(
+                &payer.pubkey(),
+                &[ix],
+                Hash::new_unique(),
+                config,
+            )
+            .unwrap();
+            let tx =
+                VersionedTransaction::try_new(VersionedMessage::V1(message), &[&payer]).unwrap();
+            RuntimeTransaction::try_create(
+                tx,
+                MessageHash::Compute,
+                None,
+                SimpleAddressLoader::Disabled,
+                &HashSet::new(),
+                true,
+            )
+            .unwrap()
+        };
+        let probe = make_tx();
+        let tx_size = CostModel::calculate_cost(&probe, &bank.feature_set).transaction_wire_size();
+        assert!(tx_size > 8_000 && tx_size <= 8_192, "{tx_size}");
+        let fits = MAX_BLOCK_TX_BYTES / tx_size;
+        let txs: Vec<_> = (0..=fits).map(|_| make_tx()).collect();
+        let tx_costs: Vec<_> = txs
+            .iter()
+            .map(|tx| Some(CostModel::calculate_cost(tx, &bank.feature_set)))
+            .collect();
+
+        let result = check_block_cost_limits(&bank, &tx_costs);
+        let cost_tracker = bank.read_cost_tracker().unwrap();
+        if enable_tx_v1_8k {
+            assert_eq!(result, Err(TransactionError::WouldExceedMaxBlockCostLimit));
+            assert_eq!(cost_tracker.transaction_count(), fits);
+            assert_eq!(cost_tracker.block_tx_bytes(), fits * tx_size);
+            assert!(cost_tracker.block_tx_bytes() <= MAX_BLOCK_TX_BYTES);
+        } else {
+            assert_eq!(result, Ok(()));
+            assert_eq!(cost_tracker.transaction_count(), fits + 1);
+            assert_eq!(cost_tracker.block_tx_bytes(), 0);
+        }
+        assert!(cost_tracker.block_cost() < cost_tracker.get_block_limit());
+    }
+
     #[test]
     fn test_check_chained_block_id() {
         use crate::shred::{ProcessShredsStats, ReedSolomonCache, Shred, Shredder};

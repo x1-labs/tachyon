@@ -109,7 +109,10 @@ use {
     solana_cluster_type::ClusterType,
     solana_compute_budget::compute_budget::ComputeBudget,
     solana_compute_budget_instruction::instructions_processor::process_compute_budget_instructions,
-    solana_cost_model::{block_cost_limits::simd_0286_block_limit, cost_tracker::CostTracker},
+    solana_cost_model::{
+        block_cost_limits::{MAX_BLOCK_TX_BYTES, simd_0286_block_limit},
+        cost_tracker::CostTracker,
+    },
     solana_epoch_info::EpochInfo,
     solana_epoch_schedule::EpochSchedule,
     solana_feature_gate_interface as feature,
@@ -4464,6 +4467,12 @@ impl Bank {
             vote_cost_limit,
             allocated_data_size_limit,
         );
+        // enable_tx_v1_8k: bound the summed wire size of a block's
+        // transactions so 8 KiB v1 transactions cannot overflow the slot's
+        // data shreds. Gate off: no byte budget (unchanged behaviour).
+        if self.feature_set.snapshot().enable_tx_v1_8k {
+            cost_tracker.set_block_tx_bytes_limit(Some(MAX_BLOCK_TX_BYTES));
+        }
     }
 
     fn apply_simd_0339_invoke_cost_changes(&mut self) {
@@ -5726,7 +5735,9 @@ impl Bank {
         }
 
         self.apply_new_builtin_program_feature_transitions(&new_feature_activations);
-        if new_feature_activations.contains(&feature_set::raise_block_limits_to_100m::id()) {
+        if new_feature_activations.contains(&feature_set::raise_block_limits_to_100m::id())
+            || new_feature_activations.contains(&feature_set::enable_tx_v1_8k::id())
+        {
             self.apply_cost_tracker_limits_for_active_features();
         }
 

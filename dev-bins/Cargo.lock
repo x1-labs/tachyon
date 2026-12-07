@@ -7121,6 +7121,7 @@ dependencies = [
  "solana-sdk-ids",
  "solana-svm-transaction",
  "solana-system-interface 3.2.0",
+ "solana-transaction",
  "solana-transaction-error",
  "solana-vote-program",
 ]
@@ -7358,6 +7359,7 @@ dependencies = [
  "solana-pubkey 4.2.0",
  "solana-sdk-ids",
  "solana-svm-transaction",
+ "solana-transaction",
  "solana-vote-interface",
 ]
 
@@ -8607,6 +8609,7 @@ dependencies = [
  "solana-version",
  "solana-vote-interface",
  "tokio",
+ "wincode",
 ]
 
 [[package]]

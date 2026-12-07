@@ -8103,6 +8103,7 @@ dependencies = [
  "agave-feature-set",
  "agave-logger",
  "agave-reserved-account-keys",
+ "agave-transaction-view",
  "ahash 0.8.12",
  "itertools 0.14.0",
  "log",
@@ -8137,6 +8138,7 @@ dependencies = [
  "solana-vote-program",
  "static_assertions",
  "test-case",
+ "wincode",
 ]
 
 [[package]]

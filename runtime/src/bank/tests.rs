@@ -6375,6 +6375,59 @@ fn test_reserved_account_keys() {
     );
 }
 
+// enable_tx_v1_8k: the per-block transaction byte budget is set when the
+// feature activates (or is active at genesis) and inherited by child banks;
+// with the feature inactive there is no byte budget.
+#[test]
+fn test_block_tx_bytes_limit_follows_enable_tx_v1_8k() {
+    use solana_cost_model::block_cost_limits::MAX_BLOCK_TX_BYTES;
+    let feature_id = feature_set::enable_tx_v1_8k::id();
+
+    let (mut genesis_config, _keypair) = create_genesis_config(100_000);
+    crate::genesis_utils::deactivate_features(&mut genesis_config, &vec![feature_id]);
+    let (bank0, _bank_forks) = Bank::new_with_bank_forks_for_tests(&genesis_config);
+    assert!(!bank0.feature_set.is_active(&feature_id));
+    assert_eq!(
+        bank0
+            .read_cost_tracker()
+            .unwrap()
+            .get_block_tx_bytes_limit(),
+        None
+    );
+
+    let mut bank = Bank::new_from_parent(bank0, SlotLeader::default(), 1);
+    assert_eq!(
+        bank.read_cost_tracker().unwrap().get_block_tx_bytes_limit(),
+        None
+    );
+    bank.store_account(
+        &feature_id,
+        &feature::create_account(&Feature::default(), 42),
+    );
+    bank.compute_and_apply_new_feature_activations();
+    assert!(bank.feature_set.is_active(&feature_id));
+    assert_eq!(
+        bank.read_cost_tracker().unwrap().get_block_tx_bytes_limit(),
+        Some(MAX_BLOCK_TX_BYTES)
+    );
+
+    let child = Bank::new_from_parent(Arc::new(bank), SlotLeader::default(), 2);
+    assert_eq!(
+        child
+            .read_cost_tracker()
+            .unwrap()
+            .get_block_tx_bytes_limit(),
+        Some(MAX_BLOCK_TX_BYTES)
+    );
+
+    crate::genesis_utils::activate_feature(&mut genesis_config, feature_id);
+    let bank = Bank::new_for_tests(&genesis_config);
+    assert_eq!(
+        bank.read_cost_tracker().unwrap().get_block_tx_bytes_limit(),
+        Some(MAX_BLOCK_TX_BYTES)
+    );
+}
+
 #[test]
 fn test_block_limits() {
     const MAX_WRITABLE_ACCOUNT_UNITS_SIMD_0306_ENABLED: u64 = 40_000_000;
