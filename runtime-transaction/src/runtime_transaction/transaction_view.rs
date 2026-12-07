@@ -400,9 +400,12 @@ mod tests {
         let view =
             SanitizedTransactionView::try_new_sanitized_with_max_v1_size(&bytes[..], true, 8192)
                 .unwrap();
-        let from_view =
-            RuntimeTransaction::<SanitizedTransactionView<_>>::try_new(view, MessageHash::Compute, None)
-                .unwrap();
+        let from_view = RuntimeTransaction::<SanitizedTransactionView<_>>::try_new(
+            view,
+            MessageHash::Compute,
+            None,
+        )
+        .unwrap();
         let from_sdk = RuntimeTransaction::try_create(
             tx.clone(),
             MessageHash::Compute,

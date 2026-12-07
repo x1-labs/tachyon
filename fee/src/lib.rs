@@ -1592,8 +1592,11 @@ mod tests {
         assert!(!features(&[agave_feature_set::enable_tx_v1::id()]).v1_fee_rules());
         assert!(features(&[enable_x1_tx_v1_fees::id()]).v1_fee_rules());
         assert!(
-            features(&[agave_feature_set::enable_tx_v1::id(), enable_x1_tx_v1_fees::id()])
-                .v1_fee_rules()
+            features(&[
+                agave_feature_set::enable_tx_v1::id(),
+                enable_x1_tx_v1_fees::id()
+            ])
+            .v1_fee_rules()
         );
         assert!(features(&[enable_mldsa_fee_model::id()]).v1_fee_rules());
         assert!(features(&[enable_mldsa_precompile::id()]).v1_fee_rules());

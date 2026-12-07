@@ -12,8 +12,7 @@ use {
     solana_signer::Signer,
     std::{path::PathBuf, process::ExitCode},
     x1_mldsa_cli::{
-        MlDsaKeypair,
-        key, native, parse_parameter_set,
+        MlDsaKeypair, key, native, parse_parameter_set,
         tx::{self, TxOptions},
     },
 };

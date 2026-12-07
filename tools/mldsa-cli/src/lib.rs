@@ -10,11 +10,7 @@ pub mod key;
 pub mod native;
 pub mod tx;
 
-pub use {
-    derive::native_address,
-    key::MlDsaKeypair,
-    x1_mldsa_program::MlDsaParameterSet,
-};
+pub use {derive::native_address, key::MlDsaKeypair, x1_mldsa_program::MlDsaParameterSet};
 
 /// Parse a parameter-set number (44, 65 or 87).
 pub fn parse_parameter_set(value: u8) -> anyhow::Result<MlDsaParameterSet> {

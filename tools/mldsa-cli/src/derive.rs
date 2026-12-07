@@ -106,7 +106,6 @@ mod tests {
         h.finalize().into()
     }
 
-
     #[test]
     fn native_address_matches_spec() {
         let pk = vec![9u8; 1312];
@@ -174,7 +173,6 @@ mod tests {
         }
     }
 
-
     #[test]
     fn native_address_on_curve_rejection_path() {
         let pk = vec![5u8; 1312];
@@ -207,7 +205,6 @@ mod tests {
         // About half of raw sha256 outputs are on the curve, so bump < 255 is common.
         assert!((300..700).contains(&below_255), "{below_255}");
     }
-
 
     /// Shared v2 vectors (`testdata/native-address-v2-vectors.json`; the JS
     /// SDK tests the same file).

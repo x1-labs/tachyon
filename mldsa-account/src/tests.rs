@@ -712,7 +712,9 @@ fn test_address_v2_vectors_87() {
         // same seed, different level: different address
         assert_ne!(v["address"], a["address"]);
         assert_eq!(
-            MlDsaAccountKeypair::from_seed_44(&seed).address().to_string(),
+            MlDsaAccountKeypair::from_seed_44(&seed)
+                .address()
+                .to_string(),
             a["address"].as_str().unwrap()
         );
         // the parameter byte alone separates the domains
@@ -1010,7 +1012,10 @@ fn default_key_is_ml_dsa_87() {
     let k = MlDsaAccountKeypair::from_seed(&SEED);
     assert_eq!(k.parameter_set(), PARAMETER_SET_MLDSA_87);
     assert_eq!(k.scheme(), SCHEME_MLDSA_87);
-    assert_eq!(k.public_key(), MlDsaAccountKeypair::from_seed_87(&SEED).public_key());
+    assert_eq!(
+        k.public_key(),
+        MlDsaAccountKeypair::from_seed_87(&SEED).public_key()
+    );
     let k44 = MlDsaAccountKeypair::from_seed_44(&SEED);
     assert_eq!(k44.parameter_set(), PARAMETER_SET_MLDSA_44);
     assert_ne!(k.address(), k44.address());

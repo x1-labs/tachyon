@@ -1466,7 +1466,10 @@ mod block_tx_bytes_tests {
         assert_eq!(costs[0].block_budget_bytes(), 0);
         assert_eq!(costs[1].block_budget_bytes(), 0);
         assert!(costs[0].transaction_wire_size() > 1_000);
-        assert_eq!(costs[2].block_budget_bytes(), costs[2].transaction_wire_size());
+        assert_eq!(
+            costs[2].block_budget_bytes(),
+            costs[2].transaction_wire_size()
+        );
 
         // A budget smaller than one legacy transaction: 100 legacy and v0
         // transactions still fit, the first v1 transaction does not.

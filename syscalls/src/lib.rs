@@ -3875,17 +3875,10 @@ mod tests {
         use x1_mldsa_program::{MlDsaParameterSet, syscall::MlDsaVerifyError};
         let message = [3u8; 32];
         for context in x1_mldsa_program::RESERVED_CONTEXTS {
-            let (public_key, signature) =
-                mldsa_sign(MlDsaParameterSet::MlDsa44, &message, context);
+            let (public_key, signature) = mldsa_sign(MlDsaParameterSet::MlDsa44, &message, context);
             let params = mldsa_params(44, 2420, 1312, 32, context.len());
-            let (result, _) = run_mldsa_verify(
-                params,
-                &signature,
-                &public_key,
-                &message,
-                context,
-                100_000,
-            );
+            let (result, _) =
+                run_mldsa_verify(params, &signature, &public_key, &message, context, 100_000);
             assert_eq!(result.unwrap(), MlDsaVerifyError::ReservedContext as u64);
         }
         // Any other context verifies as usual.

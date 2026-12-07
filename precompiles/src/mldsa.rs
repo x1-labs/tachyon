@@ -366,7 +366,11 @@ pub mod tests {
                 );
             }
             // A neighbouring context is an ordinary application context.
-            let (data, _, _) = single(parameter_set, b"a transaction payload", b"x1-mldsa-account-v");
+            let (data, _, _) = single(
+                parameter_set,
+                b"a transaction payload",
+                b"x1-mldsa-account-v",
+            );
             assert_eq!(run(&data, &[&data]), Ok(()));
         }
     }

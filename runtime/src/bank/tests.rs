@@ -13176,13 +13176,8 @@ fn test_mldsa_precompile_on_fee_model_off_cost_and_fee() {
         ));
         let v0 = VersionedTransaction::try_new(
             VersionedMessage::V0(
-                v0::Message::try_compile(
-                    &mint_keypair.pubkey(),
-                    &[ix],
-                    &[],
-                    bank.last_blockhash(),
-                )
-                .unwrap(),
+                v0::Message::try_compile(&mint_keypair.pubkey(), &[ix], &[], bank.last_blockhash())
+                    .unwrap(),
             ),
             &[&mint_keypair],
         )
