@@ -78,6 +78,7 @@ solana-pubkey = { workspace = true, features = ["rand"] }
 solana-runtime-transaction = { path = "../runtime-transaction", features = ["agave-unstable-api", "dev-context-only-utils"] }
 solana-signer = { workspace = true }
 solana-system-program = { path = "../programs/system", features = ["agave-unstable-api"] }
+x1-mldsa-program = { workspace = true }
 solana-system-transaction = { workspace = true }
 solana-vote = { path = "../vote", features = ["agave-unstable-api"] }
 static_assertions = { workspace = true }

@@ -54,6 +54,7 @@ pub struct SVMFeatureSet {
     pub relax_post_exec_min_balance_check: bool,
     pub define_ltds_fee_only_semantics: bool,
     pub loaderv3_programdata_size_floor: bool,
+    pub enable_mldsa_verify_syscall: bool,
 }
 
 impl SVMFeatureSet {
@@ -112,6 +113,7 @@ impl SVMFeatureSet {
             relax_post_exec_min_balance_check: true,
             define_ltds_fee_only_semantics: true,
             loaderv3_programdata_size_floor: true,
+            enable_mldsa_verify_syscall: true,
         }
     }
 }

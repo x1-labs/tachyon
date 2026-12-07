@@ -90,6 +90,7 @@ pub struct FeatureSnapshot {
     pub define_ltds_fee_only_semantics: bool,
     pub validate_chained_block_id_2: bool,
     pub loaderv3_programdata_size_floor: bool,
+    pub enable_mldsa_verify_syscall: bool,
 }
 
 impl From<&AHashMap<Pubkey, u64>> for FeatureSnapshot {
@@ -208,6 +209,7 @@ impl From<&AHashMap<Pubkey, u64>> for FeatureSnapshot {
             define_ltds_fee_only_semantics: is_active(&define_ltds_fee_only_semantics::ID),
             validate_chained_block_id_2: is_active(&validate_chained_block_id_2::ID),
             loaderv3_programdata_size_floor: is_active(&loaderv3_programdata_size_floor::ID),
+            enable_mldsa_verify_syscall: is_active(&enable_mldsa_verify_syscall::ID),
         }
     }
 }
@@ -375,6 +377,7 @@ impl FeatureSet {
             relax_post_exec_min_balance_check: snapshot.relax_post_exec_min_balance_check,
             define_ltds_fee_only_semantics: snapshot.define_ltds_fee_only_semantics,
             loaderv3_programdata_size_floor: snapshot.loaderv3_programdata_size_floor,
+            enable_mldsa_verify_syscall: snapshot.enable_mldsa_verify_syscall,
         }
     }
 }
@@ -1698,6 +1701,13 @@ pub mod relax_post_exec_min_balance_check {
 }
 
 pub mod enable_tx_v1 {
+    //! SIMD-0385 v1 transactions. X1 (with the ML-DSA fee changes): while
+    //! active, v1 messages are priced under the v1 fee rules
+    //! (`solana_fee::FeeFeatures::v1_fee_rules`: configured compute-unit
+    //! limit, compute-budget instructions ignored, minimum base fee). Binaries
+    //! without those rules price v1 differently, so this gate must not be
+    //! activated until every validator runs a release that has them: see
+    //! `docs/mldsa/rollout.md`.
     solana_pubkey::declare_id!("4uvXM3get2DpA9KpNCXuLWvE5GAu87YYdR12mwQMQYHv");
     // solana txv1hPU76QFBVeq3942jJ65e9Em2xbdbCJrzX8sM4U4
 }
@@ -1731,6 +1741,40 @@ pub mod committed_update {
     pub mod reveal {
         solana_pubkey::declare_id!("mJMyHF1UK5vwi2oXq5Ag8VMDMnJgoFDP4KcYvURpHMy");
     }
+}
+
+pub mod enable_mldsa_precompile {
+    //! X1: enable the ML-DSA (FIPS 204) signature verification precompile
+    //! (`MLDSASigVerify11111111111111111111111111111`, see `x1-mldsa-program`).
+    //!
+    //! Also (with the ML-DSA fee/cost changes): the cost model charges
+    //! `MLDSA_VERIFY_COST` per ML-DSA signature once this is active, and v1
+    //! messages are priced under the v1 fee rules (`solana_fee`,
+    //! `FeeFeatures::v1_fee_rules`). A release must not contain this gate
+    //! without those changes: see `docs/mldsa/rollout.md`.
+    solana_pubkey::declare_id!("7SRDB38VRAiYsUmFEgroXDQPzvmRVouGbmyj7ms8ferb");
+}
+
+pub mod enable_mldsa_fee_model {
+    //! X1: price ML-DSA precompile transactions by what they consume. The
+    //! ML-DSA precompile (once `enable_mldsa_precompile` is active) is charged
+    //! as a builtin at `MLDSA_VERIFY_COST` CU per signature instead of the
+    //! 200,000-CU non-builtin default, every non-vote transaction pays at least
+    //! the minimum base fee, and v1 messages follow the v1 fee rules (which
+    //! `enable_tx_v1` already switches on for them; see
+    //! `solana_fee::FeeFeatures::v1_fee_rules`).
+    //!
+    //! Feature key held by the X1 dev team (keypair kept off-repo).
+    solana_pubkey::declare_id!("AEWwXhYanpnSWyaiEREUVg8SwAKU8NKmUrKKg2KfUW8Q");
+}
+
+pub mod enable_mldsa_verify_syscall {
+    //! X1: register the `sol_mldsa_verify` syscall, which lets an on-chain
+    //! program verify an ML-DSA (FIPS 204) signature against a public key it
+    //! reads from account data (see `x1-mldsa-program::syscall`).
+    //!
+    //! Feature key held by the X1 dev team (keypair kept off-repo).
+    solana_pubkey::declare_id!("5co3FDpRTR5MPsakzHoy3Gi1XcTAXHqZEJHiBiyPKgy4");
 }
 
 pub static FEATURE_NAMES: LazyLock<AHashMap<Pubkey, &'static str>> = LazyLock::new(|| {
@@ -2830,6 +2874,18 @@ pub static FEATURE_NAMES: LazyLock<AHashMap<Pubkey, &'static str>> = LazyLock::n
             "Apply a minimum loaded data size to loader-v3 ProgramData accounts",
         ),
         (committed_update::id(), "X1: apply a committed update"),
+        (
+            enable_mldsa_precompile::id(),
+            "X1: enable ML-DSA (FIPS 204) signature verification precompile",
+        ),
+        (
+            enable_mldsa_fee_model::id(),
+            "X1: ML-DSA fee model (per-signature precompile cost, honor v1 CU limit)",
+        ),
+        (
+            enable_mldsa_verify_syscall::id(),
+            "X1: sol_mldsa_verify syscall (ML-DSA verify against account-held public key)",
+        ),
     ]
     .iter()
     .cloned()
