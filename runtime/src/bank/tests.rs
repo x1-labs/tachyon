@@ -6375,6 +6375,243 @@ fn test_reserved_account_keys() {
     );
 }
 
+/// A bank with a non-zero fee rate, `enable_tx_v1` on or off, and a mock
+/// builtin program (priced by the fee model as a non-builtin instruction).
+fn v1_fee_test_bank(enable_tx_v1: bool) -> (Arc<Bank>, Arc<RwLock<BankForks>>, Keypair, Pubkey) {
+    let GenesisConfigInfo {
+        mut genesis_config,
+        mint_keypair,
+        ..
+    } = create_genesis_config_with_leader(
+        1_000_000 * LAMPORTS_PER_SOL,
+        &Pubkey::new_unique(),
+        42 * LAMPORTS_PER_SOL,
+    );
+    genesis_config.fee_rate_governor = FeeRateGovernor::new(5000, 0);
+    if enable_tx_v1 {
+        activate_feature(&mut genesis_config, feature_set::enable_tx_v1::id());
+    } else {
+        genesis_utils::deactivate_features(
+            &mut genesis_config,
+            &vec![feature_set::enable_tx_v1::id()],
+        );
+    }
+    let mut bank = Bank::new_for_tests(&genesis_config);
+    assert_eq!(
+        bank.feature_set.is_active(&feature_set::enable_tx_v1::id()),
+        enable_tx_v1
+    );
+    let program_id = Pubkey::new_unique();
+    bank.add_mockup_builtin(program_id, MockBuiltin::register);
+    let (bank, bank_forks) = bank.wrap_with_bank_forks_for_tests();
+    (bank, bank_forks, mint_keypair, program_id)
+}
+
+/// Process `tx`, returning (quoted fee, charged fee); the charged fee is both
+/// the committed fee details and the payer's balance change. A transaction
+/// whose compute-unit limit is below what the mock program uses fails
+/// execution but is still committed and charged.
+fn quote_and_charge(bank: &Bank, payer: &Pubkey, tx: VersionedTransaction) -> (u64, u64) {
+    let sanitized = bank
+        .verify_transaction(tx.clone(), TransactionVerificationMode::FullVerification)
+        .expect("transaction verifies");
+    let quoted = bank.get_fee_for_message(sanitized.message()).unwrap();
+    let before = bank.get_balance(payer);
+    let committed = bank.process_transaction_with_metadata(tx).unwrap();
+    assert_matches!(
+        committed.status,
+        Ok(())
+            | Err(TransactionError::InstructionError(
+                0 | 1,
+                InstructionError::ComputationalBudgetExceeded
+            ))
+    );
+    let charged = committed.fee_details.total_fee();
+    assert_eq!(before - bank.get_balance(payer), charged);
+    (quoted, charged)
+}
+
+// #63 review F-1 / F-2: with `enable_tx_v1` active a v1 transaction pays for the
+// compute-unit limit it executes with (its `TransactionConfig`), never for
+// what compute-budget instructions in it say, and `getFeeForMessage` quotes
+// exactly what is charged (config priority fee, no `SetComputeUnitPrice`).
+#[test]
+fn test_v1_fee_follows_transaction_config() {
+    let (bank, _bank_forks, payer, program_id) = v1_fee_test_bank(true);
+    let mock_ix = || Instruction::new_with_bytes(program_id, &[1, 2, 3], vec![]);
+    let v1_tx = |ixs: &[Instruction], config: v1::TransactionConfig| {
+        let message = v1::Message::try_compile_with_config(
+            &payer.pubkey(),
+            ixs,
+            bank.last_blockhash(),
+            config,
+        )
+        .unwrap();
+        VersionedTransaction::try_new(VersionedMessage::V1(message), &[&payer]).unwrap()
+    };
+    // An unset v1 loaded-accounts-data limit is 0; give it room.
+    let base_config = v1::TransactionConfig {
+        loaded_accounts_data_size_limit: Some(64 * 1024 * 1024),
+        ..v1::TransactionConfig::default()
+    };
+    let limit = |cu: u32| v1::TransactionConfig {
+        compute_unit_limit: Some(cu),
+        ..base_config
+    };
+
+    // 1,000,000-CU limit: pays for 1,000,000 CU (x 10 lamports).
+    let (quoted, charged) = quote_and_charge(
+        &bank,
+        &payer.pubkey(),
+        v1_tx(&[mock_ix()], limit(1_000_000)),
+    );
+    assert_eq!((quoted, charged), (10_000_000, 10_000_000));
+
+    // A SetComputeUnitLimit(0) instruction no longer discounts a 1,400,000-CU
+    // v1 limit (it used to be priced at 150 CU = 1,500 lamports). The
+    // compute-budget instruction itself is a 150-CU builtin.
+    let (quoted, charged) = quote_and_charge(
+        &bank,
+        &payer.pubkey(),
+        v1_tx(
+            &[
+                ComputeBudgetInstruction::set_compute_unit_limit(0),
+                mock_ix(),
+            ],
+            limit(1_400_000),
+        ),
+    );
+    assert_eq!((quoted, charged), (14_001_500, 14_001_500));
+
+    // A small configured limit is not overcharged at 200,000 CU.
+    let (quoted, charged) =
+        quote_and_charge(&bank, &payer.pubkey(), v1_tx(&[mock_ix()], limit(5_000)));
+    assert_eq!((quoted, charged), (50_000, 50_000));
+
+    // No limit (0 CU) still pays the minimum base fee.
+    let (quoted, charged) =
+        quote_and_charge(&bank, &payer.pubkey(), v1_tx(&[mock_ix()], base_config));
+    assert_eq!(
+        (quoted, charged),
+        (solana_fee::MINIMUM_BASE_FEE, solana_fee::MINIMUM_BASE_FEE)
+    );
+
+    // F-2: the config priority fee is quoted and charged ...
+    let (quoted, charged) = quote_and_charge(
+        &bank,
+        &payer.pubkey(),
+        v1_tx(
+            &[mock_ix()],
+            v1::TransactionConfig {
+                priority_fee: Some(777_777),
+                ..limit(1_000_000)
+            },
+        ),
+    );
+    assert_eq!((quoted, charged), (10_777_777, 10_777_777));
+    // ... and a SetComputeUnitPrice instruction is neither (it does not set
+    // a v1 transaction's priority fee).
+    let (quoted, charged) = quote_and_charge(
+        &bank,
+        &payer.pubkey(),
+        v1_tx(
+            &[
+                ComputeBudgetInstruction::set_compute_unit_price(1_000_000),
+                mock_ix(),
+            ],
+            limit(1_000_000),
+        ),
+    );
+    assert_eq!((quoted, charged), (10_001_500, 10_001_500));
+}
+
+// Legacy fees are identical with `enable_tx_v1` on and off (the v1 config
+// pricing only applies to v1 messages).
+#[test]
+fn test_v1_fee_gate_does_not_change_legacy_fees() {
+    let fees = [false, true].map(|enable_tx_v1| {
+        let (bank, _bank_forks, payer, program_id) = v1_fee_test_bank(enable_tx_v1);
+        let mock_ix = Instruction::new_with_bytes(program_id, &[1, 2, 3], vec![]);
+        [
+            vec![mock_ix.clone()],
+            vec![
+                ComputeBudgetInstruction::set_compute_unit_limit(1_000_000),
+                mock_ix.clone(),
+            ],
+            vec![
+                ComputeBudgetInstruction::set_compute_unit_limit(0),
+                mock_ix.clone(),
+            ],
+            vec![
+                ComputeBudgetInstruction::set_compute_unit_price(1_000_000),
+                mock_ix.clone(),
+            ],
+        ]
+        .map(|ixs| {
+            let message = Message::new(&ixs, Some(&payer.pubkey()));
+            let tx = Transaction::new(&[&payer], message, bank.last_blockhash());
+            quote_and_charge(&bank, &payer.pubkey(), tx.into())
+        })
+    });
+    assert_eq!(fees[0], fees[1]);
+    // 200,000 CU default; 1,000,000 CU + 150; 0 + 150; 200,000 + 150 + price.
+    assert_eq!(fees[0][0], (2_000_000, 2_000_000));
+    assert_eq!(fees[0][1], (10_001_500, 10_001_500));
+}
+
+// enable_tx_v1_8k: the per-block transaction byte budget is set when the
+// feature activates (or is active at genesis) and inherited by child banks;
+// with the feature inactive there is no byte budget.
+#[test]
+fn test_block_tx_bytes_limit_follows_enable_tx_v1_8k() {
+    use solana_cost_model::block_cost_limits::MAX_BLOCK_TX_BYTES;
+    let feature_id = feature_set::enable_tx_v1_8k::id();
+
+    let (mut genesis_config, _keypair) = create_genesis_config(100_000);
+    crate::genesis_utils::deactivate_features(&mut genesis_config, &vec![feature_id]);
+    let (bank0, _bank_forks) = Bank::new_with_bank_forks_for_tests(&genesis_config);
+    assert!(!bank0.feature_set.is_active(&feature_id));
+    assert_eq!(
+        bank0
+            .read_cost_tracker()
+            .unwrap()
+            .get_block_tx_bytes_limit(),
+        None
+    );
+
+    let mut bank = Bank::new_from_parent(bank0, SlotLeader::default(), 1);
+    assert_eq!(
+        bank.read_cost_tracker().unwrap().get_block_tx_bytes_limit(),
+        None
+    );
+    bank.store_account(
+        &feature_id,
+        &feature::create_account(&Feature::default(), 42),
+    );
+    bank.compute_and_apply_new_feature_activations();
+    assert!(bank.feature_set.is_active(&feature_id));
+    assert_eq!(
+        bank.read_cost_tracker().unwrap().get_block_tx_bytes_limit(),
+        Some(MAX_BLOCK_TX_BYTES)
+    );
+
+    let child = Bank::new_from_parent(Arc::new(bank), SlotLeader::default(), 2);
+    assert_eq!(
+        child
+            .read_cost_tracker()
+            .unwrap()
+            .get_block_tx_bytes_limit(),
+        Some(MAX_BLOCK_TX_BYTES)
+    );
+
+    crate::genesis_utils::activate_feature(&mut genesis_config, feature_id);
+    let bank = Bank::new_for_tests(&genesis_config);
+    assert_eq!(
+        bank.read_cost_tracker().unwrap().get_block_tx_bytes_limit(),
+        Some(MAX_BLOCK_TX_BYTES)
+    );
+}
+
 #[test]
 fn test_block_limits() {
     const MAX_WRITABLE_ACCOUNT_UNITS_SIMD_0306_ENABLED: u64 = 40_000_000;
@@ -8706,6 +8943,67 @@ fn test_verify_transactions_tx_v1_size_gate_does_not_relax_legacy_or_v0() {
     );
 }
 
+/// A signed v1 transaction of exactly `size` serialized bytes (one
+/// instruction padded with data).
+fn signed_v1_transaction_of_size(keypair: &Keypair, size: usize) -> VersionedTransaction {
+    let program_id = Pubkey::new_unique();
+    let recent_blockhash = Hash::new_unique();
+    let build = |data_len: usize| {
+        let ix = Instruction::new_with_bytes(program_id, &vec![7u8; data_len], vec![]);
+        let message = v1::Message::try_compile(&keypair.pubkey(), &[ix], recent_blockhash).unwrap();
+        VersionedTransaction::try_new(VersionedMessage::V1(message), &[keypair]).unwrap()
+    };
+    let overhead = wincode::serialized_size(&build(512)).unwrap() as usize - 512;
+    let tx = build(size - overhead);
+    assert_eq!(wincode::serialized_size(&tx).unwrap() as usize, size);
+    tx
+}
+
+#[test_case(false; "tx_v1_8k_off")]
+#[test_case(true; "tx_v1_8k_on")]
+fn test_verify_transaction_tx_v1_8k_size_gate(enable_tx_v1_8k: bool) {
+    let GenesisConfigInfo { genesis_config, .. } =
+        create_genesis_config_with_leader(42, &solana_pubkey::new_rand(), 42);
+    let mut bank = Bank::new_for_tests(&genesis_config);
+    bank.activate_feature(&feature_set::enable_tx_v1::id());
+    if enable_tx_v1_8k {
+        bank.activate_feature(&feature_set::enable_tx_v1_8k::id());
+    } else {
+        bank.deactivate_feature(&feature_set::enable_tx_v1_8k::id());
+    }
+    let keypair = Keypair::new();
+    let verify = |size| {
+        bank.verify_transaction(
+            signed_v1_transaction_of_size(&keypair, size),
+            TransactionVerificationMode::FullVerification,
+        )
+    };
+
+    assert!(verify(4096).is_ok());
+    if enable_tx_v1_8k {
+        assert!(verify(4097).is_ok());
+        assert!(verify(8192).is_ok());
+    } else {
+        assert_matches!(verify(4097), Err(TransactionError::SanitizeFailure));
+        assert_matches!(verify(8192), Err(TransactionError::SanitizeFailure));
+    }
+    assert_matches!(verify(8193), Err(TransactionError::SanitizeFailure));
+
+    // Legacy stays at PACKET_DATA_SIZE whatever the gate.
+    let ix = Instruction::new_with_bytes(Pubkey::new_unique(), &[7u8; 1200], vec![]);
+    let legacy = Transaction::new_signed_with_payer(
+        &[ix],
+        Some(&keypair.pubkey()),
+        &[&keypair],
+        Hash::new_unique(),
+    );
+    assert!(bincode::serialized_size(&legacy).unwrap() > PACKET_DATA_SIZE as u64);
+    assert_matches!(
+        bank.verify_transaction(legacy.into(), TransactionVerificationMode::FullVerification),
+        Err(TransactionError::SanitizeFailure)
+    );
+}
+
 #[test]
 fn test_verify_transactions_tx_v1_precompile_program_id_index_above_packet_limit() {
     let GenesisConfigInfo { genesis_config, .. } =
@@ -8939,6 +9237,8 @@ fn calculate_test_fee(message: &impl SVMMessage, fee_structure: &FeeStructure) -
             // exercising the currently-active mainnet fee behavior.
             enforce_minimum_transaction_fee: false,
             require_vote_submission_for_fee_exemption: false,
+            enable_tx_v1_8k: false,
+            enable_tx_v1: false,
         },
     )
 }

@@ -267,6 +267,11 @@ impl<VoteClient: ForwardingClient, NonVoteClient: ForwardingClient>
     ) {
         let enable_instruction_accounts_limit =
             bank.feature_set.snapshot().limit_instruction_accounts;
+        // v1: 4096 bytes, or 8192 once `enable_tx_v1_8k` is active.
+        let max_v1_transaction_size = agave_feature_set::max_transaction_size(
+            true,
+            bank.feature_set.snapshot().enable_tx_v1_8k,
+        );
         for batch in packet_batches.iter() {
             for packet in batch
                 .iter()
@@ -287,9 +292,10 @@ impl<VoteClient: ForwardingClient, NonVoteClient: ForwardingClient>
 
                 // Perform basic sanitization checks and calculate priority.
                 // If any steps fail, drop the packet.
-                let Some(priority) = SanitizedTransactionView::try_new_sanitized(
+                let Some(priority) = SanitizedTransactionView::try_new_sanitized_with_max_v1_size(
                     packet_data,
                     enable_instruction_accounts_limit,
+                    max_v1_transaction_size,
                 )
                 .map_err(|_| ())
                 .and_then(|transaction| {

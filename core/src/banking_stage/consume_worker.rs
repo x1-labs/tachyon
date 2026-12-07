@@ -183,7 +183,8 @@ pub(crate) mod external {
             committer::CommitTransactionDetails,
             scheduler_messages::MaxAge,
             transaction_scheduler::receive_and_buffer::{
-                PacketHandlingError, implicit_read_locks_enabled, translate_to_runtime_view,
+                PacketHandlingError, implicit_read_locks_enabled, max_v1_transaction_size,
+                translate_to_runtime_view,
             },
         },
         agave_scheduler_bindings::{
@@ -786,9 +787,10 @@ pub(crate) mod external {
             let mut parsed_transactions = Vec::with_capacity(MAX_TRANSACTIONS_PER_MESSAGE);
             for (tx_ptr, _) in batch.iter() {
                 // Parsing and basic sanitization checks
-                match SanitizedTransactionView::try_new_sanitized(
+                match SanitizedTransactionView::try_new_sanitized_with_max_v1_size(
                     tx_ptr,
                     enable_instruction_accounts_limit,
+                    max_v1_transaction_size(bank),
                 ) {
                     Ok(view) => {
                         parsing_results.push(Ok(()));

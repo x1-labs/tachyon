@@ -88,7 +88,9 @@ pub fn consensus_floor_enforced(features: &FeatureSet) -> bool {
         || features.is_active(&feature_set::vote_min_stake_100_xnt::id())
 }
 
-/// True if `message` rides the vote fee exemption (fee = 0) yet names a vote
+/// True if `message` rides the vote fee exemption (no compute-unit or priority
+/// fee; only the `enable_tx_v1_8k` size surcharge if it is a v1 transaction
+/// over 4096 bytes) yet names a vote
 /// account holding less than the current floor. This is the shared predicate the
 /// leader-side lanes and consensus all agree on, so a vote admitted by a leader
 /// is the same set of votes consensus accepts.

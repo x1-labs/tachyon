@@ -5,6 +5,7 @@
 use {
     crate::{banking_trace::BankingPacketSender, sigverify_stage::SigVerifyServiceError},
     agave_banking_stage_ingress_types::BankingPacketBatch,
+    agave_feature_set::FeatureSnapshot,
     crossbeam_channel::{Receiver, Sender, TrySendError, bounded},
     solana_measure::measure_us,
     solana_perf::{
@@ -23,6 +24,14 @@ use {
         time::Duration,
     },
 };
+
+/// Largest v1 transaction sigverify accepts under `feature_set`, or `None`
+/// while v1 transactions are disabled (`enable_tx_v1` inactive).
+pub(crate) fn max_v1_transaction_size(feature_set: &FeatureSnapshot) -> Option<usize> {
+    feature_set
+        .enable_tx_v1
+        .then(|| agave_feature_set::max_transaction_size(true, feature_set.enable_tx_v1_8k))
+}
 
 pub(crate) struct TransactionSigVerifier {
     worker_sender: Sender<TransactionVerifyTask>,
@@ -283,11 +292,12 @@ impl SigVerifyWorkerPool {
         sharable_banks: &SharableBanks,
         stats: &SigVerifyWorkerStats,
     ) -> bool {
-        let enable_tx_v1 = sharable_banks.working().feature_set.snapshot().enable_tx_v1;
+        let max_v1_transaction_size =
+            max_v1_transaction_size(sharable_banks.working().feature_set.snapshot());
         let (_, verify_time_us) = measure_us!(sigverify::ed25519_verify_serial(
             &mut work.batch,
             reject_non_vote,
-            enable_tx_v1,
+            max_v1_transaction_size,
         ));
         let num_valid_packets = sigverify::count_valid_packets(std::iter::once(&work.batch));
         stats
@@ -314,7 +324,7 @@ impl SigVerifyWorkerPool {
         verified_vote_sender: &Sender<GossipVerifiedVoteBatch>,
     ) -> bool {
         // Gossip votes are legacy Transaction values, not tx-v1 packets.
-        sigverify::ed25519_verify_serial(&mut work.batch, true, false);
+        sigverify::ed25519_verify_serial(&mut work.batch, true, None);
 
         if let Err(err) = verified_vote_sender.send(GossipVerifiedVoteBatch {
             transaction: work.transaction,
