@@ -125,10 +125,15 @@ account layout in `src/state.rs`, and client builders (`instruction::transfer`, 
   `0b0011`, `0b1100`) compute `Â` and grow the account to its full 23,296 bytes (accounts can only be created at
   10 KiB through a CPI and grow 10 KiB per instruction). Authorized actions fail with `CacheNotReady` until the cache
   is complete. With the cache a verification costs ~0.70M CU. The syscall build ignores the cache (its
-  `Create` / `RotateKey` leave the cache flags at 0) but keeps the same account size, so the program can be
-  switched between the two builds in either direction: after going back from the syscall build to the
-  built-in verifier, `Prepare` also recomputes `tr` / `NTT(t1)` when they are missing, so the usual two
-  `Prepare` calls make such vaults usable again.
+  `Create` / `RotateKey` leave the cache flags at 0) but keeps the same account size, so for **ML-DSA-44
+  vaults** the program can be switched between the two builds in either direction: after going back from the
+  syscall build to the built-in verifier, `Prepare` also recomputes `tr` / `NTT(t1)` when they are missing, so
+  the usual two `Prepare` calls make such vaults usable again.
+  **Once any ML-DSA-87 vault exists, the switch is one-way.** The default build has no ML-DSA-87 support, so
+  it refuses every instruction on an ML-DSA-87 vault (`Transfer`, `TransferToken`, `RotateKey`, `SetPolicy`,
+  `Cancel`, `Prepare`, `RevertRotate`) with `UnsupportedParameterSet` (Custom 1): the funds are frozen until
+  the `syscall` build is deployed again (test `mldsa87_vault_frozen_in_default_build`). The program must then
+  stay on the `syscall` build, and only the `syscall` build may be made immutable.
 * **mode 1, precompile introspection.** The transaction includes an instruction to the ML-DSA precompile
   (`MLDSASigVerify1111…`); the vault reads the instructions sysvar and requires an entry with the vault's key,
   the exact expected message and an empty context. The precompile needs the 1312-byte key inline, so with a

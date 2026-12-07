@@ -1285,3 +1285,54 @@ fn mldsa87_unsupported_without_syscall() {
         custom(VaultError::UnsupportedParameterSet)
     );
 }
+
+/// An ML-DSA-87 vault created by the `syscall` build cannot be used by the
+/// default build: every instruction on it fails with UnsupportedParameterSet,
+/// so the funds stay frozen until the `syscall` build is deployed again
+/// (README: once an ML-DSA-87 vault exists the program must stay on the
+/// `syscall` build).
+#[cfg(not(feature = "syscall"))]
+#[test]
+fn mldsa87_vault_frozen_in_default_build() {
+    init();
+    let pk = vec![1u8; 2592];
+    let (vault_key, bump) = vix::vault_address(&crate::ID, 87, &pk);
+    let mut vault = Acct::new(vault_key, false, true, crate::ID, 5_000_000_000);
+    // The account as the syscall build's Create leaves it (5,312 bytes).
+    let mut data = vec![0u8; 5312];
+    data[crate::state::OFF_VERSION] = crate::state::VERSION;
+    data[crate::state::OFF_PARAMETER_SET] = 87;
+    data[crate::state::OFF_BUMP] = bump;
+    data[crate::state::OFF_PUBKEY..crate::state::OFF_PUBKEY + 2592].copy_from_slice(&pk);
+    vault.data = data;
+    let mut env = Env {
+        payer: Acct::new(Pubkey::new_unique(), true, true, SYSTEM, 10_000_000_000),
+        vault,
+        cluster: vix::cluster_id(CLUSTER_NAME),
+    };
+    let unsupported = custom(VaultError::UnsupportedParameterSet);
+    assert_eq!(
+        env.exec(&vix::prepare(&crate::ID, &vault_key, 0b11), &mut []),
+        unsupported
+    );
+    assert_eq!(
+        env.exec(&vix::revert_rotate(&crate::ID, &vault_key), &mut []),
+        unsupported
+    );
+    let mut dest = Acct::new(Pubkey::new_unique(), false, true, SYSTEM, 0);
+    let ix = vix::transfer(
+        &crate::ID,
+        &env.payer.key,
+        &vault_key,
+        &dest.key,
+        1_000_000_000,
+        &vix::Extra {
+            signature: Some(vec![0u8; 4627]),
+            hybrid_signers: vec![],
+            valid_until_slot: VALID_UNTIL,
+        },
+    );
+    assert_eq!(env.exec(&ix, std::slice::from_mut(&mut dest)), unsupported);
+    assert_eq!(env.vault.lamports, 5_000_000_000);
+    assert_eq!(dest.lamports, 0);
+}
