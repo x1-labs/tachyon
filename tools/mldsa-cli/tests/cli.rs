@@ -349,4 +349,23 @@ fn unsafe_skip_validity_check_is_hidden_and_needs_an_explicit_slot() {
         "--unsafe-skip-validity-check",
     ]);
     assert!(!ok && err.contains("--valid-until-slot"), "{err}");
+    // Round 7: --valid-for-slots does not satisfy it either (clap conflict).
+    let (ok, _, err) = cli(&[
+        "vault",
+        "transfer",
+        "--url",
+        "http://127.0.0.1:1",
+        "--payer",
+        payer.to_str().unwrap(),
+        "--key",
+        &k,
+        "--to",
+        "11111111111111111111111111111112",
+        "--lamports",
+        "1",
+        "--valid-for-slots",
+        "10",
+        "--unsafe-skip-validity-check",
+    ]);
+    assert!(!ok && err.contains("cannot be used with"), "{err}");
 }

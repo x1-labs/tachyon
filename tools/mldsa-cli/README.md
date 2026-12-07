@@ -119,6 +119,8 @@ and send it in **inline** mode, where the 2420-byte signature sits inside the va
   A signature is a bearer authorization until its nonce is used or it expires; `vault cancel` consumes the nonce to
   void one that failed or never landed. The program caps the window at 216,000 slots (about 24 h; `Custom(19)`), and
   the CLI refuses to sign unless `slot <= valid_until_slot <= slot + 216000` and `--valid-for-slots` is 1..=216000.
+  (Test-only exception: the hidden `--unsafe-skip-validity-check`, used by `scripts/vault-smoke.sh`, signs an explicit
+  `--valid-until-slot` that is already expired, to exercise `Custom(15)`; it never waives the upper bound.)
 - **Hostile RPC caveat:** the current slot and the nonce both come from the RPC. A lying node cannot make a
   signature valid for longer than the cap, but it can shift the window into the future or have you sign for a future
   nonce, so a signature that failed to land could become usable later. Use a trusted RPC; if you know bounds

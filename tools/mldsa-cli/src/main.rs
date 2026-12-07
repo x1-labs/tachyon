@@ -377,11 +377,18 @@ struct VaultTxArgs {
     /// Refuse to sign unless the vault's nonce (as reported by the RPC) is this.
     #[arg(long)]
     expect_nonce: Option<u64>,
-    /// TEST ONLY: sign an explicit --valid-until-slot even if it is outside
-    /// [slot, slot + 216000] (exercises the program's Expired / ValidityTooLong
-    /// checks; such a transaction cannot succeed). --max-valid-until-slot
-    /// still applies.
-    #[arg(long, hide = true, requires = "valid_until_slot")]
+    /// TEST ONLY: sign an explicit --valid-until-slot that is already below the
+    /// RPC's slot (exercises the program's Expired check, Custom 15; slots do
+    /// not go back, so it can never execute). It does NOT waive the upper
+    /// bound: beyond slot + 216000 or --max-valid-until-slot is still refused
+    /// (such a signature would become valid later). Needs --valid-until-slot
+    /// and conflicts with --valid-for-slots.
+    #[arg(
+        long,
+        hide = true,
+        requires = "valid_until_slot",
+        conflicts_with = "valid_for_slots"
+    )]
     unsafe_skip_validity_check: bool,
     /// Cluster you intend to sign for (the name the vault program was built
     /// with, e.g. x1-mainnet). The signed cluster id is derived from it, and
@@ -830,7 +837,7 @@ fn valid_until(
     explicit: Option<u64>,
     valid_for: u64,
     max_until: Option<u64>,
-    skip_window: bool,
+    allow_expired: bool,
 ) -> Result<u64> {
     let slot = client.get_slot().context("getSlot")?;
     let vu = match explicit {
@@ -845,7 +852,12 @@ fn valid_until(
                 .ok_or_else(|| anyhow!("valid_until_slot overflows (RPC slot {slot})"))?
         }
     };
-    check_window(Some(slot), vu, max_until, skip_window)?;
+    check_window(
+        Some(slot),
+        vu,
+        max_until,
+        allow_expired && explicit.is_some(),
+    )?;
     eprintln!(
         "signature valid until slot {vu} (RPC slot {slot} + {}); the slot and nonce come from the RPC",
         vu.saturating_sub(slot)
@@ -853,23 +865,22 @@ fn valid_until(
     Ok(vu)
 }
 
-/// The window checks shared by the online and offline paths. `skip_window`
-/// (hidden test-only flag) turns the `[slot, slot + MAX]` rule into a warning;
-/// the explicit `max_until` bound is always enforced.
+/// The window checks shared by the online and offline paths. `allow_expired`
+/// (hidden test-only flag) waives only the lower bound (`valid_until_slot <
+/// slot`: already expired, can never execute); the `slot + MAX` cap and the
+/// explicit `max_until` bound are always enforced, since a far-future
+/// signature fails now but becomes valid later.
 fn check_window(
     rpc_slot: Option<u64>,
     valid_until_slot: u64,
     max_until: Option<u64>,
-    skip_window: bool,
+    allow_expired: bool,
 ) -> Result<()> {
-    if let Some(slot) = rpc_slot.filter(|_| skip_window) {
-        if !vault::validity_window_ok(slot, valid_until_slot) {
-            eprintln!(
-                "WARNING (--unsafe-skip-validity-check): signing valid_until_slot {valid_until_slot} \
-                 outside [{slot}, {slot} + {}]; the program will reject it",
-                vault::MAX_VALIDITY_SLOTS
-            );
-        }
+    if let Some(slot) = rpc_slot.filter(|&slot| allow_expired && valid_until_slot < slot) {
+        eprintln!(
+            "WARNING (--unsafe-skip-validity-check): signing valid_until_slot {valid_until_slot}, \
+             already below the RPC's slot {slot}; the program rejects it with Custom 15 (Expired)"
+        );
     } else if let Some(slot) = rpc_slot {
         ensure!(
             vault::validity_window_ok(slot, valid_until_slot),
@@ -1412,10 +1423,14 @@ mod tests {
         assert!(check_window(Some(1 << 63), (1 << 63) + 150, Some(5_000_000), false).is_err());
         assert!(check_window(None, 9, Some(9), false).is_ok());
         assert!(check_window(None, 10, Some(9), false).is_err());
-        // Hidden test-only override (round 6): the window rule becomes a
-        // warning, the explicit bound still applies.
+        // Hidden test-only override (rounds 6-7): waives only "already
+        // expired"; the cap and the explicit bound still apply.
         assert!(check_window(Some(1000), 1, None, true).is_ok());
-        assert!(check_window(Some(1000), 1000 + 216_001, None, true).is_ok());
+        assert!(check_window(Some(1000), 999, None, true).is_ok());
+        assert!(check_window(Some(1000), 1000 + 216_000, None, true).is_ok());
+        assert!(check_window(Some(1000), 1000 + 216_001, None, true).is_err());
+        assert!(check_window(Some(1000), 5_000_000, None, true).is_err());
+        assert!(check_window(Some(1000), u64::MAX, None, true).is_err());
         assert!(check_window(Some(1000), 1, Some(0), true).is_err());
         assert!(check_window(Some(1000), 1, None, false).is_err());
         assert!(check_nonce(None, 9).is_ok());
