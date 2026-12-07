@@ -4,7 +4,7 @@ use {
         instruction_meta::InstructionMeta,
         transaction_meta::{
             CachedTransactionMeta, TransactionConfiguration, TransactionMeta,
-            VersionedTransactionConfiguration,
+            VersionedTransactionConfiguration, mldsa_signing_payload_hash,
         },
         transaction_with_meta::TransactionWithMeta,
     },
@@ -95,6 +95,8 @@ impl RuntimeTransaction<SanitizedVersionedTransaction> {
                     .num_mldsa_87_instruction_signatures,
                 num_mldsa_87_account_signatures: precompile_signature_details
                     .num_mldsa_87_account_signatures,
+                // Set once the signatures are available (`try_from` below).
+                mldsa_signing_payload_hash: None,
             },
         })
     }
@@ -156,10 +158,20 @@ impl RuntimeTransaction<SanitizedTransaction> {
             reserved_account_keys,
         )?;
 
+        let mut meta = statically_loaded_runtime_tx.meta;
+        let signatures = sanitized_transaction.signatures();
+        if x1_mldsa_account::has_mldsa_slots(signatures) {
+            let message = sanitized_transaction
+                .to_versioned_transaction()
+                .message
+                .serialize();
+            meta.mldsa_signing_payload_hash = mldsa_signing_payload_hash(signatures, &message);
+        }
+
         Ok(Self {
             implicit_read_locks: statically_loaded_runtime_tx.implicit_read_locks,
             transaction: sanitized_transaction,
-            meta: statically_loaded_runtime_tx.meta,
+            meta,
         })
     }
 }

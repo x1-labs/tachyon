@@ -21,6 +21,7 @@ use {
     solana_hash::Hash,
     solana_message::TransactionSignatureDetails,
     solana_pubkey::Pubkey,
+    solana_signature::Signature,
     solana_transaction::TransactionError,
 };
 
@@ -45,6 +46,36 @@ pub trait TransactionMeta {
     fn num_mldsa_87_instruction_signatures(&self) -> u64;
     /// The ML-DSA-87 signers among [`Self::num_mldsa_account_signatures`].
     fn num_mldsa_87_account_signatures(&self) -> u64;
+    /// For a native ML-DSA account transaction (one with an ML-DSA signer
+    /// slot and a well-formed auth instruction): a hash of its signing
+    /// payload, i.e. of the message with every auth entry signature zeroed.
+    /// See [`mldsa_signing_payload_hash`]. `None` for any other transaction.
+    fn mldsa_signing_payload_hash(&self) -> Option<Hash> {
+        None
+    }
+}
+
+/// Domain separator of [`mldsa_signing_payload_hash`], so the key can never
+/// equal a message hash or a transaction signature in the status cache.
+pub const MLDSA_SIGNING_PAYLOAD_KEY_DOMAIN: &[u8] = b"x1-mldsa-signing-payload-v1";
+
+/// Second status-cache key of a native ML-DSA account transaction:
+/// `sha256(MLDSA_SIGNING_PAYLOAD_KEY_DOMAIN || signing_payload(message))`.
+///
+/// ML-DSA signatures can be randomized, and the ML-DSA signature is part of
+/// the v1 message (inside the auth instruction), so the same payload signed
+/// twice gives two transactions with different message hashes. Both sign the
+/// same payload, so this key is identical for both, and the bank rejects the
+/// second as `AlreadyProcessed` (with `enable_mldsa_accounts`).
+pub fn mldsa_signing_payload_hash(signatures: &[Signature], message: &[u8]) -> Option<Hash> {
+    if !x1_mldsa_account::has_mldsa_slots(signatures) {
+        return None;
+    }
+    let payload = x1_mldsa_account::signing_payload(message).ok()?;
+    Some(solana_sha256_hasher::hashv(&[
+        MLDSA_SIGNING_PAYLOAD_KEY_DOMAIN,
+        &payload,
+    ]))
 }
 
 #[cfg_attr(feature = "dev-context-only-utils", derive(Clone))]
@@ -59,6 +90,7 @@ pub(crate) struct CachedTransactionMeta {
     pub(crate) num_mldsa_account_signatures: u64,
     pub(crate) num_mldsa_87_instruction_signatures: u64,
     pub(crate) num_mldsa_87_account_signatures: u64,
+    pub(crate) mldsa_signing_payload_hash: Option<Hash>,
 }
 
 #[cfg_attr(feature = "dev-context-only-utils", derive(Clone))]

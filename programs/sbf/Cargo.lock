@@ -8492,6 +8492,7 @@ dependencies = [
  "solana-program-entrypoint",
  "solana-pubkey 4.2.0",
  "solana-sdk-ids",
+ "solana-sha256-hasher",
  "solana-signature",
  "solana-svm-transaction",
  "solana-transaction",

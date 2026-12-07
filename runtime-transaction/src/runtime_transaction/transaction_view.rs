@@ -4,7 +4,7 @@ use {
         instruction_meta::InstructionMeta,
         transaction_meta::{
             CachedTransactionMeta, TransactionConfiguration, TransactionMeta,
-            VersionedTransactionConfiguration,
+            VersionedTransactionConfiguration, mldsa_signing_payload_hash,
         },
         transaction_with_meta::TransactionWithMeta,
     },
@@ -134,6 +134,10 @@ where
             .num_mldsa_87_instruction_signatures,
         num_mldsa_87_account_signatures: precompile_signature_details
             .num_mldsa_87_account_signatures,
+        mldsa_signing_payload_hash: mldsa_signing_payload_hash(
+            transaction.signatures(),
+            transaction.message_data(),
+        ),
     })
 }
 
@@ -374,6 +378,58 @@ mod tests {
         assert_eq!(
             dynamic_runtime_transaction.num_mldsa_instruction_signatures(),
             5
+        );
+    }
+
+    /// The signing-payload status-cache key: identical from the banking
+    /// (transaction view) and replay (SDK) representations, distinct from the
+    /// message hash, and absent for an Ed25519 transaction (the bank test
+    /// `test_mldsa_resigned_transaction_is_already_processed` covers
+    /// re-signed copies).
+    #[test]
+    fn test_mldsa_signing_payload_hash() {
+        use {
+            crate::transaction_meta::{
+                MLDSA_SIGNING_PAYLOAD_KEY_DOMAIN, TransactionMeta, mldsa_signing_payload_hash,
+            },
+            x1_mldsa_account::builder::{MlDsaAccountKeypair, transfer},
+        };
+        let key = MlDsaAccountKeypair::from_seed(&[4u8; 32]);
+        let tx = transfer(&key, &Pubkey::new_unique(), 1, Hash::new_unique()).unwrap();
+        let bytes = wincode::serialize(&tx).unwrap();
+        let view =
+            SanitizedTransactionView::try_new_sanitized_with_max_v1_size(&bytes[..], true, 8192)
+                .unwrap();
+        let from_view =
+            RuntimeTransaction::<SanitizedTransactionView<_>>::try_new(view, MessageHash::Compute, None)
+                .unwrap();
+        let from_sdk = RuntimeTransaction::try_create(
+            tx.clone(),
+            MessageHash::Compute,
+            None,
+            SimpleAddressLoader::Disabled,
+            &ReservedAccountKeys::empty_key_set(),
+            true,
+        )
+        .unwrap();
+        let expected = solana_sha256_hasher::hashv(&[
+            MLDSA_SIGNING_PAYLOAD_KEY_DOMAIN,
+            &x1_mldsa_account::signing_payload(&tx.message.serialize()).unwrap(),
+        ]);
+        assert_eq!(from_view.mldsa_signing_payload_hash(), Some(expected));
+        assert_eq!(from_sdk.mldsa_signing_payload_hash(), Some(expected));
+        assert_ne!(expected, *from_sdk.message_hash());
+
+        // Ed25519 transaction: no key.
+        let legacy = VersionedTransaction::from(system_transaction::transfer(
+            &Keypair::new(),
+            &Pubkey::new_unique(),
+            1,
+            Hash::new_unique(),
+        ));
+        assert_eq!(
+            mldsa_signing_payload_hash(&legacy.signatures, &legacy.message.serialize()),
+            None
         );
     }
 

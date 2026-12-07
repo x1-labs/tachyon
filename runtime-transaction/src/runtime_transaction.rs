@@ -93,6 +93,9 @@ impl<T> TransactionMeta for RuntimeTransaction<T> {
     fn num_mldsa_87_account_signatures(&self) -> u64 {
         self.meta.num_mldsa_87_account_signatures
     }
+    fn mldsa_signing_payload_hash(&self) -> Option<Hash> {
+        self.meta.mldsa_signing_payload_hash
+    }
 }
 
 impl<T> Deref for RuntimeTransaction<T> {

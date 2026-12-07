@@ -3120,6 +3120,7 @@ impl Bank {
         sanitized_txs: &[impl TransactionWithMeta],
         processing_results: &[TransactionProcessingResult],
     ) {
+        let enable_mldsa_accounts = self.mldsa_account_features().enable_mldsa_accounts;
         let mut status_cache = self.status_cache.write().unwrap();
         assert_eq!(sanitized_txs.len(), processing_results.len());
         for (tx, processing_result) in sanitized_txs.iter().zip(processing_results) {
@@ -3132,6 +3133,21 @@ impl Bank {
                     self.slot(),
                     processed_tx.status(),
                 );
+                // X1 native ML-DSA accounts: the ML-DSA signature is part of
+                // the v1 message, so a re-signed copy (randomized signature,
+                // same signing payload) has a different message hash. Also
+                // key the entry on the signing payload so that copy is
+                // rejected as AlreadyProcessed (see `get_processed_slot`).
+                if enable_mldsa_accounts {
+                    if let Some(payload_hash) = tx.mldsa_signing_payload_hash() {
+                        status_cache.insert(
+                            tx.recent_blockhash(),
+                            payload_hash,
+                            self.slot(),
+                            processed_tx.status(),
+                        );
+                    }
+                }
                 // Add the transaction signature to the status cache so that transaction status
                 // can be queried by transaction signature over RPC. In the future, this should
                 // only be added for API nodes because voting validators don't need to do this.

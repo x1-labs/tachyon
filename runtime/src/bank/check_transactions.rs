@@ -368,6 +368,17 @@ impl Bank {
         let transaction_blockhash = sanitized_tx.recent_blockhash();
         status_cache
             .get_status(key, transaction_blockhash, &self.ancestors)
+            .or_else(|| {
+                // X1 native ML-DSA accounts: also look up the signing-payload
+                // key, so a re-signed copy of a processed transaction (same
+                // payload, new randomized ML-DSA signature, different message
+                // hash) is AlreadyProcessed. See `update_transaction_statuses`.
+                if !self.mldsa_account_features().enable_mldsa_accounts {
+                    return None;
+                }
+                let payload_hash = sanitized_tx.mldsa_signing_payload_hash()?;
+                status_cache.get_status(payload_hash, transaction_blockhash, &self.ancestors)
+            })
             .map(|status| status.0)
     }
 }

@@ -13895,3 +13895,124 @@ fn test_mldsa_verify_syscall_mldsa_87(enable_mldsa_87: bool, sbpf_v3: bool) {
         );
     }
 }
+
+/// A native ML-DSA transaction signed again over the same signing payload
+/// with a fresh randomized ML-DSA signature: valid, with a different
+/// transaction id and message hash (the ML-DSA signature is inside the v1
+/// message).
+fn resign_native_tx(
+    tx: &VersionedTransaction,
+    key: &x1_mldsa_account::builder::MlDsaAccountKeypair,
+    rnd: [u8; 32],
+) -> VersionedTransaction {
+    use {
+        ml_dsa::{MlDsa44, MlDsa87, SigningKey},
+        x1_mldsa_account::{AUTH_HEADER_SIZE, SIGNING_CONTEXT, signature_slot, signing_payload},
+    };
+    let payload = signing_payload(&tx.message.serialize()).unwrap();
+    let ctx = SIGNING_CONTEXT;
+    let mp: [&[u8]; 4] = [&[0], &[ctx.len() as u8], ctx, &payload];
+    let seed = (*key.seed()).into();
+    let signature = if key.parameter_set() == 44 {
+        SigningKey::<MlDsa44>::from_seed(&seed)
+            .expanded_key()
+            .sign_internal(&mp, &rnd.into())
+            .encode()
+            .to_vec()
+    } else {
+        SigningKey::<MlDsa87>::from_seed(&seed)
+            .expanded_key()
+            .sign_internal(&mp, &rnd.into())
+            .encode()
+            .to_vec()
+    };
+    let mut tx = tx.clone();
+    let VersionedMessage::V1(message) = &mut tx.message else {
+        panic!("native ML-DSA transactions are v1");
+    };
+    let auth = message
+        .instructions
+        .iter_mut()
+        .find(|ix| message.account_keys[ix.program_id_index as usize] == x1_mldsa_account::id())
+        .unwrap();
+    let start = AUTH_HEADER_SIZE + 2 + key.public_key().len();
+    auth.data[start..start + signature.len()].copy_from_slice(&signature);
+    tx.signatures[0] = signature_slot(key.scheme(), &signature);
+    tx
+}
+
+/// Re-signing does not execute a transaction twice: a re-signed copy of a
+/// processed native ML-DSA transaction (same signing payload, new randomized
+/// signature, different message hash and transaction id) is rejected as
+/// `AlreadyProcessed`, through the second status-cache key on the signing
+/// payload (`enable_mldsa_accounts`).
+#[test_case(44; "mldsa_44")]
+#[test_case(87; "mldsa_87")]
+fn test_mldsa_resigned_transaction_is_already_processed(level: u8) {
+    use {
+        solana_runtime_transaction::transaction_meta::TransactionMeta,
+        x1_mldsa_account::builder::{MlDsaAccountKeypair, transfer},
+    };
+
+    let accounts_gate = feature_set::enable_mldsa_accounts::id();
+    let GenesisConfigInfo {
+        mut genesis_config, ..
+    } = create_genesis_config_with_leader(1_000_000_000_000, &solana_pubkey::new_rand(), 42);
+    genesis_config.fee_rate_governor = FeeRateGovernor::new(5000, 0);
+    crate::genesis_utils::deactivate_features(&mut genesis_config, &vec![accounts_gate]);
+    let mut bank = Bank::new_for_tests(&genesis_config);
+    bank.activate_feature(&feature_set::enable_tx_v1::id());
+    bank.store_account(
+        &accounts_gate,
+        &feature::create_account(&Feature::default(), 42),
+    );
+    bank.compute_and_apply_new_feature_activations();
+    let (bank, bank_forks) = bank.wrap_with_bank_forks_for_tests();
+    let bank = new_from_parent_with_fork_next_slot(bank, bank_forks.as_ref());
+    assert!(bank.feature_set.is_active(&accounts_gate));
+
+    let key = MlDsaAccountKeypair::from_seed_with_parameter_set(level, &[21u8; 32]).unwrap();
+    let address = key.address();
+    let destination = Pubkey::new_unique();
+    bank.store_account(
+        &address,
+        &AccountSharedData::new(10_000_000, 0, &system_program::id()),
+    );
+    let tx = transfer(&key, &destination, 1_000, bank.last_blockhash()).unwrap();
+    let resigned = resign_native_tx(&tx, &key, [7u8; 32]);
+    let resigned_again = resign_native_tx(&tx, &key, [8u8; 32]);
+    assert_ne!(resigned.signatures[0], tx.signatures[0]);
+    assert_ne!(resigned_again.signatures[0], resigned.signatures[0]);
+    assert_ne!(resigned.message.hash(), tx.message.hash());
+    // Every copy is a valid transaction on its own.
+    let mut payload_hashes = vec![];
+    for t in [&tx, &resigned, &resigned_again] {
+        let verified = bank
+            .verify_transaction(t.clone(), TransactionVerificationMode::FullVerification)
+            .unwrap();
+        payload_hashes.push(verified.mldsa_signing_payload_hash().unwrap());
+    }
+    assert!(payload_hashes.iter().all(|h| *h == payload_hashes[0]));
+
+    assert_eq!(
+        bank.try_process_entry_transactions(vec![tx.clone()])
+            .unwrap(),
+        vec![Ok(())]
+    );
+    assert_eq!(bank.get_balance(&destination), 1_000);
+    for t in [resigned, resigned_again, tx] {
+        assert_eq!(
+            bank.try_process_entry_transactions(vec![t]).unwrap(),
+            vec![Err(TransactionError::AlreadyProcessed)]
+        );
+    }
+    assert_eq!(bank.get_balance(&destination), 1_000);
+
+    // A different payload (another amount) is a new transaction.
+    let other = transfer(&key, &destination, 2_000, bank.last_blockhash()).unwrap();
+    assert_eq!(
+        bank.try_process_entry_transactions(vec![other]).unwrap(),
+        vec![Ok(())]
+    );
+    assert_eq!(bank.get_balance(&destination), 3_000);
+}
