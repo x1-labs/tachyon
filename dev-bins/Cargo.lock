@@ -241,6 +241,9 @@ dependencies = [
  "solana-sdk-ids",
  "solana-secp256k1-program",
  "solana-secp256r1-program",
+ "x1-mldsa-account",
+ "x1-mldsa-program",
+ "x1-mldsa-verify",
 ]
 
 [[package]]
@@ -257,6 +260,8 @@ dependencies = [
  "agave-feature-set",
  "solana-pubkey 4.2.0",
  "solana-sdk-ids",
+ "x1-mldsa-account",
+ "x1-mldsa-program",
 ]
 
 [[package]]
@@ -1015,6 +1020,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "aws-lc-sys"
+version = "0.47.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8bfbe32ac36b3c428696ce315464181bc4029d689fd58e3f2a4e58c252242f52"
+dependencies = [
+ "cc",
+ "cmake",
+ "dunce",
+ "fs_extra",
+ "pkg-config",
+]
+
+[[package]]
 name = "axum"
 version = "0.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1630,6 +1648,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c8d4a3bb8b1e0c1050499d1815f5ab16d04f0959b233085fb31653fbfc9d98f9"
 
 [[package]]
+name = "cmake"
+version = "0.1.58"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0f78a02292a74a88ac736019ab962ece0bc380e3f977bf72e376c5d78ff0678"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1920,9 +1947,9 @@ dependencies = [
 
 [[package]]
 name = "ctutils"
-version = "0.4.6"
+version = "0.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe3e9d21d39e6f39ff46e03d5b621424f88ee23d8a1672c6bfc9ccc7f2da4f6a"
+checksum = "261af4dc7a06ea8a527a8717d8cbba3417530d6ea14e1edb3de6b67806be474f"
 dependencies = [
  "cmov",
 ]
@@ -2266,6 +2293,12 @@ name = "downcast"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1435fa1053d8b2fbbe9be7e97eca7f33d37b28409959813daefc1446a14247f1"
+
+[[package]]
+name = "dunce"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "eager"
@@ -7247,6 +7280,7 @@ dependencies = [
  "solana-transaction-error",
  "thiserror 2.0.18",
  "wincode",
+ "x1-mldsa-account",
 ]
 
 [[package]]
@@ -7358,7 +7392,10 @@ dependencies = [
  "solana-pubkey 4.2.0",
  "solana-sdk-ids",
  "solana-svm-transaction",
+ "solana-transaction",
  "solana-vote-interface",
+ "x1-mldsa-account",
+ "x1-mldsa-program",
 ]
 
 [[package]]
@@ -8139,6 +8176,7 @@ dependencies = [
  "solana-transaction-context",
  "solana-vote",
  "solana-vote-program",
+ "x1-mldsa-account",
 ]
 
 [[package]]
@@ -8569,6 +8607,7 @@ dependencies = [
  "tokio",
  "tokio-util 0.7.18",
  "wincode",
+ "x1-mldsa-account",
 ]
 
 [[package]]
@@ -8607,6 +8646,7 @@ dependencies = [
  "solana-version",
  "solana-vote-interface",
  "tokio",
+ "wincode",
 ]
 
 [[package]]
@@ -8793,6 +8833,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "wincode",
+ "x1-mldsa-account",
 ]
 
 [[package]]
@@ -8817,6 +8858,8 @@ dependencies = [
  "solana-transaction-context",
  "solana-transaction-error",
  "wincode",
+ "x1-mldsa-account",
+ "x1-mldsa-program",
 ]
 
 [[package]]
@@ -9398,6 +9441,8 @@ dependencies = [
  "solana-sysvar-id",
  "solana-transaction-context",
  "thiserror 2.0.18",
+ "x1-mldsa-program",
+ "x1-mldsa-verify",
 ]
 
 [[package]]
@@ -11797,6 +11842,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "05f360fc0b24296329c78fda852a1e9ae82de9cf7b27dae4b7f62f118f77b9ed"
 dependencies = [
  "tap",
+]
+
+[[package]]
+name = "x1-mldsa-account"
+version = "4.1.3"
+dependencies = [
+ "solana-pubkey 4.2.0",
+ "solana-sha256-hasher",
+ "solana-signature",
+ "x1-mldsa-verify",
+]
+
+[[package]]
+name = "x1-mldsa-program"
+version = "4.1.3"
+dependencies = [
+ "solana-define-syscall 5.1.0",
+ "solana-instruction",
+ "solana-pubkey 4.2.0",
+]
+
+[[package]]
+name = "x1-mldsa-verify"
+version = "4.1.3"
+dependencies = [
+ "aws-lc-sys",
 ]
 
 [[package]]

@@ -640,10 +640,11 @@ impl Consumer {
     ) -> Result<(), TransactionError> {
         let fee_payer = transaction.fee_payer();
         let transaction_configuration = transaction.transaction_configuration(&bank.feature_set)?;
-        let fee = solana_fee::calculate_fee(
+        let fee = solana_fee::calculate_fee_with_compute_unit_limit(
             transaction,
             bank.fee_structure().lamports_per_signature,
             transaction_configuration.priority_fee_lamports,
+            Some(transaction_configuration.compute_unit_limit),
             FeeFeatures::from(bank.feature_set.as_ref()),
         );
         let (mut fee_payer_account, _slot) = bank
@@ -769,6 +770,8 @@ mod tests {
             enforce_minimum_transaction_fee: false,
             require_vote_submission_for_fee_exemption: false,
             enable_mldsa_accounts: false,
+            enable_mldsa_fee_model: false,
+            enable_mldsa_precompile: false,
         };
         // Opcode gate active: only genuine submissions are fee-exempt; everything
         // else pays a normal fee.
@@ -938,6 +941,8 @@ mod tests {
             enforce_minimum_transaction_fee: true,
             require_vote_submission_for_fee_exemption: true,
             enable_mldsa_accounts: false,
+            enable_mldsa_fee_model: false,
+            enable_mldsa_precompile: false,
         };
         // Legacy: submission-opcode gate inactive, so any single vote-program
         // instruction (including Withdraw) rides the exemption.

@@ -30,10 +30,6 @@
 
 use {
     agave_feature_set::FeatureSet,
-    ml_dsa::{
-        EncodedSignature, EncodedVerifyingKey, MlDsa44, MlDsa65, MlDsa87, MlDsaParams, Signature,
-        VerifyingKey,
-    },
     solana_precompile_error::PrecompileError,
     x1_mldsa_program::{
         CURRENT_INSTRUCTION_INDEX, MAX_CONTEXT_LEN, MAX_SIGNATURES_PER_INSTRUCTION,
@@ -88,11 +84,7 @@ pub fn verify(
 
     // Pass 2: verify (expensive).
     for request in &requests {
-        match request.parameter_set {
-            MlDsaParameterSet::MlDsa44 => verify_one::<MlDsa44>(request)?,
-            MlDsaParameterSet::MlDsa65 => verify_one::<MlDsa65>(request)?,
-            MlDsaParameterSet::MlDsa87 => verify_one::<MlDsa87>(request)?,
-        }
+        verify_one(request)?;
     }
     Ok(())
 }
@@ -150,24 +142,31 @@ fn resolve<'a>(
     })
 }
 
-fn verify_one<P: MlDsaParams>(request: &Request) -> Result<(), PrecompileError> {
-    // Every byte string of the right length is a valid encoded ML-DSA public
-    // key (pkDecode cannot fail), so only the length can be wrong here, and
-    // the length was already fixed by `resolve`.
-    let public_key = EncodedVerifyingKey::<P>::try_from(request.public_key)
-        .map_err(|_| PrecompileError::InvalidPublicKey)?;
-    let verifying_key = VerifyingKey::<P>::decode(&public_key);
-
-    // sigDecode rejects malformed hints and out-of-range `z`.
-    let signature = EncodedSignature::<P>::try_from(request.signature)
-        .map_err(|_| PrecompileError::InvalidSignature)?;
-    let signature = Signature::<P>::decode(&signature).ok_or(PrecompileError::InvalidSignature)?;
-
-    if verifying_key.verify_with_context(request.message, request.context, &signature) {
-        Ok(())
-    } else {
-        Err(PrecompileError::InvalidSignature)
-    }
+/// Verifies one request through `x1-mldsa-verify` (the validator's single
+/// ML-DSA verify entry point; AWS-LC or RustCrypto by cargo feature).
+fn verify_one(request: &Request) -> Result<(), PrecompileError> {
+    let level = match request.parameter_set {
+        MlDsaParameterSet::MlDsa44 => x1_mldsa_verify::Level::MlDsa44,
+        MlDsaParameterSet::MlDsa65 => x1_mldsa_verify::Level::MlDsa65,
+        MlDsaParameterSet::MlDsa87 => x1_mldsa_verify::Level::MlDsa87,
+    };
+    // `resolve` already fixed the public key / signature lengths to the
+    // parameter set's and the context to at most 255 bytes, so in practice
+    // only `InvalidSignature` (which includes malformed hints and
+    // out-of-range `z`) can occur here.
+    x1_mldsa_verify::verify(
+        level,
+        request.public_key,
+        request.message,
+        request.context,
+        request.signature,
+    )
+    .map_err(|error| match error {
+        x1_mldsa_verify::Error::InvalidPublicKeyLength => PrecompileError::InvalidPublicKey,
+        x1_mldsa_verify::Error::InvalidSignatureLength
+        | x1_mldsa_verify::Error::ContextTooLong
+        | x1_mldsa_verify::Error::InvalidSignature => PrecompileError::InvalidSignature,
+    })
 }
 
 fn get_data_slice<'a>(
@@ -198,7 +197,7 @@ pub mod tests {
     use {
         super::*,
         crate::test_verify_with_alignment,
-        ml_dsa::{KeyExport, Signer, SigningKey},
+        ml_dsa::{KeyExport, MlDsa44, MlDsa65, MlDsa87, MlDsaParams, Signer, SigningKey},
         x1_mldsa_program::{
             DATA_START, id, new_mldsa_instruction_with_signature, offsets_to_mldsa_instruction,
         },

@@ -90,17 +90,54 @@
 //!   supported.
 //! * Precompiles only see the instruction data of the current transaction:
 //!   the public key, signature, message and context can never come from an
-//!   account or another transaction.
-//! * The validator's TPU QUIC endpoints accept 4096-byte streams, but the
-//!   JSON-RPC `sendTransaction` / `simulateTransaction` decoder is still
-//!   limited to 1232 bytes, so such transactions must currently be sent
-//!   directly to the TPU.
+//!   account or another transaction. A hybrid Ed25519 + ML-DSA-44 pair of
+//!   precompile instructions over a 32-byte message plus a consumer
+//!   instruction is 4195 bytes and does **not** fit.
+//! * To get headroom, keep the public key in an account and verify from a
+//!   program with the `sol_mldsa_verify` syscall ([`syscall`], feature
+//!   `enable_mldsa_verify_syscall`): the transaction then carries only the
+//!   signature and the message. The same hybrid (Ed25519 precompile +
+//!   ML-DSA-44 via the syscall over a 32-byte message + a small consumer
+//!   instruction) is 2861 bytes, ~1.2 KB under the limit.
+//! * JSON-RPC `sendTransaction` / `simulateTransaction` accept v1
+//!   transactions up to 4096 bytes (as do the TPU QUIC endpoints).
+//!
+//! # Fees
+//!
+//! Without `enable_mldsa_fee_model` the fee model treats [`id()`] as a
+//! non-builtin program (200,000 CU, 2,000,000 lamports per instruction) even
+//! though the precompile consumes no compute units. With it, each ML-DSA
+//! signature costs [`MLDSA_VERIFY_COMPUTE_UNITS`] (14,400 CU = 144,000
+//! lamports), and a v1 transaction's compute-unit limit prices its
+//! non-builtin instructions.
+//!
+//! Block cost (cost model) charges [`MLDSA_VERIFY_COMPUTE_UNITS`] per
+//! signature whenever `enable_mldsa_precompile` is active, independent of the
+//! fee model. Once either gate is active, compute-budget instructions inside
+//! a v1 message no longer affect its fee.
+//!
+//! # Activation order
+//!
+//! `enable_mldsa_fee_model` must activate **no later than**
+//! `enable_mldsa_precompile` (same epoch or earlier). Without the fee model a
+//! v1 transaction's `compute_unit_limit` is not priced, so a transaction can
+//! run with a large configured limit while paying the 200,000-CU per
+//! instruction assumption (or less, before either gate). See
+//! `docs/mldsa/rollout.md`.
 //!
 //! [FIPS 204]: https://csrc.nist.gov/pubs/fips/204/final
 
 use {solana_instruction::Instruction, std::fmt};
 
+pub mod syscall;
+
 solana_pubkey::declare_id!("MLDSASigVerify11111111111111111111111111111");
+
+/// Compute units charged per ML-DSA signature verified by the precompile
+/// (480 us x 30 CU/us, sized for ML-DSA-87). The cost model's
+/// `MLDSA_VERIFY_COST` and, once `enable_mldsa_fee_model` is active, the fee
+/// model both use this value.
+pub const MLDSA_VERIFY_COMPUTE_UNITS: u64 = 14_400;
 
 /// Size of the instruction header (`num_signatures` + padding byte).
 pub const SIGNATURE_OFFSETS_START: usize = 2;

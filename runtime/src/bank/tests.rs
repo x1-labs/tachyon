@@ -8954,6 +8954,8 @@ fn calculate_test_fee(message: &impl SVMMessage, fee_structure: &FeeStructure) -
             enforce_minimum_transaction_fee: false,
             require_vote_submission_for_fee_exemption: false,
             enable_mldsa_accounts: false,
+            enable_mldsa_fee_model: false,
+            enable_mldsa_precompile: false,
         },
     )
 }
@@ -12224,6 +12226,720 @@ fn test_mldsa_precompile_feature_gate() {
             0,
             InstructionError::Custom(PrecompileError::InvalidSignature as u32)
         ))
+    );
+}
+
+/// RPC `getFeeForMessage` view of a v1 transaction's fee.
+fn mldsa_fee_for_message(bank: &Bank, tx: &VersionedTransaction) -> Option<u64> {
+    let message = SanitizedMessage::try_new(
+        solana_message::SanitizedVersionedMessage::try_from(tx.message.clone()).unwrap(),
+        solana_message::SimpleAddressLoader::Disabled,
+        &ReservedAccountKeys::empty_key_set(),
+    )
+    .unwrap();
+    bank.get_fee_for_message(&message)
+}
+
+fn mldsa_fee_bank(fee_model: bool) -> (Arc<Bank>, Arc<RwLock<BankForks>>, Keypair) {
+    let GenesisConfigInfo {
+        mut genesis_config,
+        mint_keypair,
+        ..
+    } = create_genesis_config_with_leader(1_000_000_000_000, &solana_pubkey::new_rand(), 42);
+    genesis_config.fee_rate_governor = FeeRateGovernor::new(5000, 0);
+    if !fee_model {
+        crate::genesis_utils::deactivate_features(
+            &mut genesis_config,
+            &vec![feature_set::enable_mldsa_fee_model::id()],
+        );
+    }
+    let mut bank = Bank::new_for_tests(&genesis_config);
+    bank.activate_feature(&feature_set::enable_tx_v1::id());
+    assert!(
+        bank.feature_set
+            .is_active(&feature_set::enable_mldsa_precompile::id())
+    );
+    assert_eq!(
+        bank.feature_set
+            .is_active(&feature_set::enable_mldsa_fee_model::id()),
+        fee_model
+    );
+    let (bank, bank_forks) = bank.wrap_with_bank_forks_for_tests();
+    let bank = new_from_parent_with_fork_next_slot(bank, bank_forks.as_ref());
+    (bank, bank_forks, mint_keypair)
+}
+
+#[test_case(false, 2_000_000; "gate off: 200,000-CU non-builtin default")]
+#[test_case(true, 144_000; "gate on: 14,400 CU per ML-DSA signature")]
+fn test_mldsa_fee_model_gate(fee_model: bool, expected_fee: u64) {
+    let (bank, _bank_forks, mint_keypair) = mldsa_fee_bank(fee_model);
+    let payer = mint_keypair.pubkey();
+
+    // A valid ML-DSA-44 precompile transaction (v1, CU limit 10,000): the
+    // bank charges `expected_fee` and RPC getFeeForMessage agrees.
+    let tx = mldsa44_v1_transaction(&mint_keypair, bank.last_blockhash(), false, 1);
+    assert_eq!(mldsa_fee_for_message(&bank, &tx), Some(expected_fee));
+    let before = bank.get_balance(&payer);
+    let results = bank.try_process_entry_transactions(vec![tx]).unwrap();
+    assert_eq!(results, vec![Ok(())]);
+    assert_eq!(before - bank.get_balance(&payer), expected_fee);
+
+    // A failed verification pays the same fee.
+    let tampered = mldsa44_v1_transaction(&mint_keypair, bank.last_blockhash(), true, 2);
+    let before = bank.get_balance(&payer);
+    let results = bank.try_process_entry_transactions(vec![tampered]).unwrap();
+    assert!(results[0].is_err());
+    assert_eq!(before - bank.get_balance(&payer), expected_fee);
+}
+
+/// The example program in `mldsa-program/verify-example` (built with
+/// `cargo-build-sbf`): registers an ML-DSA key in an account and verifies
+/// signatures against it with `sol_mldsa_verify`.
+/// Built for the default SBPF target (v0); loaded under loader v2.
+const MLDSA_VERIFY_EXAMPLE_ELF: &[u8] =
+    include_bytes!("../../../mldsa-program/verify-example/x1_mldsa_verify_example.so");
+/// The same program built with `cargo-build-sbf --arch v3` (static syscalls);
+/// loaded under loader v3 (upgradeable).
+const MLDSA_VERIFY_EXAMPLE_V3_ELF: &[u8] =
+    include_bytes!("../../../mldsa-program/verify-example/x1_mldsa_verify_example_v3.so");
+
+fn mldsa_syscall_bank(
+    deactivate: &[Pubkey],
+) -> (Arc<Bank>, Arc<RwLock<BankForks>>, Keypair, Pubkey) {
+    mldsa_syscall_bank_with_elf(deactivate, MLDSA_VERIFY_EXAMPLE_ELF, false)
+}
+
+fn mldsa_syscall_bank_with_elf(
+    deactivate: &[Pubkey],
+    elf: &[u8],
+    upgradeable: bool,
+) -> (Arc<Bank>, Arc<RwLock<BankForks>>, Keypair, Pubkey) {
+    let GenesisConfigInfo {
+        mut genesis_config,
+        mint_keypair,
+        ..
+    } = create_genesis_config_with_leader(1_000_000_000_000, &solana_pubkey::new_rand(), 42);
+    genesis_config.fee_rate_governor = FeeRateGovernor::new(5000, 0);
+    crate::genesis_utils::deactivate_features(&mut genesis_config, &deactivate.to_vec());
+    let mut bank = Bank::new_for_tests(&genesis_config);
+    bank.activate_feature(&feature_set::enable_tx_v1::id());
+    let (bank, bank_forks) = bank.wrap_with_bank_forks_for_tests();
+    let program_id = Pubkey::new_unique();
+    if upgradeable {
+        let programdata_id = Pubkey::new_unique();
+        let mut program_account = AccountSharedData::new_data(
+            Rent::default().minimum_balance(UpgradeableLoaderState::size_of_program()),
+            &UpgradeableLoaderState::Program {
+                programdata_address: programdata_id,
+            },
+            &bpf_loader_upgradeable::id(),
+        )
+        .unwrap();
+        program_account.set_executable(true);
+        let offset = UpgradeableLoaderState::size_of_programdata_metadata();
+        let mut programdata_account = AccountSharedData::new(
+            Rent::default().minimum_balance(offset + elf.len()),
+            offset + elf.len(),
+            &bpf_loader_upgradeable::id(),
+        );
+        programdata_account
+            .set_state(&UpgradeableLoaderState::ProgramData {
+                slot: 0,
+                upgrade_authority_address: None,
+            })
+            .unwrap();
+        programdata_account.data_as_mut_slice()[offset..].copy_from_slice(elf);
+        bank.store_account(&program_id, &program_account);
+        bank.store_account(&programdata_id, &programdata_account);
+    } else {
+        bank.store_account(
+            &program_id,
+            &AccountSharedData::from(Account {
+                lamports: Rent::default().minimum_balance(elf.len()),
+                data: elf.to_vec(),
+                owner: bpf_loader::id(),
+                executable: true,
+                rent_epoch: 0,
+            }),
+        );
+    }
+    goto_end_of_slot(bank.clone());
+    let bank = new_from_parent_with_fork_next_slot(bank, bank_forks.as_ref());
+    (bank, bank_forks, mint_keypair, program_id)
+}
+
+fn mldsa_syscall_v1_tx(
+    payer: &Keypair,
+    instructions: &[Instruction],
+    extra_signers: &[&Keypair],
+    recent_blockhash: Hash,
+) -> VersionedTransaction {
+    let message = v1::Message::try_compile_with_config(
+        &payer.pubkey(),
+        instructions,
+        recent_blockhash,
+        v1::TransactionConfig {
+            compute_unit_limit: Some(40_000),
+            loaded_accounts_data_size_limit: Some(256 * 1024),
+            ..v1::TransactionConfig::empty()
+        },
+    )
+    .unwrap();
+    let mut signers = vec![payer];
+    signers.extend_from_slice(extra_signers);
+    VersionedTransaction::try_new(VersionedMessage::V1(message), &signers).unwrap()
+}
+
+#[test]
+fn test_mldsa_verify_syscall_hybrid_v1() {
+    use ml_dsa::{KeyExport, MlDsa44, SigningKey};
+    let (bank, _bank_forks, payer, program_id) = mldsa_syscall_bank(&[]);
+    assert!(
+        bank.feature_set
+            .is_active(&feature_set::enable_mldsa_verify_syscall::id())
+    );
+    assert!(
+        bank.feature_set
+            .is_active(&feature_set::enable_mldsa_fee_model::id())
+    );
+
+    let signing_key = SigningKey::<MlDsa44>::from_seed(&[42u8; 32].into());
+    let public_key = signing_key.as_ref().to_bytes().to_vec();
+    let message = [0x42u8; 32];
+    let signature = signing_key
+        .expanded_key()
+        .sign_deterministic(&message, b"")
+        .unwrap()
+        .encode()
+        .to_vec();
+
+    // Register the public key in a program-owned 1320-byte account (one v1 tx).
+    let key_account = Keypair::new();
+    let create = solana_system_interface::instruction::create_account(
+        &payer.pubkey(),
+        &key_account.pubkey(),
+        bank.get_minimum_balance_for_rent_exemption(1320),
+        1320,
+        &program_id,
+    );
+    let mut register_data = vec![0u8, 44];
+    register_data.extend_from_slice(&public_key);
+    let register = Instruction::new_with_bytes(
+        program_id,
+        &register_data,
+        vec![AccountMeta::new(key_account.pubkey(), true)],
+    );
+
+    // Register needs the key account's signature: an existing, unregistered
+    // program-owned account cannot be claimed by someone else.
+    let unclaimed = Pubkey::new_unique();
+    bank.store_account(
+        &unclaimed,
+        &AccountSharedData::from(Account {
+            lamports: bank.get_minimum_balance_for_rent_exemption(1320),
+            data: vec![0; 1320],
+            owner: program_id,
+            executable: false,
+            rent_epoch: 0,
+        }),
+    );
+    let front_run = Instruction::new_with_bytes(
+        program_id,
+        &register_data,
+        vec![AccountMeta::new(unclaimed, false)],
+    );
+    assert_eq!(
+        bank.try_process_entry_transactions(vec![mldsa_syscall_v1_tx(
+            &payer,
+            &[front_run],
+            &[],
+            bank.last_blockhash(),
+        )])
+        .unwrap(),
+        vec![Err(TransactionError::InstructionError(
+            0,
+            InstructionError::MissingRequiredSignature
+        ))]
+    );
+
+    let tx = mldsa_syscall_v1_tx(
+        &payer,
+        &[create, register],
+        &[&key_account],
+        bank.last_blockhash(),
+    );
+    assert_eq!(
+        bank.try_process_entry_transactions(vec![tx]).unwrap(),
+        vec![Ok(())]
+    );
+    let data = bank
+        .get_account(&key_account.pubkey())
+        .unwrap()
+        .data()
+        .to_vec();
+    assert_eq!(
+        x1_mldsa_program::syscall::parse_registered_public_key(&data),
+        Some((
+            x1_mldsa_program::MlDsaParameterSet::MlDsa44,
+            &public_key[..]
+        ))
+    );
+
+    // Hybrid: Ed25519 precompile + ML-DSA-44 via the syscall over the same
+    // 32-byte message, plus a small consumer instruction.
+    let hybrid = |signature: &[u8], key: Pubkey| {
+        let ed_signature: [u8; 64] = payer.sign_message(&message).into();
+        let ed25519 = solana_ed25519_program::new_ed25519_instruction_with_signature(
+            &message,
+            &ed_signature,
+            &payer.pubkey().to_bytes(),
+        );
+        let mut verify_data = vec![1u8];
+        verify_data.extend_from_slice(signature);
+        verify_data.extend_from_slice(&message);
+        let verify = Instruction::new_with_bytes(
+            program_id,
+            &verify_data,
+            vec![AccountMeta::new_readonly(key, false)],
+        );
+        let consume = Instruction::new_with_bytes(program_id, &[2, 1, 2, 3, 4, 5, 6, 7, 8], vec![]);
+        mldsa_syscall_v1_tx(
+            &payer,
+            &[ed25519, verify, consume],
+            &[],
+            bank.last_blockhash(),
+        )
+    };
+    let tx = hybrid(&signature, key_account.pubkey());
+    let size = wincode::serialized_size(&tx).unwrap() as usize;
+    println!("hybrid Ed25519 + ML-DSA-44 (syscall) + consumer: {size} bytes");
+    assert!(
+        size <= 4096 - 1_000,
+        "expected >= 1 KB of headroom, got {size} bytes"
+    );
+
+    let before = bank.get_balance(&payer.pubkey());
+    let results = bank
+        .try_process_entry_transactions(vec![tx.clone()])
+        .unwrap();
+    assert_eq!(results, vec![Ok(())]);
+    // Fee model gate on: Ed25519 precompile 0 CU + v1 limit 40,000 CU for the
+    // two BPF instructions = 400,000 lamports.
+    assert_eq!(before - bank.get_balance(&payer.pubkey()), 400_000);
+    assert_eq!(mldsa_fee_for_message(&bank, &tx), Some(400_000));
+
+    // A tampered ML-DSA signature fails in the verify instruction with the
+    // syscall's InvalidSignature code.
+    let mut tampered = signature.clone();
+    tampered[10] ^= 1;
+    let results = bank
+        .try_process_entry_transactions(vec![hybrid(&tampered, key_account.pubkey())])
+        .unwrap();
+    assert_eq!(
+        results,
+        vec![Err(TransactionError::InstructionError(
+            1,
+            InstructionError::Custom(
+                x1_mldsa_program::syscall::MlDsaVerifyError::InvalidSignature as u32
+            )
+        ))]
+    );
+
+    // A registered account holding a different key also fails.
+    let other_key = SigningKey::<MlDsa44>::from_seed(&[43u8; 32].into());
+    let other_account = Pubkey::new_unique();
+    bank.store_account(
+        &other_account,
+        &AccountSharedData::from(Account {
+            lamports: bank.get_minimum_balance_for_rent_exemption(1320),
+            data: x1_mldsa_program::syscall::registered_public_key_data(
+                x1_mldsa_program::MlDsaParameterSet::MlDsa44,
+                &other_key.as_ref().to_bytes(),
+            )
+            .unwrap(),
+            owner: program_id,
+            executable: false,
+            rent_epoch: 0,
+        }),
+    );
+    let results = bank
+        .try_process_entry_transactions(vec![hybrid(&signature, other_account)])
+        .unwrap();
+    assert_eq!(
+        results,
+        vec![Err(TransactionError::InstructionError(
+            1,
+            InstructionError::Custom(5)
+        ))]
+    );
+
+    // The old path (public key inline in the precompile) cannot carry the
+    // same hybrid over a 32-byte message: it does not fit in 4096 bytes.
+    let inline = x1_mldsa_program::new_mldsa_instruction_with_signature(
+        x1_mldsa_program::MlDsaParameterSet::MlDsa44,
+        &message,
+        &signature,
+        &public_key,
+        b"",
+    )
+    .unwrap();
+    let ed_signature: [u8; 64] = payer.sign_message(&message).into();
+    let ed25519 = solana_ed25519_program::new_ed25519_instruction_with_signature(
+        &message,
+        &ed_signature,
+        &payer.pubkey().to_bytes(),
+    );
+    let consume = Instruction::new_with_bytes(program_id, &[2, 1, 2, 3, 4, 5, 6, 7, 8], vec![]);
+    let old = mldsa_syscall_v1_tx(
+        &payer,
+        &[ed25519, inline, consume],
+        &[],
+        bank.last_blockhash(),
+    );
+    let old_size = wincode::serialized_size(&old).unwrap() as usize;
+    println!("same hybrid with the public key inline (precompile): {old_size} bytes");
+    assert!(old_size > 4096);
+}
+
+#[test]
+fn test_mldsa_verify_syscall_feature_gate() {
+    // Gate off: `sol_mldsa_verify` is not registered. A loader-v2 program that
+    // imports it still loads (unresolved syscalls only fail when called, as
+    // for every feature-gated syscall), but the call itself fails; it never
+    // returns a verification result.
+    let gate = feature_set::enable_mldsa_verify_syscall::id();
+    let (bank, _bank_forks, payer, program_id) = mldsa_syscall_bank(&[gate]);
+    assert!(!bank.feature_set.is_active(&gate));
+    let consume = Instruction::new_with_bytes(program_id, &[2, 0], vec![]);
+    let tx = mldsa_syscall_v1_tx(&payer, &[consume], &[], bank.last_blockhash());
+    assert_eq!(
+        bank.try_process_entry_transactions(vec![tx]).unwrap(),
+        vec![Ok(())]
+    );
+
+    use ml_dsa::{KeyExport, MlDsa44, SigningKey};
+    let signing_key = SigningKey::<MlDsa44>::from_seed(&[42u8; 32].into());
+    let key_account = Pubkey::new_unique();
+    bank.store_account(
+        &key_account,
+        &AccountSharedData::from(Account {
+            lamports: bank.get_minimum_balance_for_rent_exemption(1320),
+            data: x1_mldsa_program::syscall::registered_public_key_data(
+                x1_mldsa_program::MlDsaParameterSet::MlDsa44,
+                &signing_key.as_ref().to_bytes(),
+            )
+            .unwrap(),
+            owner: program_id,
+            executable: false,
+            rent_epoch: 0,
+        }),
+    );
+    let message = [7u8; 32];
+    let mut data = vec![1u8];
+    data.extend_from_slice(
+        &signing_key
+            .expanded_key()
+            .sign_deterministic(&message, b"")
+            .unwrap()
+            .encode(),
+    );
+    data.extend_from_slice(&message);
+    let verify = Instruction::new_with_bytes(
+        program_id,
+        &data,
+        vec![AccountMeta::new_readonly(key_account, false)],
+    );
+    let tx = mldsa_syscall_v1_tx(&payer, &[verify], &[], bank.last_blockhash());
+    let results = bank.try_process_entry_transactions(vec![tx]).unwrap();
+    println!("syscall gate off, verify: {results:?}");
+    assert_eq!(
+        results,
+        vec![Err(TransactionError::InstructionError(
+            0,
+            InstructionError::ProgramFailedToComplete
+        ))]
+    );
+}
+
+/// Murmur3 hash under which SBPF v3 programs call `sol_mldsa_verify`.
+fn mldsa_verify_syscall_hash() -> u32 {
+    solana_program_runtime::solana_sbpf::ebpf::hash_symbol_name(
+        x1_mldsa_program::syscall::SOL_MLDSA_VERIFY.as_bytes(),
+    )
+}
+
+/// `.text` of a 64-bit little-endian ELF.
+fn mldsa_elf_text(elf: &[u8]) -> &[u8] {
+    let u16_at = |o: usize| u16::from_le_bytes(elf[o..o + 2].try_into().unwrap()) as usize;
+    let u32_at = |o: usize| u32::from_le_bytes(elf[o..o + 4].try_into().unwrap()) as usize;
+    let u64_at = |o: usize| u64::from_le_bytes(elf[o..o + 8].try_into().unwrap()) as usize;
+    let (shoff, shentsize, shnum, shstrndx) = (u64_at(0x28), u16_at(0x3a), u16_at(0x3c), u16_at(0x3e));
+    let section = |i: usize| shoff + i * shentsize;
+    let names = u64_at(section(shstrndx) + 0x18);
+    (0..shnum)
+        .map(section)
+        .find(|&sh| elf[names + u32_at(sh)..].starts_with(b".text\0"))
+        .map(|sh| &elf[u64_at(sh + 0x18)..u64_at(sh + 0x18) + u64_at(sh + 0x20)])
+        .expect(".text")
+}
+
+/// Fails if `x1_mldsa_program::syscall::mldsa_verify` declares the syscall as
+/// a plain `extern "C"` symbol: under SBPF v3 that compiles to a call to an
+/// unresolved function instead of the static syscall `call <hash>`.
+#[test]
+fn test_mldsa_verify_example_elfs_declare_syscall() {
+    // v0: dynamically relocated import.
+    assert_eq!(MLDSA_VERIFY_EXAMPLE_ELF[0x30..0x34], [0, 0, 0, 0]); // e_flags
+    assert!(
+        MLDSA_VERIFY_EXAMPLE_ELF
+            .windows(b"sol_mldsa_verify\0".len())
+            .any(|w| w == b"sol_mldsa_verify\0")
+    );
+    // v3: static syscall, encoded as `call imm` (opcode 0x85, src 0) with the
+    // murmur3 hash of the name, and no dynamic import.
+    assert_eq!(MLDSA_VERIFY_EXAMPLE_V3_ELF[0x30..0x34], [3, 0, 0, 0]); // e_flags
+    let hash = mldsa_verify_syscall_hash();
+    let static_calls = mldsa_elf_text(MLDSA_VERIFY_EXAMPLE_V3_ELF)
+        .chunks_exact(8)
+        .filter(|insn| {
+            insn[0] == 0x85
+                && insn[1] >> 4 == 0
+                && u32::from_le_bytes(insn[4..8].try_into().unwrap()) == hash
+        })
+        .count();
+    assert_eq!(static_calls, 1, "expected one static sol_mldsa_verify call");
+}
+
+/// The SBPF v3 build, deployed under loader v3, verifies through the syscall.
+#[test]
+fn test_mldsa_verify_syscall_sbpf_v3() {
+    use ml_dsa::{KeyExport, MlDsa44, SigningKey};
+    let (bank, _bank_forks, payer, program_id) =
+        mldsa_syscall_bank_with_elf(&[], MLDSA_VERIFY_EXAMPLE_V3_ELF, true);
+    assert!(
+        bank.feature_set
+            .is_active(&feature_set::enable_sbpf_v3_deployment_and_execution::id())
+    );
+
+    let signing_key = SigningKey::<MlDsa44>::from_seed(&[42u8; 32].into());
+    let key_account = Pubkey::new_unique();
+    bank.store_account(
+        &key_account,
+        &AccountSharedData::from(Account {
+            lamports: bank.get_minimum_balance_for_rent_exemption(1320),
+            data: x1_mldsa_program::syscall::registered_public_key_data(
+                x1_mldsa_program::MlDsaParameterSet::MlDsa44,
+                &signing_key.as_ref().to_bytes(),
+            )
+            .unwrap(),
+            owner: program_id,
+            executable: false,
+            rent_epoch: 0,
+        }),
+    );
+    let message = [7u8; 32];
+    let signature = signing_key
+        .expanded_key()
+        .sign_deterministic(&message, b"")
+        .unwrap()
+        .encode()
+        .to_vec();
+    let verify = |signature: &[u8]| {
+        let mut data = vec![1u8];
+        data.extend_from_slice(signature);
+        data.extend_from_slice(&message);
+        let ix = Instruction::new_with_bytes(
+            program_id,
+            &data,
+            vec![AccountMeta::new_readonly(key_account, false)],
+        );
+        mldsa_syscall_v1_tx(&payer, &[ix], &[], bank.last_blockhash())
+    };
+    assert_eq!(
+        bank.try_process_entry_transactions(vec![verify(&signature)])
+            .unwrap(),
+        vec![Ok(())]
+    );
+    let mut tampered = signature.clone();
+    tampered[10] ^= 1;
+    assert_eq!(
+        bank.try_process_entry_transactions(vec![verify(&tampered)])
+            .unwrap(),
+        vec![Err(TransactionError::InstructionError(
+            0,
+            InstructionError::Custom(5)
+        ))]
+    );
+}
+
+/// A valid (or tampered) ML-DSA-44 precompile instruction over a 32-byte message.
+fn mldsa44_precompile_instruction(tamper: bool, message_byte: u8) -> Instruction {
+    use ml_dsa::{KeyExport, MlDsa44, SigningKey};
+    let signing_key = SigningKey::<MlDsa44>::from_seed(&[42u8; 32].into());
+    let message = [message_byte; 32];
+    let mut signature = signing_key
+        .expanded_key()
+        .sign_deterministic(&message, b"")
+        .unwrap()
+        .encode()
+        .to_vec();
+    if tamper {
+        signature[10] ^= 1;
+    }
+    x1_mldsa_program::new_mldsa_instruction_with_signature(
+        x1_mldsa_program::MlDsaParameterSet::MlDsa44,
+        &message,
+        &signature,
+        &signing_key.as_ref().to_bytes(),
+        b"",
+    )
+    .unwrap()
+}
+
+/// Fable F-1 / F-2: precompile active, fee model not yet active. The cost
+/// model still charges 14,400 CU per ML-DSA signature (the precompile
+/// verifies), and a compute-budget instruction inside the v1 message no longer
+/// lowers the fee.
+#[test]
+fn test_mldsa_precompile_on_fee_model_off_cost_and_fee() {
+    use solana_cost_model::{
+        block_cost_limits::{MLDSA_VERIFY_COST, SIGNATURE_COST},
+        cost_model::CostModel,
+    };
+    let (bank, _bank_forks, mint_keypair) = mldsa_fee_bank(false);
+    assert!(
+        bank.feature_set
+            .is_active(&feature_set::enable_mldsa_precompile::id())
+    );
+    let message = v1::Message::try_compile_with_config(
+        &mint_keypair.pubkey(),
+        &[
+            mldsa44_precompile_instruction(false, 3),
+            ComputeBudgetInstruction::set_compute_unit_limit(0),
+        ],
+        bank.last_blockhash(),
+        mldsa_v1_config(),
+    )
+    .unwrap();
+    let tx = VersionedTransaction::try_new(VersionedMessage::V1(message), &[&mint_keypair])
+        .unwrap();
+
+    let runtime_tx = bank
+        .verify_transaction(tx.clone(), TransactionVerificationMode::FullVerification)
+        .unwrap();
+    let cost = CostModel::calculate_cost(&runtime_tx, &bank.feature_set);
+    assert_eq!(cost.num_mldsa_instruction_signatures(), 1);
+    assert_eq!(cost.signature_cost(), SIGNATURE_COST + MLDSA_VERIFY_COST);
+
+    // Fee: compute budget (150 CU) + the ML-DSA id as a 200,000-CU
+    // non-builtin; SetComputeUnitLimit(0) in a v1 message is ignored.
+    let expected_fee = (150 + 200_000) * 10;
+    assert_eq!(mldsa_fee_for_message(&bank, &tx), Some(expected_fee));
+    let before = bank.get_balance(&mint_keypair.pubkey());
+    assert_eq!(
+        bank.try_process_entry_transactions(vec![tx]).unwrap(),
+        vec![Ok(())]
+    );
+    assert_eq!(
+        before - bank.get_balance(&mint_keypair.pubkey()),
+        expected_fee
+    );
+}
+
+/// Both new gates activate mid-chain, at an epoch boundary: the fee model
+/// reprices the precompile and the program cache picks up `sol_mldsa_verify`.
+#[test]
+fn test_mldsa_gates_activate_at_epoch_boundary() {
+    use ml_dsa::{KeyExport, MlDsa44, SigningKey};
+    let fee_model = feature_set::enable_mldsa_fee_model::id();
+    let syscall = feature_set::enable_mldsa_verify_syscall::id();
+    let (bank, bank_forks, payer, program_id) = mldsa_syscall_bank(&[fee_model, syscall]);
+    // Banks that collect fees are frozen below, so they need the genesis
+    // leader (whose vote account exists) for fee distribution.
+    let leader = *bank_forks.read().unwrap().root_bank().leader();
+    let bank = Bank::new_from_parent_with_bank_forks(
+        bank_forks.as_ref(),
+        bank.clone(),
+        leader,
+        bank.slot() + 1,
+    );
+    assert!(!bank.feature_set.is_active(&fee_model));
+    assert!(!bank.feature_set.is_active(&syscall));
+
+    let signing_key = SigningKey::<MlDsa44>::from_seed(&[42u8; 32].into());
+    let key_account = Pubkey::new_unique();
+    bank.store_account(
+        &key_account,
+        &AccountSharedData::from(Account {
+            lamports: bank.get_minimum_balance_for_rent_exemption(1320),
+            data: x1_mldsa_program::syscall::registered_public_key_data(
+                x1_mldsa_program::MlDsaParameterSet::MlDsa44,
+                &signing_key.as_ref().to_bytes(),
+            )
+            .unwrap(),
+            owner: program_id,
+            executable: false,
+            rent_epoch: 0,
+        }),
+    );
+    let message = [9u8; 32];
+    let mut verify_data = vec![1u8];
+    verify_data.extend_from_slice(
+        &signing_key
+            .expanded_key()
+            .sign_deterministic(&message, b"")
+            .unwrap()
+            .encode(),
+    );
+    verify_data.extend_from_slice(&message);
+    let verify_tx = |bank: &Bank| {
+        let ix = Instruction::new_with_bytes(
+            program_id,
+            &verify_data,
+            vec![AccountMeta::new_readonly(key_account, false)],
+        );
+        mldsa_syscall_v1_tx(&payer, &[ix], &[], bank.last_blockhash())
+    };
+
+    // Before: legacy pricing, syscall unresolved.
+    let precompile = mldsa44_v1_transaction(&payer, bank.last_blockhash(), false, 1);
+    assert_eq!(mldsa_fee_for_message(&bank, &precompile), Some(2_000_000));
+    assert_eq!(
+        bank.try_process_entry_transactions(vec![verify_tx(&bank)])
+            .unwrap(),
+        vec![Err(TransactionError::InstructionError(
+            0,
+            InstructionError::ProgramFailedToComplete
+        ))]
+    );
+
+    // Feature accounts are created; the activation happens at the next epoch.
+    for id in [fee_model, syscall] {
+        bank.store_account(&id, &feature::create_account(&Feature::default(), 42));
+    }
+    let next_epoch = bank.epoch_schedule().get_first_slot_in_epoch(bank.epoch() + 1);
+    let still_old =
+        Bank::new_from_parent_with_bank_forks(bank_forks.as_ref(), bank, leader, next_epoch - 1);
+    assert!(!still_old.feature_set.is_active(&fee_model));
+    goto_end_of_slot(still_old.clone());
+    let bank =
+        Bank::new_from_parent_with_bank_forks(bank_forks.as_ref(), still_old, leader, next_epoch);
+    assert!(bank.feature_set.is_active(&fee_model));
+    assert!(bank.feature_set.is_active(&syscall));
+
+    // After: 14,400 CU per signature, and the syscall verifies.
+    let precompile = mldsa44_v1_transaction(&payer, bank.last_blockhash(), false, 2);
+    assert_eq!(mldsa_fee_for_message(&bank, &precompile), Some(144_000));
+    let before = bank.get_balance(&payer.pubkey());
+    assert_eq!(
+        bank.try_process_entry_transactions(vec![precompile]).unwrap(),
+        vec![Ok(())]
+    );
+    assert_eq!(before - bank.get_balance(&payer.pubkey()), 144_000);
+    assert_eq!(
+        bank.try_process_entry_transactions(vec![verify_tx(&bank)])
+            .unwrap(),
+        vec![Ok(())]
     );
 }
 

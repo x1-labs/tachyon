@@ -100,14 +100,7 @@
 //!
 //! [FIPS 204]: https://csrc.nist.gov/pubs/fips/204/final
 
-use {
-    ml_dsa::{
-        EncodedSignature, EncodedVerifyingKey, MlDsa44, Signature as MlDsaSignature, VerifyingKey,
-    },
-    solana_pubkey::Pubkey,
-    solana_signature::Signature,
-    std::fmt,
-};
+use {solana_pubkey::Pubkey, solana_signature::Signature, std::fmt};
 
 #[cfg(feature = "builder")]
 pub mod builder;
@@ -421,18 +414,20 @@ fn signing_payload_parsed(message: &[u8], auth: &V1Instruction<'_>, num_entries:
 }
 
 /// Verify one ML-DSA-44 signature with the native-account context.
+///
+/// Goes through `x1-mldsa-verify`, the validator's single ML-DSA verify entry
+/// point (AWS-LC on x86_64, otherwise RustCrypto; see that crate); wrong
+/// lengths are a reject. Needs the `verify` feature (default).
+#[cfg(feature = "verify")]
 pub fn verify_mldsa_44(public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {
-    let Ok(public_key) = EncodedVerifyingKey::<MlDsa44>::try_from(public_key) else {
-        return false;
-    };
-    let verifying_key = VerifyingKey::<MlDsa44>::decode(&public_key);
-    let Ok(signature) = EncodedSignature::<MlDsa44>::try_from(signature) else {
-        return false;
-    };
-    let Some(signature) = MlDsaSignature::<MlDsa44>::decode(&signature) else {
-        return false;
-    };
-    verifying_key.verify_with_context(message, SIGNING_CONTEXT, &signature)
+    x1_mldsa_verify::verify(
+        x1_mldsa_verify::Level::MlDsa44,
+        public_key,
+        message,
+        SIGNING_CONTEXT,
+        signature,
+    )
+    .is_ok()
 }
 
 /// Verify every signer signature of a transaction.
@@ -441,6 +436,7 @@ pub fn verify_mldsa_44(public_key: &[u8], message: &[u8], signature: &[u8]) -> b
 /// `signatures` the transaction's signature slots and `account_keys` its
 /// static account keys (signers first). Transactions without ML-DSA marker
 /// slots take the unchanged Ed25519 path.
+#[cfg(feature = "verify")]
 pub fn check_transaction_signatures(
     message: &[u8],
     signatures: &[Signature],
@@ -536,6 +532,7 @@ pub fn check_transaction_signatures(
 }
 
 /// Boolean form of [`check_transaction_signatures`].
+#[cfg(feature = "verify")]
 pub fn verify_transaction_signatures(
     message: &[u8],
     signatures: &[Signature],
