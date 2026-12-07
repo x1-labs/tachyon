@@ -148,11 +148,10 @@ impl CostModel {
     /// Whether ML-DSA precompile signatures count toward the signature cost.
     ///
     /// They are charged whenever `enable_mldsa_precompile` is active, i.e.
-    /// whenever validators actually verify them; this is independent of the
-    /// fee model (`enable_mldsa_fee_model` only changes the fee). Before the
-    /// precompile is active a validator computes exactly the block cost of a
-    /// validator without ML-DSA support (where an instruction to the ML-DSA
-    /// program id carries no signature cost).
+    /// whenever validators actually verify them. Before the precompile is
+    /// active a validator computes exactly the block cost of a validator
+    /// without ML-DSA support (where an instruction to the ML-DSA program id
+    /// carries no signature cost).
     pub fn mldsa_signature_cost_enabled(feature_set: &FeatureSet) -> bool {
         feature_set.is_active(&agave_feature_set::enable_mldsa_precompile::id())
     }
