@@ -1,5 +1,6 @@
-//! X1 ML-DSA vault: a program-derived wallet controlled by an ML-DSA-44
-//! (FIPS 204) key, without any change to the base account model.
+//! X1 ML-DSA vault: a program-derived wallet controlled by an ML-DSA-44 (or,
+//! in the `syscall` build, ML-DSA-87) FIPS 204 key, without any change to the
+//! base account model.
 //!
 //! * The vault is a PDA of this program, seeds
 //!   `[b"mldsa-vault", sha256(parameter_set || initial_mldsa_pubkey)]`. It holds
@@ -621,8 +622,8 @@ fn process_rotate(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) ->
         let d = vault.try_borrow_data()?;
         VaultView::new(&d)?.parameter_set()
     };
-    // The account size is fixed by the parameter set; only same-size
-    // rotation is supported (ML-DSA-44 -> ML-DSA-44).
+    // The account size is fixed by the parameter set; rotation keeps it
+    // (ML-DSA-44 -> ML-DSA-44, ML-DSA-87 -> ML-DSA-87).
     if new_set != current_set {
         return Err(VaultError::UnsupportedParameterSet.into());
     }

@@ -3,13 +3,13 @@
 //! ```text
 //! offset   size  field
 //! 0        1     version = 3
-//! 1        1     parameter_set   (44)
+//! 1        1     parameter_set   44 (ML-DSA-44) or 87 (ML-DSA-87, `syscall` build only)
 //! 2        1     policy          0 = ML-DSA only; 1 = hybrid (Ed25519 + ML-DSA)
 //! 3        1     bump            PDA bump seed
 //! 4        8     nonce           u64 le, starts at 0, +1 per authorized action
 //! 12       8     rotation        u64 le, +1 per RotateKey
 //! 20       32    hybrid_ed25519  all zeros when policy = 0
-//! 52       N     mldsa_pubkey    1312 bytes for ML-DSA-44 (current key)
+//! 52       N     mldsa_pubkey    1312 bytes for ML-DSA-44, 2592 for ML-DSA-87 (current key)
 //! 52+N     32    seed_hash       sha256(parameter_set || initial pubkey): the
 //!                                PDA seed, kept so the address survives rotation
 //! 84+N     32    cluster_id      written by Create from the program's build-time
@@ -20,8 +20,11 @@
 //! 124+2N   1     cache_flags     bit 0: tr + NTT(t1) ready; bit 1+r: row r of Â ready
 //! 125+2N   1     rotation_pending 1 while the new key has not confirmed a rotation
 //! 126+2N   2     reserved
-//! 128+2N   20544 key cache       see `mldsa44` (tr, NTT(t1*2^d), Â); derived on
-//!                                chain from mldsa_pubkey, never client-supplied
+//! 128+2N   C     key cache       ML-DSA-44: C = 20544, see `mldsa44` (tr,
+//!                                NTT(t1*2^d), Â); derived on chain from
+//!                                mldsa_pubkey, never client-supplied.
+//!                                ML-DSA-87: C = 0 (verified only by the
+//!                                `sol_mldsa_verify` syscall, no cache)
 //! ```
 //!
 //! Version 2 (round 2) added `cluster_id`; version 3 (round 4) added the
@@ -30,12 +33,24 @@
 //! no migration. Total size for ML-DSA-44: 2752 + 20544 = 23296 bytes. `Create`
 //! allocates the first 10240 bytes (CPI allocation limit) and funds rent for
 //! the full size; `Prepare` grows the account (<= 10 KiB per instruction)
-//! while it fills Â.
+//! while it fills Â. Total size for ML-DSA-87: 5312 bytes, allocated in full
+//! by `Create` (no cache, `Prepare` is a no-op).
+//!
+//! ML-DSA-87 vaults exist only in the `syscall` build: the built-in verifier
+//! is ML-DSA-44 only, and an ML-DSA-87 signature (4627 bytes) only fits in a
+//! v1 transaction with the 8 KB limit (`enable_tx_v1_8k`). The syscall
+//! verifies parameter set 87 only while `enable_mldsa_87` is active; before
+//! that every signed action of an ML-DSA-87 vault fails with `SyscallFailed`
+//! (the syscall returns `InvalidParameterSet`). `Create` itself verifies
+//! nothing, so clients must not create or fund an ML-DSA-87 vault before the
+//! gate is active (funds would be stuck until it is).
 
 use {crate::error::VaultError, solana_program::program_error::ProgramError};
 
 pub const VERSION: u8 = 3;
 pub const PARAMETER_SET_ML_DSA_44: u8 = 44;
+/// ML-DSA-87 (`syscall` build only; needs `enable_mldsa_87` on the cluster).
+pub const PARAMETER_SET_ML_DSA_87: u8 = 87;
 pub const POLICY_MLDSA_ONLY: u8 = 0;
 pub const POLICY_HYBRID: u8 = 1;
 pub const HEADER_LEN: usize = 52;
@@ -50,12 +65,19 @@ pub const OFF_ROTATION: usize = 12;
 pub const OFF_HYBRID: usize = 20;
 pub const OFF_PUBKEY: usize = 52;
 
-/// Public key size for a supported parameter set. Only ML-DSA-44 is
-/// supported: ML-DSA-65/87 signatures plus a transaction do not fit in a
-/// 4096-byte v1 transaction.
+/// Whether this build supports `parameter_set`. ML-DSA-44 always; ML-DSA-87
+/// only in the `syscall` build (the built-in verifier is ML-DSA-44 only).
+/// ML-DSA-65 is not supported (verify-only on X1, no vault or account use).
+pub const fn is_supported(parameter_set: u8) -> bool {
+    parameter_set == PARAMETER_SET_ML_DSA_44
+        || (parameter_set == PARAMETER_SET_ML_DSA_87 && cfg!(feature = "syscall"))
+}
+
+/// Public key size for a parameter set supported by this build.
 pub fn public_key_size(parameter_set: u8) -> Result<usize, ProgramError> {
     match parameter_set {
         PARAMETER_SET_ML_DSA_44 => Ok(1312),
+        PARAMETER_SET_ML_DSA_87 if is_supported(parameter_set) => Ok(2592),
         _ => Err(VaultError::UnsupportedParameterSet.into()),
     }
 }
@@ -63,6 +85,18 @@ pub fn public_key_size(parameter_set: u8) -> Result<usize, ProgramError> {
 pub fn signature_size(parameter_set: u8) -> Result<usize, ProgramError> {
     match parameter_set {
         PARAMETER_SET_ML_DSA_44 => Ok(2420),
+        PARAMETER_SET_ML_DSA_87 if is_supported(parameter_set) => Ok(4627),
+        _ => Err(VaultError::UnsupportedParameterSet.into()),
+    }
+}
+
+/// Size of the key cache: the built-in ML-DSA-44 verifier's cache for
+/// ML-DSA-44 (kept in the `syscall` build too, so the program can switch
+/// builds), none for ML-DSA-87.
+pub fn cache_len(parameter_set: u8) -> Result<usize, ProgramError> {
+    match parameter_set {
+        PARAMETER_SET_ML_DSA_44 => Ok(crate::mldsa44::CACHE_LEN),
+        PARAMETER_SET_ML_DSA_87 if is_supported(parameter_set) => Ok(0),
         _ => Err(VaultError::UnsupportedParameterSet.into()),
     }
 }
@@ -71,7 +105,7 @@ pub fn signature_size(parameter_set: u8) -> Result<usize, ProgramError> {
 pub const CACHE_READY: u8 = 0x1f;
 
 pub fn account_size(parameter_set: u8) -> Result<usize, ProgramError> {
-    Ok(off_cache(public_key_size(parameter_set)?) + crate::mldsa44::CACHE_LEN)
+    Ok(off_cache(public_key_size(parameter_set)?) + cache_len(parameter_set)?)
 }
 
 /// Offset of `cluster_id` for a public key length.
@@ -115,11 +149,14 @@ impl<'a> VaultView<'a> {
         if data.len() < HEADER_LEN || data[OFF_VERSION] != VERSION {
             return Err(VaultError::NotInitialized.into());
         }
-        let pk_len = public_key_size(data[OFF_PARAMETER_SET])?;
-        // The account is created at 10 KiB and grown to the full size by
-        // `Prepare`; the key, seed and tr/NTT(t1) cache always fit.
-        let min = off_cache(pk_len) + crate::mldsa44::CACHE_A;
-        if data.len() < min || data.len() > off_cache(pk_len) + crate::mldsa44::CACHE_LEN {
+        let parameter_set = data[OFF_PARAMETER_SET];
+        let pk_len = public_key_size(parameter_set)?;
+        let cache_len = cache_len(parameter_set)?;
+        // An ML-DSA-44 account is created at 10 KiB and grown to the full
+        // size by `Prepare`; the key, seed and tr/NTT(t1) cache always fit.
+        // An ML-DSA-87 account (no cache) is created at its full size.
+        let min = off_cache(pk_len) + cache_len.min(crate::mldsa44::CACHE_A);
+        if data.len() < min || data.len() > off_cache(pk_len) + cache_len {
             return Err(VaultError::NotInitialized.into());
         }
         Ok(Self { data, pk_len })

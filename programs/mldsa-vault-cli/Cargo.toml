@@ -11,7 +11,7 @@ name = "mldsa-vault-e2e"
 path = "src/main.rs"
 
 [dependencies]
-x1-mldsa-vault = { path = "../mldsa-vault", features = ["no-entrypoint"] }
+x1-mldsa-vault = { path = "../mldsa-vault", features = ["no-entrypoint", "syscall"] }
 solana-message = { version = "=4.1.1", features = ["wincode"] }
 solana-transaction = { version = "=4.1.1", features = ["wincode", "verify"] }
 solana-keypair = "=3.1.2"

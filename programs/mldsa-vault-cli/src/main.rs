@@ -3,7 +3,14 @@
 //! ```text
 //! mldsa-vault-e2e --url http://127.0.0.1:38899 --out-dir DIR [--program-id ID] [--cu-limit N]
 //!                 [--cluster NAME (default x1-localnet)] [--rollback create|finish]
+//!                 [--scenario full|mldsa87] [--tx-8k on|off] [--mldsa87-gate on|off]
 //! ```
+//!
+//! `--tx-8k` / `--mldsa87-gate` state whether the validator has
+//! `enable_tx_v1_8k` / `enable_mldsa_87` active (default on); they set the
+//! expected outcome of the steps that depend on them. `--scenario mldsa87`
+//! runs the ML-DSA-87 vault scenario ([`mldsa87_scenario`]) and needs the
+//! program's `--features syscall` build.
 //!
 //! Generates throwaway keys, airdrops a throwaway Ed25519 fee payer, and runs
 //! the scenario below with real v1 transactions (sent with skipPreflight so
@@ -23,7 +30,8 @@
 //! 6. hybrid policy (Ed25519 H + ML-DSA): without H rejected, with H accepted
 //! 7. SPL token transfer out of a vault-owned token account; swapped source
 //!    token account and source == destination rejected; replay rejected
-//! 8. precompile-introspection mode: measured; does not fit in 4096 bytes
+//! 8. precompile-introspection mode: does not fit in 4096 bytes; with
+//!    `--tx-8k on` (enable_tx_v1_8k, the default) it lands and succeeds
 //! 9. rotation to a corrupted public key: cannot be confirmed, stays
 //!    revertible (RevertRotate before the window rejected)
 //!
@@ -36,7 +44,7 @@
 
 use {
     base64::{Engine, engine::general_purpose::STANDARD as B64},
-    ml_dsa::{KeyExport, MlDsa44, SigningKey},
+    ml_dsa::{KeyExport, MlDsa44, MlDsa87, SigningKey},
     rand::RngCore,
     serde_json::{Value, json},
     solana_hash::Hash,
@@ -138,8 +146,15 @@ impl Rpc {
 }
 
 #[derive(Clone)]
+enum MlDsaSk {
+    L44(Box<SigningKey<MlDsa44>>),
+    L87(Box<SigningKey<MlDsa87>>),
+}
+
+/// A throwaway ML-DSA key (ML-DSA-44, or ML-DSA-87 for `--scenario mldsa87`).
+#[derive(Clone)]
 struct MlDsaKey {
-    sk: SigningKey<MlDsa44>,
+    sk: MlDsaSk,
     pk: Vec<u8>,
 }
 
@@ -149,18 +164,46 @@ impl MlDsaKey {
         rand::thread_rng().fill_bytes(&mut seed);
         Self::from_seed(seed)
     }
+    fn random87() -> Self {
+        let mut seed = [0u8; 32];
+        rand::thread_rng().fill_bytes(&mut seed);
+        let sk = SigningKey::<MlDsa87>::from_seed(&seed.into());
+        let pk = sk.as_ref().to_bytes().to_vec();
+        Self {
+            sk: MlDsaSk::L87(Box::new(sk)),
+            pk,
+        }
+    }
     fn from_seed(seed: [u8; 32]) -> Self {
         let sk = SigningKey::<MlDsa44>::from_seed(&seed.into());
         let pk = sk.as_ref().to_bytes().to_vec();
-        Self { sk, pk }
+        Self {
+            sk: MlDsaSk::L44(Box::new(sk)),
+            pk,
+        }
+    }
+    /// Parameter set byte (44 or 87).
+    fn level(&self) -> u8 {
+        match self.sk {
+            MlDsaSk::L44(_) => state::PARAMETER_SET_ML_DSA_44,
+            MlDsaSk::L87(_) => state::PARAMETER_SET_ML_DSA_87,
+        }
     }
     fn sign(&self, msg: &[u8]) -> Vec<u8> {
-        self.sk
-            .expanded_key()
-            .sign_deterministic(msg, &[])
-            .unwrap()
-            .encode()
-            .to_vec()
+        match &self.sk {
+            MlDsaSk::L44(sk) => sk
+                .expanded_key()
+                .sign_deterministic(msg, &[])
+                .unwrap()
+                .encode()
+                .to_vec(),
+            MlDsaSk::L87(sk) => sk
+                .expanded_key()
+                .sign_deterministic(msg, &[])
+                .unwrap()
+                .encode()
+                .to_vec(),
+        }
     }
 }
 
@@ -172,6 +215,9 @@ enum Expect {
     Custom(u32),
     /// Refused by RPC before execution (e.g. larger than 4096 bytes).
     RpcRejected,
+    /// Lands on chain and fails with any transaction error (e.g. a precompile
+    /// instruction the validator rejects).
+    TxFailed,
 }
 
 impl Expect {
@@ -180,6 +226,7 @@ impl Expect {
             Expect::Ok => "ok".into(),
             Expect::Custom(n) => format!("Custom({n})"),
             Expect::RpcRejected => "rpc rejected".into(),
+            Expect::TxFailed => "tx error".into(),
         }
     }
 }
@@ -195,6 +242,8 @@ const E_EXPIRED: u32 = 15;
 const E_REVERT_TOO_EARLY: u32 = 16;
 const E_NO_PENDING_ROTATION: u32 = 17;
 const E_VALIDITY_TOO_LONG: u32 = 19;
+const E_INVALID_INSTRUCTION: u32 = 0;
+const E_SYSCALL_FAILED: u32 = 12;
 
 struct Ctx {
     rpc: Rpc,
@@ -346,6 +395,7 @@ impl Ctx {
             Expect::Ok => ok,
             Expect::Custom(n) => !ok && custom == Some(n as u64),
             Expect::RpcRejected => rpc_rejected,
+            Expect::TxFailed => !ok && !rpc_rejected,
         };
         rec["pass"] = json!(pass);
         println!(
@@ -525,7 +575,9 @@ fn signed_cancel(cx: &mut Ctx, cluster: &[u8; 32], vault: &Pubkey, key: &MlDsaKe
 
 /// `rotation_pending` flag of the vault.
 fn rotation_pending(cx: &Ctx, vault: &Pubkey) -> bool {
-    cx.rpc.account_data(vault).unwrap()[state::off_rotation_pending(1312)] != 0
+    let d = cx.rpc.account_data(vault).unwrap();
+    let pk_len = state::public_key_size(d[state::OFF_PARAMETER_SET]).unwrap();
+    d[state::off_rotation_pending(pk_len)] != 0
 }
 
 fn system_transfer(from: &Pubkey, to: &Pubkey, lamports: u64) -> Instruction {
@@ -559,12 +611,17 @@ fn system_create(
 /// ML-DSA precompile instruction with everything inline (as in #62's
 /// `new_mldsa_instruction_with_signature`, empty context).
 fn mldsa_precompile_ix(pk: &[u8], sig: &[u8], msg: &[u8]) -> Instruction {
+    mldsa_precompile_ix_level(44, pk, sig, msg)
+}
+
+/// [`mldsa_precompile_ix`] for parameter set `level` (44 or 87).
+fn mldsa_precompile_ix_level(level: u8, pk: &[u8], sig: &[u8], msg: &[u8]) -> Instruction {
     let start = 2 + 22;
     let sig_off = start;
     let pk_off = sig_off + sig.len();
     let msg_off = pk_off + pk.len();
     let mut d = vec![1u8, 0];
-    let mut off = vec![44u8, 0];
+    let mut off = vec![level, 0];
     for v in [
         sig_off as u16,
         u16::MAX,
@@ -602,6 +659,19 @@ fn main() {
     let mut rollback: Option<String> = None;
     // Cluster the vault program was built for (X1_MLDSA_VAULT_CLUSTER).
     let mut cluster_name = "x1-localnet".to_string();
+    // Expected validator gates (they change the expected outcome of steps):
+    // `--tx-8k on|off` (enable_tx_v1_8k), `--mldsa87-gate on|off`
+    // (enable_mldsa_87).
+    let mut tx_8k = true;
+    let mut mldsa87_gate = true;
+    // `--scenario full` (ML-DSA-44, default) or `mldsa87` (ML-DSA-87 vault;
+    // needs the `--features syscall` program build).
+    let mut scenario = "full".to_string();
+    let on_off = |v: &str| match v {
+        "on" => true,
+        "off" => false,
+        _ => panic!("expected on|off, got {v}"),
+    };
     let args: Vec<String> = std::env::args().collect();
     let mut i = 1;
     while i < args.len() {
@@ -612,6 +682,9 @@ fn main() {
             "--cu-limit" => cu_limit = args[i + 1].parse().expect("--cu-limit"),
             "--rollback" => rollback = Some(args[i + 1].clone()),
             "--cluster" => cluster_name = args[i + 1].clone(),
+            "--tx-8k" => tx_8k = on_off(&args[i + 1]),
+            "--mldsa87-gate" => mldsa87_gate = on_off(&args[i + 1]),
+            "--scenario" => scenario = args[i + 1].clone(),
             a => panic!("unknown arg {a}"),
         }
         i += 2;
@@ -639,6 +712,11 @@ fn main() {
     let fp = cx.payer.pubkey();
     if let Some(phase) = rollback {
         return rollback_check(&mut cx, &phase, &out_dir);
+    }
+    match scenario.as_str() {
+        "full" => {}
+        "mldsa87" => return mldsa87_scenario(&mut cx, &url, &out_dir, tx_8k, mldsa87_gate),
+        other => panic!("unknown --scenario {other} (full | mldsa87)"),
     }
 
     // ---- 1. create + fund ----
@@ -1316,7 +1394,9 @@ fn main() {
         );
     }
 
-    // ---- 8. precompile-introspection mode (size check) ----
+    // ---- 8. precompile-introspection mode ----
+    // pk + sig + message inline in the precompile instruction: ~4.2 KB, over
+    // the 4096-byte limit; fits (and succeeds) with enable_tx_v1_8k.
     let bal = cx.rpc.balance(&dest);
     cx.check(
         "destination received 4 XNT in total",
@@ -1335,8 +1415,16 @@ fn main() {
     );
     let sig_b = key_b.sign(&msg);
     cx.send(
-        "precompile mode transfer (pk+sig+msg inline)",
-        Expect::RpcRejected,
+        if tx_8k {
+            "precompile mode transfer (pk+sig+msg inline, 8 KB tx)"
+        } else {
+            "precompile mode transfer (pk+sig+msg inline) > 4096 B"
+        },
+        if tx_8k {
+            Expect::Ok
+        } else {
+            Expect::RpcRejected
+        },
         &[
             mldsa_precompile_ix(&key_b.pk, &sig_b, &msg),
             vix::transfer(
@@ -1426,6 +1514,8 @@ fn main() {
     let d = cx.rpc.account_data(&vault).unwrap();
     let summary = json!({
         "url": url,
+        "scenario": "full",
+        "tx_8k": tx_8k,
         "cu_limit": cu_limit,
         "program_id": program.to_string(),
         "vault": vault.to_string(),
@@ -1434,9 +1524,17 @@ fn main() {
         "vault_rotation": state::read_u64(&d, state::OFF_ROTATION),
         "destination": dest.to_string(),
         "destination_balance": final_dest,
-        "all_pass": cx.results.iter().all(|r| r["pass"] == json!(true)),
-        "transactions": cx.results,
     });
+    println!("\nvault {vault}: balance {final_vault}, destination {dest}: {final_dest}");
+    write_results(&cx, &out_dir, summary);
+}
+
+/// Write `results.json` / `results-table.md` and exit non-zero unless every
+/// step passed.
+fn write_results(cx: &Ctx, out_dir: &str, mut summary: Value) {
+    let all_pass = cx.results.iter().all(|r| r["pass"] == json!(true));
+    summary["all_pass"] = json!(all_pass);
+    summary["transactions"] = json!(cx.results);
     std::fs::write(
         format!("{out_dir}/results.json"),
         serde_json::to_string_pretty(&summary).unwrap(),
@@ -1478,11 +1576,285 @@ fn main() {
         ));
     }
     std::fs::write(format!("{out_dir}/results-table.md"), &md).unwrap();
-    println!("\nvault {vault}: balance {final_vault}, destination {dest}: {final_dest}");
-    println!("all_pass = {}", summary["all_pass"]);
-    if summary["all_pass"] != json!(true) {
+    println!("all_pass = {all_pass}");
+    if !all_pass {
         std::process::exit(1);
     }
+}
+
+/// ML-DSA-87 vault scenario (`--scenario mldsa87`; the program must be the
+/// `--features syscall` build). Expected outcomes follow the validator gates:
+/// with `enable_tx_v1_8k` off every signed action (4,627-byte signature) is
+/// larger than 4096 bytes and refused by RPC; with `enable_mldsa_87` off the
+/// syscall reports an invalid parameter set (`SyscallFailed` = Custom(12))
+/// and the precompile rejects level 87 (transaction error).
+///
+/// 1. create an ML-DSA-87 vault (no signature: lands whatever the gates),
+///    fund it; Prepare is a no-op (no key cache)
+/// 2. transfer with a valid signature; replay, tampered signature and an
+///    ML-DSA-44-sized signature rejected
+/// 3. precompile-introspection mode transfer (level-87 precompile entry)
+/// 4. rotate to another ML-DSA-87 key: old key rejected, new key confirms
+/// 5. hybrid policy: without the Ed25519 co-signer rejected, with it accepted
+fn mldsa87_scenario(cx: &mut Ctx, url: &str, out_dir: &str, tx_8k: bool, gate: bool) {
+    let program = cx.program;
+    let fp = cx.payer.pubkey();
+    // Outcome of a signed vault action that succeeds (or fails with `base`)
+    // when both gates are on.
+    let signed = |base: Expect| {
+        if !tx_8k {
+            Expect::RpcRejected
+        } else if !gate {
+            Expect::Custom(E_SYSCALL_FAILED)
+        } else {
+            base
+        }
+    };
+    let both = tx_8k && gate;
+    let amount = LAMPORTS_PER_XNT;
+
+    // ---- 1. create + fund ----
+    let key_a = MlDsaKey::random87();
+    let level = key_a.level();
+    let (vault, _) = vix::vault_address(&program, level, &key_a.pk);
+    println!("ML-DSA-87 vault PDA: {vault}");
+    cx.send(
+        "87: create vault (key A, 2592-byte pk)",
+        Expect::Ok,
+        &[vix::create(&program, &fp, level, &key_a.pk)],
+        &[],
+    );
+    let size = cx.rpc.account_data(&vault).map(|d| d.len()).unwrap_or(0);
+    cx.check(
+        "87: vault account size 5312 (no key cache)",
+        size == 5312,
+        format!("data length {size}"),
+    );
+    cx.send(
+        "87: prepare (no-op for ML-DSA-87)",
+        Expect::Ok,
+        &[vix::prepare(&program, &vault, 0b0011)],
+        &[],
+    );
+    let cluster = cx.signing_cluster(&vault);
+    cx.send(
+        "87: fund vault 10 XNT (system transfer)",
+        Expect::Ok,
+        &[system_transfer(&fp, &vault, 10 * LAMPORTS_PER_XNT)],
+        &[],
+    );
+
+    // ---- 2. transfer, replay, tampered, wrong size ----
+    let dest = Keypair::new().pubkey();
+    let vu = cx.until();
+    let good = signed_transfer(cx, &cluster, &vault, &key_a, &dest, amount, vu);
+    cx.send(
+        "87: transfer 1 XNT, valid ML-DSA-87 sig",
+        signed(Expect::Ok),
+        std::slice::from_ref(&good),
+        &[],
+    );
+    let mut expected_dest = if both { amount } else { 0 };
+    let bal = cx.rpc.balance(&dest);
+    cx.check(
+        "87: destination balance",
+        bal == expected_dest,
+        format!("destination balance {bal}, expected {expected_dest}"),
+    );
+    cx.send(
+        "87: replay of the transfer (nonce consumed)",
+        signed(Expect::Custom(E_SIGNATURE_INVALID)),
+        &[good],
+        &[],
+    );
+    let vu = cx.until();
+    let mut bad = signed_transfer(cx, &cluster, &vault, &key_a, &dest, amount, vu);
+    let last = bad.data.len() - 100;
+    bad.data[last] ^= 1;
+    cx.send(
+        "87: tampered ML-DSA-87 signature",
+        signed(Expect::Custom(E_SIGNATURE_INVALID)),
+        &[bad],
+        &[],
+    );
+    // A 2420-byte (ML-DSA-44) signature for an ML-DSA-87 vault: wrong
+    // length, rejected before any verification (fits in 4096 bytes).
+    let key44 = MlDsaKey::random();
+    let vu = cx.until();
+    let short = signed_transfer(cx, &cluster, &vault, &key44, &dest, amount, vu);
+    cx.send(
+        "87: ML-DSA-44-sized signature for an 87 vault",
+        Expect::Custom(E_INVALID_INSTRUCTION),
+        &[short],
+        &[],
+    );
+
+    // ---- 3. precompile-introspection mode ----
+    let n = cx.vault_nonce(&vault);
+    let msg = checked_message(
+        cx.slot(),
+        &cluster,
+        &vault,
+        n,
+        cx.until(),
+        vix::TAG_TRANSFER,
+        &vix::transfer_payload(&dest, amount),
+    );
+    let sig = key_a.sign(&msg);
+    cx.send(
+        "87: precompile mode transfer (level-87 entry inline)",
+        if !tx_8k {
+            Expect::RpcRejected
+        } else if !gate {
+            Expect::TxFailed
+        } else {
+            Expect::Ok
+        },
+        &[
+            mldsa_precompile_ix_level(level, &key_a.pk, &sig, &msg),
+            vix::transfer(
+                &program,
+                &fp,
+                &vault,
+                &dest,
+                amount,
+                &vix::Extra {
+                    valid_until_slot: cx.vu,
+                    ..Default::default()
+                },
+            ),
+        ],
+        &[],
+    );
+    if both {
+        expected_dest += amount;
+    }
+
+    // ---- 4. rotation A -> B (both ML-DSA-87) ----
+    let key_b = MlDsaKey::random87();
+    let n = cx.vault_nonce(&vault);
+    let msg = checked_message(
+        cx.slot(),
+        &cluster,
+        &vault,
+        n,
+        cx.until(),
+        vix::TAG_ROTATE_KEY,
+        &vix::rotate_payload(level, &key_b.pk),
+    );
+    cx.send(
+        "87: rotate A -> B (sig + new 2592-byte pk)",
+        signed(Expect::Ok),
+        &[vix::rotate_key(
+            &program,
+            &fp,
+            &vault,
+            level,
+            &key_b.pk,
+            &vix::Extra {
+                valid_until_slot: cx.vu,
+                signature: Some(key_a.sign(&msg)),
+                ..Default::default()
+            },
+        )],
+        &[],
+    );
+    let vu = cx.until();
+    let old = signed_transfer(cx, &cluster, &vault, &key_a, &dest, amount, vu);
+    cx.send(
+        "87: old key A after rotation",
+        signed(Expect::Custom(E_SIGNATURE_INVALID)),
+        &[old],
+        &[],
+    );
+    let confirm = signed_cancel(cx, &cluster, &vault, &key_b);
+    cx.send(
+        "87: new key B confirms (Cancel)",
+        signed(Expect::Ok),
+        &[confirm],
+        &[],
+    );
+    // Confirmed with both gates on; without them the rotation never
+    // happened (and A stays the key).
+    let pending = rotation_pending(cx, &vault);
+    cx.check(
+        "87: no rotation pending",
+        !pending,
+        format!("rotation_pending {pending}"),
+    );
+
+    // ---- 5. hybrid policy ----
+    let signer = if both { &key_b } else { &key_a };
+    let hybrid = Keypair::new();
+    let n = cx.vault_nonce(&vault);
+    let msg = checked_message(
+        cx.slot(),
+        &cluster,
+        &vault,
+        n,
+        cx.until(),
+        vix::TAG_SET_POLICY,
+        &vix::set_policy_payload(1, &hybrid.pubkey()),
+    );
+    cx.send(
+        "87: set policy hybrid (Ed25519 H co-signs)",
+        signed(Expect::Ok),
+        &[vix::set_policy(
+            &program,
+            &fp,
+            &vault,
+            1,
+            &hybrid.pubkey(),
+            &vix::Extra {
+                valid_until_slot: cx.vu,
+                signature: Some(signer.sign(&msg)),
+                hybrid_signers: vec![hybrid.pubkey()],
+            },
+        )],
+        &[&hybrid],
+    );
+    let vu = cx.until();
+    let no_h = signed_transfer(cx, &cluster, &vault, signer, &dest, amount, vu);
+    cx.send(
+        "87: hybrid transfer without Ed25519 H",
+        signed(Expect::Custom(E_HYBRID_SIGNER_MISSING)),
+        std::slice::from_ref(&no_h),
+        &[],
+    );
+    let mut with_h = no_h;
+    with_h
+        .accounts
+        .push(AccountMeta::new_readonly(hybrid.pubkey(), true));
+    cx.send(
+        "87: hybrid transfer with ML-DSA-87 + Ed25519 H",
+        signed(Expect::Ok),
+        &[with_h],
+        &[&hybrid],
+    );
+    if both {
+        expected_dest += amount;
+    }
+    let bal = cx.rpc.balance(&dest);
+    cx.check(
+        "87: destination final balance",
+        bal == expected_dest,
+        format!("destination balance {bal}, expected {expected_dest}"),
+    );
+    let d = cx.rpc.account_data(&vault).unwrap();
+    let summary = json!({
+        "url": url,
+        "scenario": "mldsa87",
+        "tx_8k": tx_8k,
+        "mldsa87_gate": gate,
+        "program_id": program.to_string(),
+        "vault": vault.to_string(),
+        "vault_balance": cx.rpc.balance(&vault),
+        "vault_nonce": state::read_u64(&d, state::OFF_NONCE),
+        "vault_rotation": state::read_u64(&d, state::OFF_ROTATION),
+        "destination": dest.to_string(),
+        "destination_balance": bal,
+    });
+    write_results(cx, out_dir, summary);
 }
 
 /// Rollback check, run in two phases around a program upgrade:

@@ -7,16 +7,19 @@
 //!   verified against the public key **stored in the vault account**, so the
 //!   1312-byte key is never part of the transaction. The default build uses a
 //!   built-in pure-Rust ML-DSA-44 verifier ([`crate::mldsa44`]); the `syscall`
-//!   cargo feature swaps it for the `sol_mldsa_verify` syscall (agent A,
-//!   `enable_mldsa_verify_syscall`). That swap is the only difference: same
-//!   instruction format, same accounts, same signed message.
+//!   cargo feature swaps it for the `sol_mldsa_verify` syscall
+//!   (`enable_mldsa_verify_syscall`). That swap is the only difference for
+//!   ML-DSA-44: same instruction format, same accounts, same signed message.
+//!   The `syscall` build also accepts ML-DSA-87 vaults (parameter set 87),
+//!   which the syscall verifies only while `enable_mldsa_87` is active.
 //! * [`MODE_PRECOMPILE`] — the transaction carries an instruction to the ML-DSA
 //!   precompile (`MLDSASigVerify1111…`); the vault reads it from the
 //!   instructions sysvar and checks that one of its entries uses the vault's
 //!   stored key, the expected message and an empty context. The runtime has
 //!   already verified the signature. This needs the public key inline, which
-//!   does not fit in a 4096-byte v1 transaction next to a vault instruction
-//!   (see the README); it is kept for larger transaction limits.
+//!   does not fit in a 4096-byte v1 transaction next to a vault instruction;
+//!   with 8 KB v1 transactions (`enable_tx_v1_8k`) it fits for ML-DSA-44 and
+//!   ML-DSA-87 (see the README).
 
 use {
     crate::error::VaultError,
@@ -95,15 +98,29 @@ pub fn verify_inline(
     };
     #[cfg(target_os = "solana")]
     let rc = unsafe { sys::sol_mldsa_verify(&params) };
+    // Host stand-in for the syscall (tests and host builds): ML-DSA-44 with
+    // the built-in verifier; ML-DSA-87 with the `ml-dsa` crate in tests
+    // (dev-dependency), and "invalid parameter set" (1) otherwise.
     #[cfg(not(target_os = "solana"))]
     let rc = {
         let _ = &params;
-        if parameter_set == crate::state::PARAMETER_SET_ML_DSA_44
-            && crate::mldsa44::verify(public_key, message, signature, &[]).is_ok()
-        {
-            0
-        } else {
-            5
+        match parameter_set {
+            crate::state::PARAMETER_SET_ML_DSA_44 => {
+                if crate::mldsa44::verify(public_key, message, signature, &[]).is_ok() {
+                    0
+                } else {
+                    5
+                }
+            }
+            #[cfg(test)]
+            crate::state::PARAMETER_SET_ML_DSA_87 => {
+                if host_verify_87(public_key, message, signature) {
+                    0
+                } else {
+                    5
+                }
+            }
+            _ => 1,
         }
     };
     match rc {
@@ -111,6 +128,23 @@ pub fn verify_inline(
         5 => Err(VaultError::SignatureInvalid.into()),
         _ => Err(VaultError::SyscallFailed.into()),
     }
+}
+
+/// ML-DSA-87 verification for host tests of the `syscall` build (the
+/// `sol_mldsa_verify` stand-in).
+#[cfg(all(feature = "syscall", test, not(target_os = "solana")))]
+fn host_verify_87(public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {
+    use ml_dsa::{EncodedSignature, EncodedVerifyingKey, MlDsa87, Signature, VerifyingKey};
+    let Ok(public_key) = EncodedVerifyingKey::<MlDsa87>::try_from(public_key) else {
+        return false;
+    };
+    let Ok(signature) = EncodedSignature::<MlDsa87>::try_from(signature) else {
+        return false;
+    };
+    let Some(signature) = Signature::<MlDsa87>::decode(&signature) else {
+        return false;
+    };
+    VerifyingKey::<MlDsa87>::decode(&public_key).verify_with_context(message, &[], &signature)
 }
 
 /// Precompile mode: find an ML-DSA precompile instruction in this transaction

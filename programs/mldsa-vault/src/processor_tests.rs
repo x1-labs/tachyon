@@ -27,6 +27,9 @@ use {
     std::{cell::RefCell, sync::Once},
 };
 
+#[cfg(feature = "syscall")]
+use ml_dsa::MlDsa87;
+
 const SYSTEM: Pubkey = crate::SYSTEM_PROGRAM_ID;
 /// Slot at the start of every test and the default `valid_until_slot`.
 const START_SLOT: u64 = 100;
@@ -175,25 +178,62 @@ fn custom(e: VaultError) -> Result<(), ProgramError> {
     Err(e.into())
 }
 
+enum Sk {
+    L44(Box<SigningKey<MlDsa44>>),
+    #[cfg(feature = "syscall")]
+    L87(Box<SigningKey<MlDsa87>>),
+}
+
 struct Key {
-    sk: SigningKey<MlDsa44>,
+    sk: Sk,
     pk: Vec<u8>,
 }
 
 fn key(seed: u8) -> Key {
     let sk = SigningKey::<MlDsa44>::from_seed(&[seed; 32].into());
     let pk = sk.as_ref().to_bytes().to_vec();
-    Key { sk, pk }
+    Key {
+        sk: Sk::L44(Box::new(sk)),
+        pk,
+    }
+}
+
+/// An ML-DSA-87 key (vaults with parameter set 87 exist only in the
+/// `syscall` build).
+#[cfg(feature = "syscall")]
+fn key87(seed: u8) -> Key {
+    let sk = SigningKey::<MlDsa87>::from_seed(&[seed; 32].into());
+    let pk = sk.as_ref().to_bytes().to_vec();
+    Key {
+        sk: Sk::L87(Box::new(sk)),
+        pk,
+    }
 }
 
 impl Key {
+    fn parameter_set(&self) -> u8 {
+        match self.sk {
+            Sk::L44(_) => PARAMETER_SET_ML_DSA_44,
+            #[cfg(feature = "syscall")]
+            Sk::L87(_) => PARAMETER_SET_ML_DSA_87,
+        }
+    }
     fn sign(&self, msg: &[u8]) -> Vec<u8> {
-        self.sk
-            .expanded_key()
-            .sign_deterministic(msg, &[])
-            .unwrap()
-            .encode()
-            .to_vec()
+        match &self.sk {
+            Sk::L44(sk) => sk
+                .expanded_key()
+                .sign_deterministic(msg, &[])
+                .unwrap()
+                .encode()
+                .to_vec(),
+            #[cfg(feature = "syscall")]
+            Sk::L87(sk) => sk
+                .expanded_key()
+                .sign_deterministic(msg, &[])
+                .unwrap()
+                .encode()
+                .to_vec(),
+        }
     }
 }
 
@@ -297,14 +337,14 @@ impl Env {
 fn create(k: &Key) -> Env {
     init();
     let payer = Acct::new(Pubkey::new_unique(), true, true, SYSTEM, 10_000_000_000);
-    let (vault_key, _) = vix::vault_address(&crate::ID, 44, &k.pk);
+    let (vault_key, _) = vix::vault_address(&crate::ID, k.parameter_set(), &k.pk);
     let vault = Acct::new(vault_key, false, true, SYSTEM, 0);
     let mut env = Env {
         payer,
         vault,
         cluster: vix::cluster_id(CLUSTER_NAME),
     };
-    let ix = vix::create(&crate::ID, &env.payer.key, 44, &k.pk);
+    let ix = vix::create(&crate::ID, &env.payer.key, k.parameter_set(), &k.pk);
     env.exec(&ix, &mut []).unwrap();
     env.prepare();
     // Fund the vault.
@@ -813,11 +853,17 @@ fn set_policy_hybrid_changes_need_top_level_signers() {
 // ---- round 4 ----
 
 impl Env {
+    fn parameter_set(&self) -> u8 {
+        self.vault.data[OFF_PARAMETER_SET]
+    }
+    fn pk_len(&self) -> usize {
+        public_key_size(self.parameter_set()).unwrap()
+    }
     fn pending(&self) -> bool {
-        self.vault.data[off_rotation_pending(1312)] != 0
+        self.vault.data[off_rotation_pending(self.pk_len())] != 0
     }
     fn pubkey(&self) -> &[u8] {
-        &self.vault.data[OFF_PUBKEY..OFF_PUBKEY + 1312]
+        &self.vault.data[OFF_PUBKEY..OFF_PUBKEY + self.pk_len()]
     }
     fn cancel_ix(&self, k: &Key, valid_until_slot: u64) -> Instruction {
         let sig = k.sign(&vix::signed_message(
@@ -840,12 +886,20 @@ impl Env {
         )
     }
     fn rotate(&mut self, k: &Key, new_pk: &[u8]) -> ProgramResult {
-        let sig = self.sign(k, vix::TAG_ROTATE_KEY, &vix::rotate_payload(44, new_pk));
+        let set = self.parameter_set();
+        self.rotate_to(k, set, new_pk)
+    }
+    fn rotate_to(&mut self, k: &Key, new_set: u8, new_pk: &[u8]) -> ProgramResult {
+        let sig = self.sign(
+            k,
+            vix::TAG_ROTATE_KEY,
+            &vix::rotate_payload(new_set, new_pk),
+        );
         let ix = vix::rotate_key(
             &crate::ID,
             &self.payer.key,
             &self.vault.key,
-            44,
+            new_set,
             new_pk,
             &Extra {
                 valid_until_slot: VALID_UNTIL,
@@ -1128,5 +1182,106 @@ fn validity_window_is_capped() {
     assert_eq!(
         env.exec(&late, &mut []),
         custom(VaultError::ValidityTooLong)
+    );
+}
+
+// ---- ML-DSA-87 (syscall build, `enable_mldsa_87`) ----
+
+/// ML-DSA-87 vaults: created at their full size (no key cache), transfer,
+/// replay rejected, rotation to another ML-DSA-87 key confirmed by the new
+/// key, hybrid policy.
+#[cfg(feature = "syscall")]
+#[test]
+fn mldsa87_vault_lifecycle() {
+    let (k, k2) = (key87(40), key87(41));
+    let mut env = create(&k);
+    assert_eq!(account_size(87).unwrap(), 5312);
+    assert_eq!(env.vault.data.len(), 5312);
+    assert_eq!(env.parameter_set(), PARAMETER_SET_ML_DSA_87);
+    assert_eq!(env.pubkey(), &k.pk[..]);
+    assert_eq!(
+        env.vault.lamports,
+        5_000_000_000 + Rent::default().minimum_balance(5312)
+    );
+    // Transfer and replay.
+    let mut dest = Acct::new(Pubkey::new_unique(), false, true, SYSTEM, 0);
+    let ix = transfer_ix(&env, &k, &dest.key, 7, VALID_UNTIL);
+    assert_eq!(ix.data.len(), 1 + 1 + 8 + 8 + 4627);
+    let mut others = vec![dest.clone()];
+    env.exec(&ix, &mut others).unwrap();
+    dest = others.pop().unwrap();
+    assert_eq!(dest.lamports, 7);
+    assert_eq!(env.nonce(), 1);
+    let mut others = vec![dest.clone()];
+    assert_eq!(
+        env.exec(&ix, &mut others),
+        custom(VaultError::SignatureInvalid)
+    );
+    // An ML-DSA-44 signature cannot act for an ML-DSA-87 vault.
+    let k44 = key(40);
+    assert_eq!(
+        env.transfer(&k44, &mut dest, 1, &[]),
+        custom(VaultError::InvalidInstruction)
+    );
+    // Rotation across parameter sets is refused (the size is fixed).
+    assert_eq!(
+        env.rotate_to(&k, PARAMETER_SET_ML_DSA_44, &k44.pk),
+        custom(VaultError::UnsupportedParameterSet)
+    );
+    // Rotation to another ML-DSA-87 key, confirmed by it.
+    env.rotate(&k, &k2.pk).unwrap();
+    assert!(env.pending());
+    env.prepare();
+    assert_eq!(env.vault.data.len(), 5312);
+    assert_eq!(
+        env.transfer(&k, &mut dest, 1, &[]),
+        custom(VaultError::SignatureInvalid)
+    );
+    let ix = env.cancel_ix(&k2, VALID_UNTIL);
+    env.exec(&ix, &mut []).unwrap();
+    assert!(!env.pending());
+    env.transfer(&k2, &mut dest, 1, &[]).unwrap();
+    assert_eq!(dest.lamports, 8);
+    // Hybrid policy.
+    let h = Pubkey::new_unique();
+    set_hybrid(&mut env, &k2, &h).unwrap();
+    assert_eq!(
+        env.transfer(&k2, &mut dest, 1, &[]),
+        custom(VaultError::HybridSignerMissing)
+    );
+    env.transfer(&k2, &mut dest, 1, &[h]).unwrap();
+    assert_eq!(dest.lamports, 9);
+}
+
+/// ML-DSA-44 and ML-DSA-87 vaults of the same seed have different addresses.
+#[cfg(feature = "syscall")]
+#[test]
+fn mldsa87_vault_address_is_distinct() {
+    let k = key87(42);
+    let (a87, _) = vix::vault_address(&crate::ID, 87, &k.pk);
+    let (a44, _) = vix::vault_address(&crate::ID, 44, &k.pk);
+    assert_ne!(a87, a44);
+}
+
+/// The default (built-in verifier) build has no ML-DSA-87 support.
+#[cfg(not(feature = "syscall"))]
+#[test]
+fn mldsa87_unsupported_without_syscall() {
+    init();
+    assert!(!is_supported(87));
+    assert!(!is_supported(65));
+    assert!(public_key_size(87).is_err());
+    let pk = vec![1u8; 2592];
+    let payer = Acct::new(Pubkey::new_unique(), true, true, SYSTEM, 10_000_000_000);
+    let (vault_key, _) = vix::vault_address(&crate::ID, 87, &pk);
+    let mut env = Env {
+        payer,
+        vault: Acct::new(vault_key, false, true, SYSTEM, 0),
+        cluster: vix::cluster_id(CLUSTER_NAME),
+    };
+    let ix = vix::create(&crate::ID, &env.payer.key, 87, &pk);
+    assert_eq!(
+        env.exec(&ix, &mut []),
+        custom(VaultError::UnsupportedParameterSet)
     );
 }
