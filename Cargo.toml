@@ -110,6 +110,7 @@ members = [
     "test-validator",
     "tls-utils",
     "tokens",
+    "tools/mldsa-cli",
     "tps-client",
     "tpu-client",
     "tpu-client-next",

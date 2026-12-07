@@ -13646,6 +13646,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "x1-mldsa-cli"
+version = "4.1.3"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "clap 4.5.31",
+ "hex",
+ "ml-dsa",
+ "serde_json",
+ "sha2 0.10.9",
+ "solana-account 4.3.0",
+ "solana-commitment-config",
+ "solana-hash 4.3.0",
+ "solana-instruction",
+ "solana-keypair",
+ "solana-message",
+ "solana-pubkey 4.2.0",
+ "solana-rpc-client",
+ "solana-rpc-client-api",
+ "solana-signature",
+ "solana-signer",
+ "solana-transaction",
+ "tempfile",
+ "url 2.5.9",
+ "x1-mldsa-program",
+]
+
+[[package]]
 name = "x1-mldsa-program"
 version = "4.1.3"
 dependencies = [
