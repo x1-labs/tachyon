@@ -33,7 +33,8 @@ This is an example, not a wallet: a real consumer must bind the signed message
 to its own state (nonce, action) and, for a hybrid policy, check the Ed25519
 half via the instructions sysvar.
 
-Rebuild (platform-tools v1.54; the output is reproducible):
+Rebuild (cargo-build-sbf 4.1.0, platform-tools v1.54, rustc 1.89; the output
+is reproducible):
 
 ```sh
 cd mldsa-program/verify-example

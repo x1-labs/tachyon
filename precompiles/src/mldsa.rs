@@ -6,7 +6,9 @@
 //! * pure ML-DSA (`ML-DSA.Verify`, FIPS 204 Algorithm 3), not HashML-DSA;
 //! * optional FIPS 204 context string (0..=255 bytes, empty by default);
 //! * ML-DSA-44 / ML-DSA-65 / ML-DSA-87 selected per signature by the
-//!   parameter-set byte (44 / 65 / 87);
+//!   parameter-set byte (44 / 65 / 87); ML-DSA-87 only while
+//!   `enable_mldsa_87` is active (rejected as an unknown parameter set
+//!   before that);
 //! * 1..=8 signatures per instruction, every one must verify.
 //!
 //! Error mapping:
@@ -24,9 +26,10 @@
 //! verified, so malformed instructions are rejected without doing any
 //! lattice arithmetic.
 //!
-//! Transaction size: only a single ML-DSA-44 verification fits in one
-//! transaction, and only in a v1 transaction (4096 bytes, SIMD-0385); see the
-//! `x1-mldsa-program` crate docs.
+//! Transaction size: only a single ML-DSA-44 verification fits in a 4096-byte
+//! v1 transaction (SIMD-0385); a single ML-DSA-87 verification needs the
+//! 8192-byte v1 limit (`enable_tx_v1_8k`). See the `x1-mldsa-program` crate
+//! docs.
 
 use {
     agave_feature_set::FeatureSet,
@@ -50,8 +53,9 @@ struct Request<'a> {
 pub fn verify(
     data: &[u8],
     instruction_datas: &[&[u8]],
-    _feature_set: &FeatureSet,
+    feature_set: &FeatureSet,
 ) -> Result<(), PrecompileError> {
+    let enable_mldsa_87 = feature_set.is_active(&agave_feature_set::enable_mldsa_87::id());
     if data.len() < SIGNATURE_OFFSETS_START {
         return Err(PrecompileError::InvalidInstructionDataSize);
     }
@@ -79,7 +83,12 @@ pub fn verify(
             .try_into()
             .map_err(|_| PrecompileError::InvalidInstructionDataSize)?;
         let offsets = MlDsaSignatureOffsets::from_bytes(record);
-        requests.push(resolve(data, instruction_datas, &offsets)?);
+        requests.push(resolve(
+            data,
+            instruction_datas,
+            &offsets,
+            enable_mldsa_87,
+        )?);
     }
 
     // Pass 2: verify (expensive).
@@ -93,9 +102,15 @@ fn resolve<'a>(
     data: &'a [u8],
     instruction_datas: &'a [&'a [u8]],
     offsets: &MlDsaSignatureOffsets,
+    enable_mldsa_87: bool,
 ) -> Result<Request<'a>, PrecompileError> {
     let parameter_set = MlDsaParameterSet::from_u8(offsets.parameter_set)
         .ok_or(PrecompileError::InvalidDataOffsets)?;
+    // X1 `enable_mldsa_87`: until it is active ML-DSA-87 is rejected like an
+    // unknown parameter set (ML-DSA-44 / ML-DSA-65 are not gated).
+    if parameter_set == MlDsaParameterSet::MlDsa87 && !enable_mldsa_87 {
+        return Err(PrecompileError::InvalidDataOffsets);
+    }
     if offsets.reserved != 0 {
         return Err(PrecompileError::InvalidDataOffsets);
     }
@@ -331,6 +346,69 @@ pub mod tests {
             let (data, _, _) = single(parameter_set, b"", b"");
             assert_eq!(run(&data, &[&data]), Ok(()));
         }
+    }
+
+    /// X1 `enable_mldsa_87`: parameter set 87 is rejected (as an unknown
+    /// parameter set) until the gate is active; 44 and 65 are not gated.
+    #[test]
+    fn test_mldsa_87_feature_gate() {
+        let mut gate_off = FeatureSet::all_enabled();
+        gate_off.deactivate(&agave_feature_set::enable_mldsa_87::id());
+        let gate_on = FeatureSet::all_enabled();
+        for parameter_set in MlDsaParameterSet::ALL {
+            let (data, _, _) = single(parameter_set, b"msg", b"");
+            assert_eq!(verify(&data, &[&data], &gate_on), Ok(()));
+            let expected = if parameter_set == MlDsaParameterSet::MlDsa87 {
+                Err(PrecompileError::InvalidDataOffsets)
+            } else {
+                Ok(())
+            };
+            assert_eq!(verify(&data, &[&data], &gate_off), expected, "{parameter_set:?}");
+        }
+        // a 44 + 87 instruction fails as a whole with the gate off, and the
+        // gate check comes before any verification (bad 87 signature, same
+        // error)
+        let (d44, pk44, sig44) = single(MlDsaParameterSet::MlDsa44, b"m", b"");
+        let (_, pk87, mut sig87) = single(MlDsaParameterSet::MlDsa87, b"m", b"");
+        sig87[0] ^= 1;
+        let mut blob = Vec::new();
+        blob.extend_from_slice(&pk44);
+        blob.extend_from_slice(&sig44);
+        blob.extend_from_slice(&pk87);
+        blob.extend_from_slice(&sig87);
+        blob.extend_from_slice(b"m");
+        let base = SIGNATURE_OFFSETS_START + 2 * SIGNATURE_OFFSETS_SERIALIZED_SIZE;
+        let u = |v: usize| v as u16;
+        let rec = |ps: MlDsaParameterSet, pk: usize, sig: usize| MlDsaSignatureOffsets {
+            parameter_set: ps.into(),
+            reserved: 0,
+            signature_offset: u(base + sig),
+            signature_instruction_index: CURRENT_INSTRUCTION_INDEX,
+            public_key_offset: u(base + pk),
+            public_key_instruction_index: CURRENT_INSTRUCTION_INDEX,
+            message_data_offset: u(base + blob.len() - 1),
+            message_data_size: 1,
+            message_instruction_index: CURRENT_INSTRUCTION_INDEX,
+            context_offset: 0,
+            context_size: 0,
+            context_instruction_index: CURRENT_INSTRUCTION_INDEX,
+        };
+        let r44 = rec(MlDsaParameterSet::MlDsa44, 0, pk44.len());
+        let off87 = pk44.len() + sig44.len();
+        let r87 = rec(MlDsaParameterSet::MlDsa87, off87, off87 + pk87.len());
+        let mut data = vec![2u8, 0];
+        data.extend_from_slice(&r44.to_bytes());
+        data.extend_from_slice(&r87.to_bytes());
+        data.extend_from_slice(&blob);
+        assert_eq!(
+            verify(&data, &[&data], &gate_off),
+            Err(PrecompileError::InvalidDataOffsets)
+        );
+        assert_eq!(
+            verify(&data, &[&data], &gate_on),
+            Err(PrecompileError::InvalidSignature)
+        );
+        assert_eq!(verify(&d44, &[&d44], &gate_off), Ok(()));
     }
 
     #[test]
