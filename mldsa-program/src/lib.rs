@@ -104,25 +104,26 @@
 //!
 //! # Fees
 //!
-//! Without `enable_mldsa_fee_model` the fee model treats [`id()`] as a
-//! non-builtin program (200,000 CU, 2,000,000 lamports per instruction) even
-//! though the precompile consumes no compute units. With it, each ML-DSA
-//! signature costs [`MLDSA_VERIFY_COMPUTE_UNITS`] (14,400 CU = 144,000
-//! lamports), and a v1 transaction's compute-unit limit prices its
-//! non-builtin instructions.
+//! A v1 message is priced under the *v1 fee rules* whenever `enable_tx_v1`
+//! (or either ML-DSA gate) is active: each ML-DSA signature costs
+//! [`MLDSA_VERIFY_COMPUTE_UNITS`] (14,400 CU = 144,000 lamports) once
+//! `enable_mldsa_precompile` is active, the configured
+//! `TransactionConfig.compute_unit_limit` prices its non-builtin
+//! instructions, compute-budget instructions inside it are ignored, and the
+//! minimum base fee (1,500 lamports) applies. `enable_mldsa_fee_model` applies
+//! the per-signature price and the minimum fee to legacy / v0 messages too.
+//! Before the precompile is active, [`id()`] is an ordinary (missing)
+//! non-builtin program.
 //!
 //! Block cost (cost model) charges [`MLDSA_VERIFY_COMPUTE_UNITS`] per
 //! signature whenever `enable_mldsa_precompile` is active, independent of the
-//! fee model. Once either gate is active, compute-budget instructions inside
-//! a v1 message no longer affect its fee.
+//! fee gates.
 //!
-//! # Activation order
+//! # Activation and release
 //!
-//! `enable_mldsa_fee_model` must activate **no later than**
-//! `enable_mldsa_precompile` (same epoch or earlier). Without the fee model a
-//! v1 transaction's `compute_unit_limit` is not priced, so a transaction can
-//! run with a large configured limit while paying the 200,000-CU per
-//! instruction assumption (or less, before either gate). See
+//! The fee rules are tied to the gates in code, so no activation order opens a
+//! cheap window. The precompile (#62), v1 transactions (#63) and these fee and
+//! cost rules (#66) must ship in the same release: see
 //! `docs/mldsa/rollout.md`.
 //!
 //! [FIPS 204]: https://csrc.nist.gov/pubs/fips/204/final

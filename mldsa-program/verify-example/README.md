@@ -21,7 +21,7 @@ Instructions (first data byte is the tag):
 
 | tag | name | data | accounts |
 |---|---|---|---|
-| `0` | Register | `parameter_set (u8) \|\| public_key` | `[key_account (writable, owned by this program, 8 + N bytes, unregistered)]` |
+| `0` | Register | `parameter_set (u8) \|\| public_key` | `[key_account (writable, signer, owned by this program, 8 + N bytes, unregistered)]` |
 | `1` | Verify | `signature \|\| message` (empty context) | `[key_account (owned by this program)]` |
 | `2` | Consume | any | none (logs the payload length; a stand-in consumer instruction) |
 
