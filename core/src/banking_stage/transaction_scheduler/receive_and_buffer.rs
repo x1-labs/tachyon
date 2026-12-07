@@ -499,6 +499,13 @@ pub(crate) fn implicit_read_locks_enabled(root_bank: &Bank) -> bool {
         .loaderv3_programdata_size_floor
 }
 
+/// Largest v1 transaction the banking stage accepts on `bank`: 4096 bytes, or
+/// 8192 bytes once `enable_tx_v1_8k` is active. (Whether v1 is enabled at all
+/// is checked separately by sigverify and the bank.)
+pub(crate) fn max_v1_transaction_size(bank: &Bank) -> usize {
+    agave_feature_set::max_transaction_size(true, bank.feature_set.snapshot().enable_tx_v1_8k)
+}
+
 /// Perform sanitization checks and transition from data to an executable
 /// [`RuntimeTransaction`]. This additionally returns the minimum slot for
 /// ALT deactivation, if any. If no minimum slot, Slot::MAX is returned.
@@ -509,10 +516,13 @@ pub(crate) fn translate_to_runtime_view<D: TransactionData>(
     enable_instruction_accounts_limit: bool,
     enable_implicit_read_locks: bool,
 ) -> Result<(RuntimeTransaction<ResolvedTransactionView<D>>, u64), PacketHandlingError> {
-    // Parsing and basic sanitization checks
-    let Ok(view) =
-        SanitizedTransactionView::try_new_sanitized(data, enable_instruction_accounts_limit)
-    else {
+    // Parsing and basic sanitization checks. v1 transactions may be up to
+    // 8192 bytes once `enable_tx_v1_8k` is active (4096 otherwise).
+    let Ok(view) = SanitizedTransactionView::try_new_sanitized_with_max_v1_size(
+        data,
+        enable_instruction_accounts_limit,
+        max_v1_transaction_size(bank),
+    ) else {
         return Err(PacketHandlingError::Sanitization);
     };
 

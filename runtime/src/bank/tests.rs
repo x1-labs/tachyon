@@ -8706,6 +8706,67 @@ fn test_verify_transactions_tx_v1_size_gate_does_not_relax_legacy_or_v0() {
     );
 }
 
+/// A signed v1 transaction of exactly `size` serialized bytes (one
+/// instruction padded with data).
+fn signed_v1_transaction_of_size(keypair: &Keypair, size: usize) -> VersionedTransaction {
+    let program_id = Pubkey::new_unique();
+    let recent_blockhash = Hash::new_unique();
+    let build = |data_len: usize| {
+        let ix = Instruction::new_with_bytes(program_id, &vec![7u8; data_len], vec![]);
+        let message = v1::Message::try_compile(&keypair.pubkey(), &[ix], recent_blockhash).unwrap();
+        VersionedTransaction::try_new(VersionedMessage::V1(message), &[keypair]).unwrap()
+    };
+    let overhead = wincode::serialized_size(&build(512)).unwrap() as usize - 512;
+    let tx = build(size - overhead);
+    assert_eq!(wincode::serialized_size(&tx).unwrap() as usize, size);
+    tx
+}
+
+#[test_case(false; "tx_v1_8k_off")]
+#[test_case(true; "tx_v1_8k_on")]
+fn test_verify_transaction_tx_v1_8k_size_gate(enable_tx_v1_8k: bool) {
+    let GenesisConfigInfo { genesis_config, .. } =
+        create_genesis_config_with_leader(42, &solana_pubkey::new_rand(), 42);
+    let mut bank = Bank::new_for_tests(&genesis_config);
+    bank.activate_feature(&feature_set::enable_tx_v1::id());
+    if enable_tx_v1_8k {
+        bank.activate_feature(&feature_set::enable_tx_v1_8k::id());
+    } else {
+        bank.deactivate_feature(&feature_set::enable_tx_v1_8k::id());
+    }
+    let keypair = Keypair::new();
+    let verify = |size| {
+        bank.verify_transaction(
+            signed_v1_transaction_of_size(&keypair, size),
+            TransactionVerificationMode::FullVerification,
+        )
+    };
+
+    assert!(verify(4096).is_ok());
+    if enable_tx_v1_8k {
+        assert!(verify(4097).is_ok());
+        assert!(verify(8192).is_ok());
+    } else {
+        assert_matches!(verify(4097), Err(TransactionError::SanitizeFailure));
+        assert_matches!(verify(8192), Err(TransactionError::SanitizeFailure));
+    }
+    assert_matches!(verify(8193), Err(TransactionError::SanitizeFailure));
+
+    // Legacy stays at PACKET_DATA_SIZE whatever the gate.
+    let ix = Instruction::new_with_bytes(Pubkey::new_unique(), &[7u8; 1200], vec![]);
+    let legacy = Transaction::new_signed_with_payer(
+        &[ix],
+        Some(&keypair.pubkey()),
+        &[&keypair],
+        Hash::new_unique(),
+    );
+    assert!(bincode::serialized_size(&legacy).unwrap() > PACKET_DATA_SIZE as u64);
+    assert_matches!(
+        bank.verify_transaction(legacy.into(), TransactionVerificationMode::FullVerification),
+        Err(TransactionError::SanitizeFailure)
+    );
+}
+
 #[test]
 fn test_verify_transactions_tx_v1_precompile_program_id_index_above_packet_limit() {
     let GenesisConfigInfo { genesis_config, .. } =
@@ -8939,6 +9000,7 @@ fn calculate_test_fee(message: &impl SVMMessage, fee_structure: &FeeStructure) -
             // exercising the currently-active mainnet fee behavior.
             enforce_minimum_transaction_fee: false,
             require_vote_submission_for_fee_exemption: false,
+            enable_tx_v1_8k: false,
         },
     )
 }

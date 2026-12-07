@@ -1,8 +1,9 @@
 #![cfg(feature = "agave-unstable-api")]
 use {
     agave_feature_set::{
-        FeatureSet, enable_secp256r1_precompile, enforce_minimum_transaction_fee,
-        require_vote_submission_for_fee_exemption, validate_fee_vote_transaction_instructions,
+        FeatureSet, V1_DEFAULT_MAX_TRANSACTION_SIZE, enable_secp256r1_precompile, enable_tx_v1_8k,
+        enforce_minimum_transaction_fee, require_vote_submission_for_fee_exemption,
+        validate_fee_vote_transaction_instructions,
     },
     log::{debug, trace},
     solana_bincode::limited_deserialize,
@@ -23,6 +24,7 @@ use {
         loader_v4, secp256k1_program, stake, system_program, vote,
     },
     solana_svm_transaction::svm_message::SVMStaticMessage,
+    solana_transaction::versioned::TransactionVersion,
     solana_vote_interface::instruction::VoteInstruction,
 };
 
@@ -57,6 +59,9 @@ pub struct FeeFeatures {
     /// instruction to be a genuine vote submission (`is_simple_vote`), not just
     /// any vote-program instruction.
     pub require_vote_submission_for_fee_exemption: bool,
+    /// When active, v1 transactions may be up to 8192 bytes and every v1 byte
+    /// above 4096 is charged [`V1_LARGE_TRANSACTION_LAMPORTS_PER_BYTE`].
+    pub enable_tx_v1_8k: bool,
 }
 
 impl From<&FeatureSet> for FeeFeatures {
@@ -69,8 +74,68 @@ impl From<&FeatureSet> for FeeFeatures {
                 .is_active(&enforce_minimum_transaction_fee::ID),
             require_vote_submission_for_fee_exemption: feature_set
                 .is_active(&require_vote_submission_for_fee_exemption::ID),
+            enable_tx_v1_8k: feature_set.is_active(&enable_tx_v1_8k::ID),
         }
     }
+}
+
+/// Lamports charged per v1 transaction byte above
+/// [`V1_DEFAULT_MAX_TRANSACTION_SIZE`] (4096) once `enable_tx_v1_8k` is active.
+///
+/// 10 lamports/byte is one compute unit per byte at [`BASE_FEE_MULTIPLIER`],
+/// so a maximal 8192-byte v1 transaction pays at most
+/// `(8192 - 4096) * 10 = 40,960` lamports on top of its compute-unit fee.
+/// Transactions that fit in 4096 bytes (all legacy / v0 transactions, and
+/// every v1 transaction that was valid before the gate) pay nothing extra.
+pub const V1_LARGE_TRANSACTION_LAMPORTS_PER_BYTE: u64 = 10;
+
+/// Serialized size of a v1 transaction as used for the size surcharge.
+///
+/// This is the exact wire size of the transaction
+/// (`1 + message.size() + 64 * num_signatures`, see
+/// `solana_message::v1::Message::size`) minus its `TransactionConfig` values
+/// (at most 20 bytes: priority fee (8), compute-unit limit, loaded-accounts-data
+/// limit, heap size (4 each)), which `SVMStaticMessage` does not expose. Excluding them
+/// keeps the formula computable from the static message alone and only ever
+/// under-charges by those few bytes.
+pub fn v1_billable_transaction_size(message: &impl SVMStaticMessage) -> u64 {
+    const V1_PREFIX: u64 = 1;
+    const HEADER: u64 = 3;
+    const CONFIG_MASK: u64 = 4;
+    const LIFETIME_SPECIFIER: u64 = 32;
+    const NUM_INSTRUCTIONS: u64 = 1;
+    const NUM_ADDRESSES: u64 = 1;
+    const ADDRESS: u64 = 32;
+    const INSTRUCTION_HEADER: u64 = 4; // program id index, num accounts, u16 data len
+    const SIGNATURE: u64 = 64;
+
+    let instructions = message
+        .instructions_iter()
+        .map(|ix| {
+            INSTRUCTION_HEADER
+                .saturating_add(ix.accounts.len() as u64)
+                .saturating_add(ix.data.len() as u64)
+        })
+        .fold(0u64, u64::saturating_add);
+    (V1_PREFIX + HEADER + CONFIG_MASK + LIFETIME_SPECIFIER + NUM_INSTRUCTIONS + NUM_ADDRESSES)
+        .saturating_add(ADDRESS.saturating_mul(message.static_account_keys().len() as u64))
+        .saturating_add(instructions)
+        .saturating_add(SIGNATURE.saturating_mul(message.num_transaction_signatures()))
+}
+
+/// Size surcharge (lamports) for a transaction: zero unless `enable_tx_v1_8k`
+/// is active and the transaction is a v1 transaction whose billable size
+/// ([`v1_billable_transaction_size`]) exceeds 4096 bytes.
+pub fn large_transaction_size_fee(
+    message: &impl SVMStaticMessage,
+    fee_features: FeeFeatures,
+) -> u64 {
+    if !fee_features.enable_tx_v1_8k || message.version() != TransactionVersion::Number(1) {
+        return 0;
+    }
+    v1_billable_transaction_size(message)
+        .saturating_sub(V1_DEFAULT_MAX_TRANSACTION_SIZE as u64)
+        .saturating_mul(V1_LARGE_TRANSACTION_LAMPORTS_PER_BYTE)
 }
 
 /// Builtin program compute unit costs.
@@ -188,11 +253,13 @@ fn is_vote_transaction(
         .unwrap_or(false)
 }
 
-/// Returns true if `message` receives the vote fee exemption (fee = 0) under the
-/// given `fee_features`.
+/// Returns true if `message` receives the vote fee exemption (no compute-unit or
+/// prioritization fee) under the given `fee_features`.
 ///
-/// This is the same decision `calculate_fee_details` uses to zero a vote
-/// transaction's fee. It is exposed so the banking stage can tell whether a
+/// This is the same decision `calculate_fee_details` uses to waive a vote
+/// transaction's compute-unit and prioritization fee. (An exempt v1 vote over
+/// 4096 bytes still pays the `enable_tx_v1_8k` size surcharge; its exemption
+/// status, and therefore vote admission, is unchanged.) It is exposed so the banking stage can tell whether a
 /// transaction is riding the vote fee exemption versus paying a normal fee.
 pub fn is_vote_fee_exempt(message: &impl SVMStaticMessage, fee_features: FeeFeatures) -> bool {
     is_vote_transaction(
@@ -279,7 +346,9 @@ pub fn calculate_fee(
 /// Calculate detailed fee breakdown for a transaction message.
 ///
 /// Returns `FeeDetails` containing the base fee and prioritization fee.
-/// Vote transactions return zero fees.
+/// Vote transactions pay no compute-unit or prioritization fee; they only pay
+/// the `enable_tx_v1_8k` size surcharge, which is 0 for every transaction of
+/// 4096 bytes or less (so for every honest vote).
 pub fn calculate_fee_details(
     message: &impl SVMStaticMessage,
     lamports_per_signature: u64,
@@ -297,13 +366,22 @@ pub fn calculate_fee_details(
         return FeeDetails::default();
     }
 
+    // enable_tx_v1_8k: v1 bytes above 4096 are part of the base fee (burned /
+    // distributed exactly like the compute-unit part). Computed before the vote
+    // exemption on purpose: the exemption waives the compute-unit fee, not the
+    // size surcharge, so a v1 "vote" padded past 4096 bytes (the vote
+    // instruction decoder tolerates trailing bytes) still pays for its bytes.
+    // Honest votes are far below 4096 bytes and keep paying 0, and with the
+    // gate off the surcharge is 0, so this is a no-op until activation.
+    let size_fee = large_transaction_size_fee(message, fee_features);
+
     if is_vote_transaction(
         message,
         fee_features.validate_fee_vote_transaction_instructions,
         fee_features.require_vote_submission_for_fee_exemption,
     ) {
-        debug!("Vote transaction detected, fee = 0");
-        return FeeDetails::default();
+        debug!("Vote transaction detected, fee = size surcharge {size_fee}");
+        return FeeDetails::new(size_fee, 0);
     }
 
     let compute_units = get_transaction_cost(message);
@@ -313,14 +391,16 @@ pub fn calculate_fee_details(
         // units is still charged.
         base_fee = base_fee.max(MINIMUM_BASE_FEE);
     }
+    base_fee = base_fee.saturating_add(size_fee);
     let fee_details = FeeDetails::new(base_fee, prioritization_fee);
 
     debug!(
-        "Fee: {} (base: {}, priority: {}, CU: {})",
+        "Fee: {} (base: {}, priority: {}, CU: {}, size surcharge: {})",
         fee_details.total_fee(),
         base_fee,
         prioritization_fee,
-        compute_units
+        compute_units,
+        size_fee
     );
 
     fee_details
@@ -507,6 +587,7 @@ mod tests {
             validate_fee_vote_transaction_instructions: enabled,
             enforce_minimum_transaction_fee: false,
             require_vote_submission_for_fee_exemption: false,
+            enable_tx_v1_8k: false,
         }
     }
 
@@ -703,6 +784,7 @@ mod tests {
             validate_fee_vote_transaction_instructions: validate_instructions,
             enforce_minimum_transaction_fee: minimum_fee,
             require_vote_submission_for_fee_exemption: require_submission,
+            enable_tx_v1_8k: false,
         }
     }
 
@@ -897,5 +979,338 @@ mod tests {
             0,
             "TowerSync must remain fee-exempt with the opcode gate active"
         );
+    }
+
+    /// A v1 SanitizedMessage (plus its serialized transaction size) with one
+    /// payer signature and one instruction padded to `data_len` bytes.
+    fn v1_message(
+        data_len: usize,
+        config: solana_message::v1::TransactionConfig,
+    ) -> (SanitizedMessage, usize) {
+        let payer = Keypair::new();
+        let ix = solana_instruction::Instruction::new_with_bytes(
+            Pubkey::new_unique(),
+            &vec![7u8; data_len],
+            vec![solana_instruction::AccountMeta::new(
+                Pubkey::new_unique(),
+                false,
+            )],
+        );
+        let mut message =
+            solana_message::v1::Message::try_compile(&payer.pubkey(), &[ix], Hash::default())
+                .unwrap();
+        message.config = config;
+        let versioned = solana_message::VersionedMessage::V1(message);
+        let tx = solana_transaction::versioned::VersionedTransaction::try_new(
+            versioned.clone(),
+            &[&payer],
+        )
+        .unwrap();
+        let size = wincode::serialized_size(&tx).unwrap() as usize;
+        let sanitized = SanitizedMessage::try_new(
+            solana_message::SanitizedVersionedMessage::try_new(versioned).unwrap(),
+            solana_message::SimpleAddressLoader::Disabled,
+            &ReservedAccountKeys::empty_key_set(),
+        )
+        .unwrap();
+        (sanitized, size)
+    }
+
+    fn fee_features_8k(enable_tx_v1_8k: bool) -> FeeFeatures {
+        FeeFeatures {
+            enable_tx_v1_8k,
+            ..fee_features(true, true, true)
+        }
+    }
+
+    #[test_case(0)]
+    #[test_case(100)]
+    #[test_case(4_000)]
+    #[test_case(8_000)]
+    fn test_v1_billable_transaction_size_matches_wire_size(data_len: usize) {
+        // Without config values the billable size is the exact wire size.
+        let (message, size) = v1_message(data_len, Default::default());
+        assert_eq!(v1_billable_transaction_size(&message), size as u64);
+
+        // Config values are excluded (here: CU limit + priority fee = 12 bytes).
+        let config = solana_message::v1::TransactionConfig {
+            compute_unit_limit: Some(1_000),
+            priority_fee: Some(1),
+            ..Default::default()
+        };
+        let (message, size) = v1_message(data_len, config);
+        assert_eq!(v1_billable_transaction_size(&message), size as u64 - 12);
+    }
+
+    #[test]
+    fn test_large_transaction_size_fee() {
+        let at = |size: usize| {
+            let (probe, probe_size) = v1_message(512, Default::default());
+            let _ = probe;
+            let (message, actual) = v1_message(size - (probe_size - 512), Default::default());
+            assert_eq!(actual, size);
+            message
+        };
+        // gate off: never a surcharge
+        assert_eq!(
+            large_transaction_size_fee(&at(8192), fee_features_8k(false)),
+            0
+        );
+        // gate on
+        assert_eq!(
+            large_transaction_size_fee(&at(4000), fee_features_8k(true)),
+            0
+        );
+        assert_eq!(
+            large_transaction_size_fee(&at(4096), fee_features_8k(true)),
+            0
+        );
+        assert_eq!(
+            large_transaction_size_fee(&at(4097), fee_features_8k(true)),
+            10
+        );
+        assert_eq!(
+            large_transaction_size_fee(&at(8192), fee_features_8k(true)),
+            40_960
+        );
+        // legacy: never a surcharge
+        let payer = Keypair::new();
+        let legacy = new_sanitized_message(Message::new(
+            &[system_instruction::transfer(
+                &payer.pubkey(),
+                &Pubkey::new_unique(),
+                1,
+            )],
+            Some(&payer.pubkey()),
+        ));
+        assert_eq!(
+            large_transaction_size_fee(&legacy, fee_features_8k(true)),
+            0
+        );
+    }
+
+    #[test]
+    fn test_calculate_fee_includes_size_surcharge() {
+        let (message, size) = v1_message(7_000, Default::default());
+        assert!(size > 4096);
+        let off = calculate_fee(&message, 5000, 0, fee_features_8k(false));
+        let on = calculate_fee(&message, 5000, 0, fee_features_8k(true));
+        assert_eq!(on - off, (size as u64 - 4096) * 10);
+        // The surcharge is part of the base fee, not the prioritization fee.
+        let details = calculate_fee_details(&message, 5000, 7, fee_features_8k(true));
+        assert_eq!(details.prioritization_fee(), 7);
+        assert_eq!(details.transaction_fee(), on);
+        // Fee-less banks stay fee-less.
+        assert_eq!(calculate_fee(&message, 0, 0, fee_features_8k(true)), 0);
+    }
+
+    /// Sign and sanitize a v1 message; returns it with its exact serialized
+    /// transaction size and its config-value bytes.
+    fn signed_v1(
+        instructions: &[solana_instruction::Instruction],
+        signers: &[&Keypair],
+        config: solana_message::v1::TransactionConfig,
+    ) -> (SanitizedMessage, u64, u64) {
+        let message = solana_message::v1::Message::try_compile_with_config(
+            &signers[0].pubkey(),
+            instructions,
+            Hash::new_from_array([3u8; 32]),
+            config,
+        )
+        .unwrap();
+        let num_signatures = u64::from(message.header.num_required_signatures);
+        let message_size = message.size() as u64;
+        let config_size = message.config.size() as u64;
+        let versioned = solana_message::VersionedMessage::V1(message);
+        let tx = solana_transaction::versioned::VersionedTransaction::try_new(
+            versioned.clone(),
+            signers,
+        )
+        .unwrap();
+        let wire = wincode::serialized_size(&tx).unwrap();
+        // Two independent oracles for the wire size agree.
+        assert_eq!(wire, 1 + message_size + 64 * num_signatures);
+        let sanitized = SanitizedMessage::try_new(
+            solana_message::SanitizedVersionedMessage::try_new(versioned).unwrap(),
+            solana_message::SimpleAddressLoader::Disabled,
+            &ReservedAccountKeys::empty_key_set(),
+        )
+        .unwrap();
+        (sanitized, wire, config_size)
+    }
+
+    fn full_config() -> solana_message::v1::TransactionConfig {
+        solana_message::v1::TransactionConfig {
+            priority_fee: Some(1_000),
+            compute_unit_limit: Some(200_000),
+            loaded_accounts_data_size_limit: Some(64 * 1024),
+            heap_size: Some(64 * 1024),
+        }
+    }
+
+    // F-6: billable size == wire size - config bytes for richer v1 shapes.
+    #[test_case(false; "no_config")]
+    #[test_case(true; "full_config")]
+    fn test_v1_billable_size_max_signers(with_config: bool) {
+        // 12 signers (v1::MAX_SIGNATURES), each moving lamports.
+        let signers: Vec<Keypair> = (0..solana_message::v1::MAX_SIGNATURES)
+            .map(|_| Keypair::new())
+            .collect();
+        let refs: Vec<&Keypair> = signers.iter().collect();
+        let dest = Pubkey::new_unique();
+        let ixs: Vec<_> = signers
+            .iter()
+            .map(|k| system_instruction::transfer(&k.pubkey(), &dest, 1))
+            .collect();
+        let config = if with_config {
+            full_config()
+        } else {
+            Default::default()
+        };
+        let (message, wire, config_size) = signed_v1(&ixs, &refs, config);
+        assert_eq!(message.num_transaction_signatures(), 12);
+        assert_eq!(config_size, if with_config { 20 } else { 0 });
+        assert_eq!(v1_billable_transaction_size(&message), wire - config_size);
+    }
+
+    #[test_case(false; "no_config")]
+    #[test_case(true; "full_config")]
+    fn test_v1_billable_size_max_instructions(with_config: bool) {
+        // 64 instructions (v1::MAX_INSTRUCTIONS) across several programs, with
+        // varying account counts and data lengths, adding up to ~8 KiB.
+        let payer = Keypair::new();
+        let programs: Vec<Pubkey> = (0..4).map(|_| Pubkey::new_unique()).collect();
+        let accounts: Vec<Pubkey> = (0..8).map(|_| Pubkey::new_unique()).collect();
+        let ixs: Vec<_> = (0..usize::from(solana_message::v1::MAX_INSTRUCTIONS))
+            .map(|i| {
+                solana_instruction::Instruction::new_with_bytes(
+                    programs[i % programs.len()],
+                    &vec![i as u8; 60 + i % 37],
+                    accounts
+                        .iter()
+                        .take(i % (accounts.len() + 1))
+                        .map(|a| solana_instruction::AccountMeta::new_readonly(*a, false))
+                        .collect(),
+                )
+            })
+            .collect();
+        let config = if with_config {
+            full_config()
+        } else {
+            Default::default()
+        };
+        let (message, wire, config_size) = signed_v1(&ixs, &[&payer], config);
+        assert_eq!(message.instructions().len(), 64);
+        assert!(wire > 4096, "{wire}");
+        assert_eq!(v1_billable_transaction_size(&message), wire - config_size);
+        // and the surcharge is priced off exactly that size
+        assert_eq!(
+            large_transaction_size_fee(&message, fee_features_8k(true)),
+            (wire - config_size - 4096) * 10
+        );
+    }
+
+    #[test_case(false; "no_config")]
+    #[test_case(true; "full_config")]
+    fn test_v1_billable_size_max_addresses(with_config: bool) {
+        // 64 addresses (v1::MAX_ADDRESSES): payer + program + 62 accounts, all
+        // referenced by one instruction, plus a second instruction reusing them.
+        let payer = Keypair::new();
+        let program = Pubkey::new_unique();
+        let metas: Vec<_> = (0..62)
+            .map(|i| {
+                if i % 2 == 0 {
+                    solana_instruction::AccountMeta::new(Pubkey::new_unique(), false)
+                } else {
+                    solana_instruction::AccountMeta::new_readonly(Pubkey::new_unique(), false)
+                }
+            })
+            .collect();
+        let ixs = vec![
+            solana_instruction::Instruction::new_with_bytes(program, &[1u8; 3_000], metas.clone()),
+            solana_instruction::Instruction::new_with_bytes(
+                program,
+                &[2u8; 10],
+                metas[..5].to_vec(),
+            ),
+        ];
+        let config = if with_config {
+            full_config()
+        } else {
+            Default::default()
+        };
+        let (message, wire, config_size) = signed_v1(&ixs, &[&payer], config);
+        assert_eq!(
+            message.account_keys().len(),
+            usize::from(solana_message::v1::MAX_ADDRESSES)
+        );
+        assert_eq!(v1_billable_transaction_size(&message), wire - config_size);
+    }
+
+    /// A v1 transaction whose only instruction is a genuine simple vote with
+    /// `padding` trailing bytes appended to the instruction data.
+    fn padded_v1_vote(padding: usize) -> (SanitizedMessage, u64) {
+        let vote_account = Keypair::new();
+        let authorized_voter = Keypair::new();
+        let mut ix = vote_instruction::vote(
+            &vote_account.pubkey(),
+            &authorized_voter.pubkey(),
+            Vote::new(vec![1, 2, 3], Hash::default()),
+        );
+        ix.data.extend(std::iter::repeat_n(0u8, padding));
+        let (message, wire, config_size) =
+            signed_v1(&[ix], &[&authorized_voter], Default::default());
+        assert_eq!(config_size, 0);
+        (message, wire)
+    }
+
+    // F-2: the vote fee exemption waives the compute-unit fee, not the
+    // enable_tx_v1_8k size surcharge.
+    #[test]
+    fn test_padded_v1_vote_pays_size_surcharge() {
+        let (probe, probe_wire) = padded_v1_vote(0);
+        assert!(probe_wire < 1232);
+        let (vote_8k, wire) = padded_v1_vote(8192 - probe_wire as usize);
+        assert_eq!(wire, 8192);
+
+        for features in [fee_features_8k(true), fee_features_8k(false)] {
+            // Both still qualify for the vote exemption (the decoder tolerates
+            // trailing bytes), so exemption status / vote admission is unchanged.
+            assert!(is_vote_fee_exempt(&probe, features));
+            assert!(is_vote_fee_exempt(&vote_8k, features));
+            // An honest small vote pays 0 either way.
+            assert_eq!(calculate_fee(&probe, 5000, 0, features), 0);
+            assert_eq!(
+                calculate_fee_details(&probe, 5000, 0, features),
+                FeeDetails::default()
+            );
+        }
+
+        // Gate on: the padded vote pays exactly the size surcharge (8192 - 4096
+        // bytes x 10 lamports), as base fee, and no prioritization fee.
+        let details = calculate_fee_details(&vote_8k, 5000, 99, fee_features_8k(true));
+        assert_eq!(details.transaction_fee(), 40_960);
+        assert_eq!(details.prioritization_fee(), 0);
+        assert_eq!(
+            calculate_fee(&vote_8k, 5000, 0, fee_features_8k(true)),
+            40_960
+        );
+
+        // Gate off: unchanged from before (0). Such a transaction cannot pass the
+        // 4096-byte limit with the gate off anyway.
+        assert_eq!(
+            calculate_fee_details(&vote_8k, 5000, 99, fee_features_8k(false)),
+            FeeDetails::default()
+        );
+
+        // A vote padded just past 4096 bytes pays per byte above 4096.
+        let (vote_4097, wire) = padded_v1_vote(4097 - probe_wire as usize);
+        assert_eq!(wire, 4097);
+        assert_eq!(
+            calculate_fee(&vote_4097, 5000, 0, fee_features_8k(true)),
+            10
+        );
+        // Fee-less banks stay fee-less.
+        assert_eq!(calculate_fee(&vote_8k, 0, 0, fee_features_8k(true)), 0);
     }
 }
