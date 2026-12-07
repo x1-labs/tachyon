@@ -322,7 +322,11 @@ impl SigVerifyWorkerPool {
         verified_vote_sender: &Sender<GossipVerifiedVoteBatch>,
     ) -> bool {
         // Gossip votes are legacy Transaction values, not tx-v1 packets.
-        sigverify::ed25519_verify_serial(&mut work.batch, true, Default::default());
+        sigverify::ed25519_verify_serial(
+            &mut work.batch,
+            true,
+            sigverify::SigverifyFeatures::default(),
+        );
 
         if let Err(err) = verified_vote_sender.send(GossipVerifiedVoteBatch {
             transaction: work.transaction,
