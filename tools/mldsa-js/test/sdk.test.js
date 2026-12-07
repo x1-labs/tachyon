@@ -279,6 +279,7 @@ test('inline vault transfer tx is byte-identical to Rust mldsa-cli', async () =>
     vaultData: vaultAccountData({ pk: kp.publicKey, cid: clusterIdFn('x1-localnet') }),
     vault: kp.vaultAddress().address,
     nonce: 7n,
+    currentSlot: 900n,
     validUntilSlot: 1000n,
     action,
     recentBlockhash: BLOCKHASH,
@@ -419,7 +420,7 @@ test('N-2: vault and native derivations are ML-DSA-44 only', async () => {
   // Raw helper for vectors keeps working for any input.
   assert.equal(typeof nativeAddressGrindUnchecked(65, k65.publicKey).address, 'string');
   const payer = new Uint8Array(32).fill(1);
-  const args = { payer, validUntilSlot: 1000n, cluster: 'x1-localnet', vaultData: vaultAccountData({ pk: k44.publicKey, cid: (await import('../src/index.js')).clusterId('x1-localnet') }),
+  const args = { payer, currentSlot: 900n, validUntilSlot: 1000n, cluster: 'x1-localnet', vaultData: vaultAccountData({ pk: k44.publicKey, cid: (await import('../src/index.js')).clusterId('x1-localnet') }),
     vault: k44.vaultAddress().address, nonce: 0n, recentBlockhash: BLOCKHASH,
     action: { type: 'Transfer', destination: bs58encode(new Uint8Array(32).fill(3)), lamports: 1n } };
   assert.throws(() => buildVaultActionTx({ ...args, keypair: k65 }), /ML-DSA-44 keys only/);
@@ -523,7 +524,7 @@ test('F-1: vault signing derives the cluster id locally and refuses a mismatch',
   assert.throws(() => signingClusterId(main, 'x1-testnet'), /refusing to sign.*"x1-mainnet"/);
   assert.throws(() => signingClusterId(vaultAccountData({ pk: kp.publicKey, cid: new Uint8Array(32).fill(7) }), 'x1-localnet'), /<unknown name>/);
   assert.throws(() => signingClusterId(local), TypeError);
-  const base = { payer, keypair: kp, vault, validUntilSlot: 1000n, recentBlockhash: BLOCKHASH,
+  const base = { payer, keypair: kp, vault, currentSlot: 900n, validUntilSlot: 1000n, recentBlockhash: BLOCKHASH,
     action: { type: 'Transfer', destination: bs58encode(new Uint8Array(32).fill(3)), lamports: 1n } };
   // A hostile RPC serving the mainnet vault to a wallet that means testnet: no signature is produced.
   assert.throws(() => buildVaultActionTx({ ...base, cluster: 'x1-testnet', vaultData: main }), /refusing to sign/);
@@ -543,7 +544,7 @@ test('F-4: hybrid-policy vault needs its co-signer', async () => {
   const h = new Uint8Array(32).fill(4);
   const hPub = ed25519.getPublicKey(h);
   const data = vaultAccountData({ pk: kp.publicKey, cid: cidOf('x1-localnet'), policy: 1, hybrid: hPub });
-  const base = { payer, keypair: kp, cluster: 'x1-localnet', vaultData: data, vault: kp.vaultAddress().address, validUntilSlot: 1000n, recentBlockhash: BLOCKHASH,
+  const base = { payer, keypair: kp, cluster: 'x1-localnet', vaultData: data, vault: kp.vaultAddress().address, currentSlot: 900n, validUntilSlot: 1000n, recentBlockhash: BLOCKHASH,
     action: { type: 'Transfer', destination: bs58encode(new Uint8Array(32).fill(3)), lamports: 1n } };
   assert.throws(() => buildVaultActionTx(base), /policy is hybrid/);
   assert.throws(() => buildVaultActionTx({ ...base, hybrid: [new Uint8Array(32).fill(5)] }), /not the vault's hybrid co-signer/);
@@ -570,10 +571,23 @@ test('round 5: validity window, expectNonce, policy 0 key, transfer to self (Fab
   assert.throws(() => buildVaultActionTx({ ...base, currentSlot: slot, validUntilSlot: slot - 1n }), /not within/);
   // Hostile RPC reporting 2^63 as the slot: an independent bound refuses.
   assert.throws(() => buildVaultActionTx({ ...base, currentSlot: 2n ** 63n, validUntilSlot: 2n ** 63n + 150n, maxValidUntilSlot: 5_000_000n }), /exceeds maxValidUntilSlot/);
-  assert.throws(() => buildVaultActionTx({ ...base, validUntilSlot: 1150n, expectNonce: 9n }), /nonce 3/);
-  assert.ok(buildVaultActionTx({ ...base, validUntilSlot: 1150n, expectNonce: 3 }).size > 0);
+  assert.throws(() => buildVaultActionTx({ ...base, currentSlot: slot, validUntilSlot: 1150n, expectNonce: 9n }), /nonce 3/);
+  assert.ok(buildVaultActionTx({ ...base, currentSlot: slot, validUntilSlot: 1150n, expectNonce: 3 }).size > 0);
   // F-3
   assert.throws(() => vaultSignedMessage(CID, vault, 0n, 1n, { type: 'SetPolicy', policy: 0, hybridEd25519: bs58encode(new Uint8Array(32).fill(2)) }), /zero hybridEd25519/);
   assert.throws(() => vaultSignedMessage(CID, vault, 0n, 1n, { type: 'Transfer', destination: vault, lamports: 1n }), /vault itself/);
-  assert.throws(() => buildVaultActionTx({ ...base, validUntilSlot: 1150n, action: { type: 'Transfer', destination: vault, lamports: 1n } }), /vault itself/);
+  assert.throws(() => buildVaultActionTx({ ...base, currentSlot: slot, validUntilSlot: 1150n, action: { type: 'Transfer', destination: vault, lamports: 1n } }), /vault itself/);
+});
+
+test('round 6: the JS validity-window check is on by default (Fable r4 F-3)', async () => {
+  const { buildVaultActionTx, clusterId: cidOf } = await import('../src/index.js');
+  const kp = new MlDsaKeypair(44, SEED);
+  const base = { payer, keypair: kp, cluster: 'x1-localnet', vault: kp.vaultAddress().address, recentBlockhash: BLOCKHASH,
+    vaultData: vaultAccountData({ pk: kp.publicKey, cid: cidOf('x1-localnet') }),
+    action: { type: 'Transfer', destination: bs58encode(new Uint8Array(32).fill(3)), lamports: 1n } };
+  assert.throws(() => buildVaultActionTx({ ...base, validUntilSlot: 1n }), /needs currentSlot/);
+  assert.throws(() => buildVaultActionTx({ ...base, currentSlot: 1000n, validUntilSlot: 1n }), /not within/);
+  // Explicit opt-out (e.g. to exercise the program's Expired path in a test).
+  assert.ok(buildVaultActionTx({ ...base, uncheckedValidity: true, validUntilSlot: 1n }).size > 0);
+  assert.ok(buildVaultActionTx({ ...base, currentSlot: 1000n, validUntilSlot: 1150n }).size > 0);
 });

@@ -923,16 +923,22 @@ export function vaultInstruction({ feePayer, vault, action, validUntilSlot, sign
  * lacks its co-signer. `nonce` defaults to the account's. `validUntilSlot`
  * (required) is the last slot the action may execute at: use
  * `(await rpc.getSlot()) + BigInt(DEFAULT_VALID_FOR_SLOTS)` (getSlot returns a
- * BigInt). Pass `currentSlot` (the slot you based it on) to have the window
- * checked like the program does, and `maxValidUntilSlot` / `expectNonce` if
- * you know bounds independently of the RPC (which reports both the slot and
- * the nonce). `hybrid` are Ed25519
+ * BigInt). `currentSlot` (the slot you based it on) is required and the window
+ * is checked like the program does (currentSlot <= validUntilSlot <=
+ * currentSlot + MAX_VALIDITY_SLOTS); opting out needs `uncheckedValidity:
+ * true`. The slot and nonce normally come from the RPC, so a lying node can
+ * still shift the window (not lengthen it past the cap) or pick a future
+ * nonce: pass `maxValidUntilSlot` / `expectNonce` if you know bounds
+ * independently. `hybrid` are Ed25519
  * seeds/keypairs that co-sign (hybrid policy / SetPolicy). After a RotateKey,
  * the first action signed by the new key (usually `{ type: 'Cancel' }`)
  * confirms the rotation.
  */
-export function buildVaultActionTx({ payer, keypair, cluster, vaultData, vault, nonce, validUntilSlot, currentSlot, maxValidUntilSlot, expectNonce, action, hybrid = [], recentBlockhash, config = VAULT_V1_CONFIG, ...rest }) {
+export function buildVaultActionTx({ payer, keypair, cluster, vaultData, vault, nonce, validUntilSlot, currentSlot, uncheckedValidity = false, maxValidUntilSlot, expectNonce, action, hybrid = [], recentBlockhash, config = VAULT_V1_CONFIG, ...rest }) {
   if (validUntilSlot == null) throw new TypeError('buildVaultActionTx needs validUntilSlot (e.g. (await rpc.getSlot()) + BigInt(DEFAULT_VALID_FOR_SLOTS))');
+  if (currentSlot == null && !uncheckedValidity) {
+    throw new TypeError('buildVaultActionTx needs currentSlot (the slot validUntilSlot is based on) to check the validity window; pass uncheckedValidity: true to skip the check');
+  }
   if (currentSlot != null && !validityWindowOk(currentSlot, validUntilSlot)) {
     throw new Error(`refusing to sign: validUntilSlot ${validUntilSlot} is not within [${currentSlot}, ${currentSlot} + ${MAX_VALIDITY_SLOTS}]`);
   }

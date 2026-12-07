@@ -199,8 +199,10 @@ export declare function buildVaultActionTx(o: {
   payer: Uint8Array; keypair: MlDsaKeypair; vault: Address; nonce?: bigint | number; action: VaultAction;
   /** Last slot the action may execute at, e.g. (await rpc.getSlot()) + BigInt(DEFAULT_VALID_FOR_SLOTS); at most currentSlot + MAX_VALIDITY_SLOTS. */
   validUntilSlot: bigint | number;
-  /** Slot validUntilSlot was based on; if given, the program's window rule is checked. */
+  /** Slot validUntilSlot was based on; the program's window rule is checked. Required unless uncheckedValidity. */
   currentSlot?: bigint | number;
+  /** Explicit opt-out of the client-side window check (the program's cap still applies). */
+  uncheckedValidity?: boolean;
   /** Independent upper bound for validUntilSlot (the RPC reports the slot). */
   maxValidUntilSlot?: bigint | number;
   /** Refuse unless the account's nonce is this (the RPC reports the nonce). */

@@ -56,7 +56,8 @@ one signs an inline-mode action. You pass `cluster` (the name of the cluster you
 (`await rpc.getAccountData(vault)`); it refuses if the account belongs to another cluster, if the key is not the
 vault's, or if a hybrid-policy vault lacks its co-signer. `nonce` defaults to the account's; `validUntilSlot` is
 required (`(await rpc.getSlot()) + BigInt(DEFAULT_VALID_FOR_SLOTS)`; at most `MAX_VALIDITY_SLOTS` = 216000 ahead, the
-program's cap, Custom 19). Pass `currentSlot` to have that window checked, and `maxValidUntilSlot` / `expectNonce` if you
+program's cap, Custom 19). `currentSlot` (the slot it is based on) is required and the window is checked (opt out
+only with `uncheckedValidity: true`); and `maxValidUntilSlot` / `expectNonce` if you
 know them independently: **the RPC reports both the slot and the nonce**, so a hostile node can shift the window (not
 lengthen it past the cap) or have you sign for a future nonce; `{ type: 'Cancel' }` voids such a signature. `{ type: 'Cancel' }` consumes the nonce (voids
 an outstanding signature). Rotation is two-step: after `RotateKey` and the two `Prepare` txs, the first action signed

@@ -6,7 +6,8 @@
 #
 # create+fund -> transfer -> replay (stale nonce, must fail) -> tampered sig
 # (must fail) -> wrong --cluster (refused before signing) -> expired
-# valid_until_slot (Custom 15) -> cancel -> rotate -> prepare -> confirm the
+# valid_until_slot (refused by the client; with the hidden test-only
+# --unsafe-skip-validity-check: Custom 15 on chain) -> cancel -> rotate -> prepare -> confirm the
 # rotation (cancel signed by the new key) -> transfer with the new key (the
 # old key is refused). Appends JSON lines to OUT_DIR/results.jsonl
 # and exits 1 if any outcome differs from the expected one. Keys:
@@ -57,7 +58,10 @@ run vault-transfer          ok      vault transfer "${CL[@]}" --key "$K/vault-ke
 run vault-transfer-replay   custom:5 vault transfer "${CL[@]}" --key "$K/vault-key.json" --to "$DEST" --lamports 100000000 --nonce 0
 run vault-transfer-tampered custom:5 vault transfer "${CL[@]}" --key "$K/vault-key.json" --to "$DEST" --lamports 100000000 --tamper
 run vault-wrong-cluster     "error:refusing to sign" vault transfer --cluster x1-mainnet --key "$K/vault-key.json" --to "$DEST" --lamports 100000000
-run vault-transfer-expired  custom:15 vault transfer "${CL[@]}" --key "$K/vault-key.json" --to "$DEST" --lamports 100000000 --valid-until-slot 1
+# An expired valid_until_slot is refused by the client before signing; the
+# hidden test-only override signs it anyway so the program's Expired check runs.
+run vault-transfer-expired-refused "error:refusing to sign: valid_until_slot 1" vault transfer "${CL[@]}" --key "$K/vault-key.json" --to "$DEST" --lamports 100000000 --valid-until-slot 1
+run vault-transfer-expired  custom:15 vault transfer "${CL[@]}" --key "$K/vault-key.json" --to "$DEST" --lamports 100000000 --valid-until-slot 1 --unsafe-skip-validity-check
 run vault-cancel            ok      vault cancel "${CL[@]}" --key "$K/vault-key.json"
 run vault-rotate            ok      vault rotate "${CL[@]}" --key "$K/vault-key.json" --new-key "$K/vault-key2.json"
 prep vault-prepare-after-rotate --key "$K/vault-key2.json" --vault "$VAULT"

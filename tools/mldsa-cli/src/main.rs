@@ -377,6 +377,12 @@ struct VaultTxArgs {
     /// Refuse to sign unless the vault's nonce (as reported by the RPC) is this.
     #[arg(long)]
     expect_nonce: Option<u64>,
+    /// TEST ONLY: sign an explicit --valid-until-slot even if it is outside
+    /// [slot, slot + 216000] (exercises the program's Expired / ValidityTooLong
+    /// checks; such a transaction cannot succeed). --max-valid-until-slot
+    /// still applies.
+    #[arg(long, hide = true, requires = "valid_until_slot")]
+    unsafe_skip_validity_check: bool,
     /// Cluster you intend to sign for (the name the vault program was built
     /// with, e.g. x1-mainnet). The signed cluster id is derived from it, and
     /// the CLI refuses to sign if the vault account belongs to another
@@ -824,6 +830,7 @@ fn valid_until(
     explicit: Option<u64>,
     valid_for: u64,
     max_until: Option<u64>,
+    skip_window: bool,
 ) -> Result<u64> {
     let slot = client.get_slot().context("getSlot")?;
     let vu = match explicit {
@@ -838,7 +845,7 @@ fn valid_until(
                 .ok_or_else(|| anyhow!("valid_until_slot overflows (RPC slot {slot})"))?
         }
     };
-    check_window(Some(slot), vu, max_until)?;
+    check_window(Some(slot), vu, max_until, skip_window)?;
     eprintln!(
         "signature valid until slot {vu} (RPC slot {slot} + {}); the slot and nonce come from the RPC",
         vu.saturating_sub(slot)
@@ -846,13 +853,24 @@ fn valid_until(
     Ok(vu)
 }
 
-/// The window checks shared by the online and offline paths.
+/// The window checks shared by the online and offline paths. `skip_window`
+/// (hidden test-only flag) turns the `[slot, slot + MAX]` rule into a warning;
+/// the explicit `max_until` bound is always enforced.
 fn check_window(
     rpc_slot: Option<u64>,
     valid_until_slot: u64,
     max_until: Option<u64>,
+    skip_window: bool,
 ) -> Result<()> {
-    if let Some(slot) = rpc_slot {
+    if let Some(slot) = rpc_slot.filter(|_| skip_window) {
+        if !vault::validity_window_ok(slot, valid_until_slot) {
+            eprintln!(
+                "WARNING (--unsafe-skip-validity-check): signing valid_until_slot {valid_until_slot} \
+                 outside [{slot}, {slot} + {}]; the program will reject it",
+                vault::MAX_VALIDITY_SLOTS
+            );
+        }
+    } else if let Some(slot) = rpc_slot {
         ensure!(
             vault::validity_window_ok(slot, valid_until_slot),
             "refusing to sign: valid_until_slot {valid_until_slot} is not within [{slot}, {slot} + {}] \
@@ -1018,6 +1036,7 @@ fn vault_action(
         va.valid_until_slot,
         va.valid_for_slots,
         va.max_valid_until_slot,
+        va.unsafe_skip_validity_check,
     )?;
     let message =
         vault::vault_signed_message(&cluster_id, &vault, nonce, valid_until_slot, &action);
@@ -1149,6 +1168,7 @@ fn vault_cmd(cmd: VaultCmd) -> Result<()> {
                         valid_until_slot,
                         valid_for_slots,
                         max_valid_until_slot,
+                        false,
                     )?;
                     (cid, Some(nonce.unwrap_or(state.nonce)), Some(vu))
                 }
@@ -1160,7 +1180,7 @@ fn vault_cmd(cmd: VaultCmd) -> Result<()> {
             let valid_until_slot = valid_until_slot
                 .ok_or_else(|| anyhow!("--valid-until-slot is required without --url"))?;
             // Offline there is no current slot; only the explicit bound applies.
-            check_window(None, valid_until_slot, max_valid_until_slot)?;
+            check_window(None, valid_until_slot, max_valid_until_slot, false)?;
             let m = vault::vault_signed_message(&cid, &pda, nonce, valid_until_slot, &action);
             println!("{}", hex::encode(m));
         }
@@ -1384,14 +1404,20 @@ mod tests {
 
     #[test]
     fn window_and_nonce_checks() {
-        assert!(check_window(Some(100), 250, None).is_ok());
-        assert!(check_window(Some(100), 99, None).is_err());
-        assert!(check_window(Some(100), 100 + 216_001, None).is_err());
+        assert!(check_window(Some(100), 250, None, false).is_ok());
+        assert!(check_window(Some(100), 99, None, false).is_err());
+        assert!(check_window(Some(100), 100 + 216_001, None, false).is_err());
         // Hostile RPC reporting 2^63: an independent bound still refuses.
-        assert!(check_window(Some(1 << 63), (1 << 63) + 150, None).is_ok());
-        assert!(check_window(Some(1 << 63), (1 << 63) + 150, Some(5_000_000)).is_err());
-        assert!(check_window(None, 9, Some(9)).is_ok());
-        assert!(check_window(None, 10, Some(9)).is_err());
+        assert!(check_window(Some(1 << 63), (1 << 63) + 150, None, false).is_ok());
+        assert!(check_window(Some(1 << 63), (1 << 63) + 150, Some(5_000_000), false).is_err());
+        assert!(check_window(None, 9, Some(9), false).is_ok());
+        assert!(check_window(None, 10, Some(9), false).is_err());
+        // Hidden test-only override (round 6): the window rule becomes a
+        // warning, the explicit bound still applies.
+        assert!(check_window(Some(1000), 1, None, true).is_ok());
+        assert!(check_window(Some(1000), 1000 + 216_001, None, true).is_ok());
+        assert!(check_window(Some(1000), 1, Some(0), true).is_err());
+        assert!(check_window(Some(1000), 1, None, false).is_err());
         assert!(check_nonce(None, 9).is_ok());
         assert!(check_nonce(Some(3), 3).is_ok());
         assert!(check_nonce(Some(3), 9).is_err());

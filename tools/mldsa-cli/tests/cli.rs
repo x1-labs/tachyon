@@ -317,3 +317,36 @@ fn round5_client_checks() {
     ]);
     assert!(!ok && err.contains("--cluster NAME is required"), "{err}");
 }
+
+#[test]
+fn unsafe_skip_validity_check_is_hidden_and_needs_an_explicit_slot() {
+    let (ok, help, _) = cli(&["vault", "transfer", "--help"]);
+    assert!(ok);
+    assert!(
+        !help.contains("unsafe-skip-validity-check"),
+        "test-only flag must be hidden"
+    );
+    assert!(help.contains("--max-valid-until-slot"));
+    let dir = tempfile::tempdir().unwrap();
+    let k = keygen(dir.path(), "k.json", "44");
+    let payer = dir.path().join("payer.json");
+    assert!(cli(&["ed25519-keygen", "--out", payer.to_str().unwrap()]).0);
+    // Rejected by clap before any RPC access: the override only applies to an
+    // explicit --valid-until-slot.
+    let (ok, _, err) = cli(&[
+        "vault",
+        "transfer",
+        "--url",
+        "http://127.0.0.1:1",
+        "--payer",
+        payer.to_str().unwrap(),
+        "--key",
+        &k,
+        "--to",
+        "11111111111111111111111111111112",
+        "--lamports",
+        "1",
+        "--unsafe-skip-validity-check",
+    ]);
+    assert!(!ok && err.contains("--valid-until-slot"), "{err}");
+}
