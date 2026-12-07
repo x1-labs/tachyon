@@ -7,6 +7,11 @@ replay, `Bank::verify_transaction`, RPC), the fee model, the cost model and
 `getFeeForMessage`, and the tooling (`x1-mldsa-account` builder and smoke
 example, `mldsa-cli`, `mldsa-js`).
 
+ML-DSA-87 is the **default level of the tooling**: `MlDsaAccountKeypair::from_seed` in the Rust SDK,
+`DEFAULT_PARAMETER_SET = 87` in `mldsa-js`, `mldsa-cli keygen` / `verify --param` and the wallet API all
+default to 87. ML-DSA-44 is an explicit option (`from_seed_44`, `new MlDsaKeypair(44, seed)`,
+`--param 44`).
+
 Everything is behind a new feature gate:
 
 | gate | id |
@@ -18,7 +23,9 @@ the public key is committed. The team rotates it like the other X1 gate keys
 before any public release (see `rollout.md`).
 
 A native ML-DSA-87 transaction is larger than 4,096 bytes, so it also needs
-`enable_tx_v1_8k`.
+`enable_tx_v1_8k`. v1 messages are priced under the X1 v1 fee rules once
+`enable_x1_tx_v1_fees` (or an ML-DSA fee gate) is active. The full gate table
+with ids is in `rollout.md`.
 
 ML-DSA-44 is byte-for-byte unchanged in addresses, wire format, signing
 payload, prices and test vectors. ML-DSA-65 is unchanged in the precompile
@@ -92,7 +99,7 @@ These negative cross-level tests exist:
 | object | `enable_mldsa_87` off | on |
 |---|---|---|
 | Precompile record with parameter set 87 | instruction fails (`InvalidDataOffsets`); **a change from #62, which accepted it** | verified |
-| `sol_mldsa_verify` level 87 | returns `InvalidParameterSet` (1) after base + variable cost; **a change from #66, which verified it** | verified, plus 24,000 CU |
+| `sol_mldsa_verify` level 87 | returns `InvalidParameterSet` (1) after base + variable cost, before any length check; **a change from #66, which verified it** | verified, plus 24,000 CU |
 | Registered key, verify-example `Register` level 87 | `Custom(1)` (the program probes the syscall, for level 87 only) | registered |
 | Native signer slot with tag 3 | sigverify drops it; bank / replay `SignatureFailure` (no fee); RPC `InvalidParams` "transaction has a native ML-DSA-87 signer but feature enable_mldsa_87 (…) is not active" | verified |
 | Auth instruction with a scheme-3 entry | instruction fails (`InvalidInstructionDataSize`) | structure re-checked |
@@ -106,12 +113,12 @@ pricing stays exactly as before.
 rejects it until `enable_mldsa_87` is active, because the owner asked for
 ML-DSA-87 behind a new gate.
 
-- A cluster with `enable_mldsa_precompile` or `enable_mldsa_verify_syscall`
-  active, running a mix of binaries with and without this change, would
-  therefore fork on a level-87 instruction.
-- The release rule in `rollout.md` rules this out: #70 ships together
-  with #62/#66/#67, and those gates stay inactive until every validator runs
-  it.
+- Every ML-DSA gate, including `enable_mldsa_precompile`,
+  `enable_mldsa_verify_syscall` and `enable_mldsa_87`, has a new id in the
+  combined release, so a gate activated under an id of #62 or #66 can never
+  select this behavior, and no gate changes meaning in place.
+- The release rule in `rollout.md` still applies: no gate is activated on
+  any cluster until every validator runs the combined release.
 - Tests pin the gate-off rejection: `precompiles` `test_mldsa_87_feature_gate`,
   `syscalls` `test_syscall_mldsa_verify_87_gate`, and the bank test
   `test_mldsa_verify_syscall_mldsa_87` (v0 and v3).
@@ -217,8 +224,6 @@ lamports, with no surcharge (4,000 bytes).
 | native ML-DSA-87 + Ed25519 co-signer (hybrid; 7,583 in the e2e run, 7,601 in the `mldsa-account` test) | 7,583–7,601 | too large | fits |
 | ML-DSA-87 precompile verify (7,275 B instruction data, one Ed25519 payer) | 7,457 | too large | fits |
 | `sol_mldsa_verify` level 87 (signature + 32-byte message, key in account) | 4,875 | too large | fits |
-| ML-DSA-87 vault Transfer / Cancel / RotateKey, inline signature (syscall build) | 4,894 / 4,853 / 7,446 | too large | fits |
-| ML-DSA-87 vault Transfer, precompile mode | 7,717 | too large | fits |
 
 With `enable_tx_v1_8k` off, every ML-DSA-87 transaction above is rejected as
 too large (`SanitizeFailure` at the bank, dropped at sigverify, RPC "too
@@ -231,8 +236,11 @@ These boundaries are tested:
 
 ## Block byte cap
 
-`MAX_BLOCK_TX_BYTES` (16 MiB, active with `enable_tx_v1_8k`) bounds the
-bytes per block. `cost_tracker::test_block_tx_bytes_limit_mldsa_87_block`
+`MAX_BLOCK_TX_BYTES` (16 MiB) bounds the v1 bytes per block. It applies from
+`enable_tx_v1` (and therefore also with `enable_tx_v1_8k`) and counts only the
+wire size of v1 transactions; legacy and v0 transactions count 0, so replay of
+blocks that were valid before is unaffected.
+`cost_tracker::test_block_tx_bytes_limit_mldsa_87_block`
 checks it with real ML-DSA-87 transfers:
 
 - **Byte budget alone:** 2,237 transfers fit and the next one gets
@@ -244,8 +252,13 @@ checks it with real ML-DSA-87 transfers:
 
 ## Known limits
 
-- There is one ML-DSA signer per transaction (unchanged). A transaction with
-  an ML-DSA-87 signer cannot also carry a second native ML-DSA signer.
+- There is one ML-DSA signer per transaction (unchanged,
+  `MAX_AUTH_ENTRIES = 1`). A transaction with an ML-DSA-87 signer cannot also
+  carry a second native ML-DSA signer.
+- Re-signing protection is the same at both levels: a processed native
+  ML-DSA transaction is keyed on its signing payload in the status cache, so
+  a re-signed copy is rejected `AlreadyProcessed`. The SDKs sign
+  deterministically; wallets resend the same signed bytes and never re-sign.
 - ML-DSA-65 native accounts are not supported. Tag 2 is reserved.
 - `enable_mldsa_87` gates all three entry points (precompile, syscall,
   native) together. They cannot be activated separately.

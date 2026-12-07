@@ -6,18 +6,18 @@
 | Program id | `MLDSASigVerify11111111111111111111111111111` |
 | Feature gates | `enable_mldsa_precompile` = `5TBRDATkPMEhjpmD3RLsbnCwkKtFmg5Z4rFzktoZNXSP`; parameter set 87 also `enable_mldsa_87` = `GzxqSKRLMNGVr9CL3ZezfJBoskgeQrmoQLEMx4Na8yVB` |
 | Algorithm | Pure ML-DSA (`ML-DSA.Verify`, FIPS 204 Algorithm 3), ML-DSA-44 / 65 / 87, context 0..=255 bytes |
-| Verifier | `x1-mldsa-verify`: AWS-LC (`aws-lc-sys =0.47.0`) on x86_64, RustCrypto `ml-dsa =0.1.2` elsewhere and as test oracle |
+| Verifier | `x1-mldsa-verify`: AWS-LC (`aws-lc-sys =0.47.0`, AWS-LC 5.12.0) on every architecture; RustCrypto `ml-dsa =0.1.2` only as the test oracle |
 | SDK crate | `x1-mldsa-program` (`mldsa-program/`) |
 | Code | `precompiles/src/mldsa.rs`, `mldsa-program/src/lib.rs`, `mldsa-verify/`, `fee/src/lib.rs`, `cost-model/src/cost_model.rs`, `runtime-transaction/src/signature_details.rs`, `reserved-account-keys/src/lib.rs`, `feature-set/src/lib.rs` |
 
-This is the reference for the precompile alone. The system around it (syscall, native accounts, vault,
+This is the reference for the precompile alone. The system around it (syscall, native accounts,
 fees, sizes, activation) is described in [`TECH-DESIGN-GUIDE.md`](TECH-DESIGN-GUIDE.md); the rationale and
 threat model in [`WHITEPAPER.md`](WHITEPAPER.md).
 
 ## 1. Scope
 
 * A native precompile that verifies 1..=8 ML-DSA signatures per instruction, over any of the three FIPS 204
-  parameter sets (87 only with `enable_mldsa_87`), with an optional context string.
+  parameter sets (87 only with `enable_mldsa_87`), with an optional context string, in v1 transactions only.
 * Feature-gated registration, reserved-account handling, signature counting, fee and block cost.
 * Not in scope: HashML-DSA, on-chain signing, reading keys from accounts (that is the `sol_mldsa_verify`
   syscall), replacing transaction signatures (that is native ML-DSA accounts).
@@ -44,7 +44,13 @@ threat model in [`WHITEPAPER.md`](WHITEPAPER.md).
 and therefore changes the bank hash; `test_bank_hash_consistency` pins the gate-on and gate-off hashes.
 Parameter set 87 is accepted only while `enable_mldsa_87` is also active; before that a record with parameter
 set 87 fails the whole instruction with `InvalidDataOffsets` in pass 1, before any verification. **This differs
-from PR #62 alone, which accepted 87 under `enable_mldsa_precompile`** (release rule: `rollout.md`).
+from PR #62 alone, which accepted 87 under its precompile gate.** `enable_mldsa_precompile` and `enable_mldsa_87`
+have new ids, so nothing activated under an id of the original PRs can carry this behavior (`rollout.md`).
+
+**v1 only.** While `enable_mldsa_precompile` is active, a legacy or v0 transaction with an instruction to the
+precompile is rejected before execution with `UnsupportedVersion` (not processed, no fee) on the banking, replay
+and simulation paths. The precompile therefore never runs in a legacy / v0 transaction and needs no
+builtin-default-costs entry. With the gate off the program id does not exist, as above.
 
 ## 4. Instruction layout
 
@@ -114,17 +120,18 @@ The total length must fit in u16 (`DataTooLarge` otherwise). Example: ML-DSA-44,
    * `context_size > 255` → `InvalidDataOffsets`
    * each of signature, public key, message and context resolved with `get_data_slice`. An instruction index out of range, or `offset + size` past the end of that instruction's data, gives `InvalidDataOffsets`.
 
-**Pass 2: verify (expensive).** For each request, in order, `x1_mldsa_verify::verify(level, pk, msg, ctx, sig)`
-(AWS-LC on x86_64, RustCrypto `ml-dsa =0.1.2` elsewhere; the same crate serves the syscall and native accounts).
-Lengths were fixed in pass 1. A malformed signature encoding (hints, out-of-range `z`) or a failed verification is
-`InvalidSignature`; every byte string of the right length is a valid public key, so `InvalidPublicKey` is
-unreachable in practice.
+**Pass 2: verify (expensive).** For each request, in order: a reserved context (§7.1) is `InvalidSignature`
+without verifying; otherwise `x1_mldsa_verify::verify(level, pk, msg, ctx, sig)` (AWS-LC on every architecture;
+the same crate serves the syscall and native accounts). Lengths were fixed in pass 1. A malformed signature
+encoding (hints, out-of-range `z`) or a failed verification is `InvalidSignature`; an unexpected AWS-LC error
+after start-up is also `InvalidSignature` and is logged. Every byte string of the right length is a valid public
+key, so `InvalidPublicKey` is unreachable in practice.
 
 All signatures must verify. The first failure aborts. Because pass 1 completes before pass 2 starts, a malformed record anywhere in the instruction is rejected before any lattice arithmetic runs (test `test_offsets_checked_before_verification`).
 
 **What is signed.** Pure ML-DSA verifies over `M' = 0x00 ‖ len(ctx) ‖ ctx ‖ M`, which is exactly what `ML-DSA.Sign(sk, M, ctx)` produces. Signers that do not support contexts are compatible with `context_size = 0`.
 
-**Where it runs.** Precompile instructions are verified during transaction execution (`InvokeContext::process_precompile` → `Bank::process_precompile`). A failing precompile makes the transaction fail with `InstructionError(index, Custom(code))` (§9). The transaction is still committed as failed and the fee is charged.
+**Where it runs.** Precompile instructions are verified during transaction execution (`InvokeContext::process_precompile` → `Bank::process_precompile`). A failing precompile makes the transaction fail with `InstructionError(index, Custom(code))` (§9). The transaction is still committed as failed and the fee is charged. Only v1 transactions get this far (§3).
 
 ## 6. Parameter sets
 
@@ -142,11 +149,15 @@ The sizes are constants in `x1-mldsa-program`; `test_sizes_match_crate` checks t
 
 * 0..=255 bytes (`MAX_CONTEXT_LEN`). They are referenced like the message (offset, size, instruction index).
 * The empty context is the default.
+* **Reserved context.** `x1-mldsa-account-v1` (`x1_mldsa_program::RESERVED_CONTEXTS`), the signing context of
+  native ML-DSA accounts, is refused with `InvalidSignature` even under a valid signature, so a native-account
+  transaction signature can never be accepted as an application signature (test
+  `test_reserved_context_refused`). `sol_mldsa_verify` refuses it too (`ReservedContext`).
 * Tests cover verification with empty, short and 255-byte contexts, and rejection when the context is changed or dropped.
 
 ### 7.2 Recommended use
 
-The context is FIPS 204's domain-separation mechanism. A signature made for one context never verifies under another. Programs that consume ML-DSA signatures **should** require a fixed, program-specific context so that a signature produced for one application cannot be replayed in another, for example `b"x1-pq-vault:v1"`. Wallets should show the context to the user. See `WALLET_API.md`.
+The context is FIPS 204's domain-separation mechanism. A signature made for one context never verifies under another. Programs that consume ML-DSA signatures **should** require a fixed, program-specific context so that a signature produced for one application cannot be replayed in another, for example `b"x1-myapp-transfer:v1"`. Wallets should show the context to the user. See `WALLET_API.md`.
 
 ### 7.3 What offsets can and cannot reference
 
@@ -156,8 +167,8 @@ The precompile receives only `data` (its own instruction data) and `instruction_
 
 Each declared signature costs `MLDSA_VERIFY_COMPUTE_UNITS` = 14,400 CU, or `MLDSA_87_VERIFY_COMPUTE_UNITS` =
 38,400 CU for a parameter-set-87 record once `enable_mldsa_87` is active; an instruction declaring 0 signatures is
-charged as 1. The fee charges it at 10 lamports per CU when the precompile is active and the fee model or the v1
-fee rules apply; block cost charges it whenever the precompile is active (`cost_model.rs`). The precompile
+charged as 1, and one declaring more than 8 as 8 (the precompile rejects both). The fee charges it at 10 lamports per CU when the precompile is active and the fee model or the v1
+fee rules (`enable_x1_tx_v1_fees`) apply; block cost charges it whenever the precompile is active (`cost_model.rs`). The precompile
 itself consumes 0 compute units. An ML-DSA-44 verify of a 32-byte message costs 144,000 lamports; ML-DSA-87
 costs 417,530 including the 8 KB size surcharge. Details: `TECH-DESIGN-GUIDE.md` §7.
 
@@ -169,11 +180,11 @@ costs 417,530 including the 8 KB size surcharge. Details: `TECH-DESIGN-GUIDE.md`
 |---:|---|---|
 | 0 | `InvalidPublicKey` | not reachable in practice (pk length fixed in pass 1) |
 | 1 | `InvalidRecoveryId` | never (secp256k1 only) |
-| 2 | `InvalidSignature` | malformed signature encoding, or verification failure |
+| 2 | `InvalidSignature` | malformed signature encoding, verification failure, or a reserved context (§7.1) |
 | 3 | `InvalidDataOffsets` | unknown parameter set; parameter set 87 while `enable_mldsa_87` is inactive; reserved ≠ 0; context_size > 255; instruction index out of range; referenced bytes out of bounds |
 | 4 | `InvalidInstructionDataSize` | data < 2 bytes; `num_signatures` 0 or > 8; padding ≠ 0; data shorter than the offsets table |
 
-Observed in the bank test: a tampered signature fails with `TransactionError::InstructionError(0, InstructionError::Custom(2))`. With the gate off, the error is `ProgramAccountNotFound`.
+Observed in the bank test: a tampered signature fails with `TransactionError::InstructionError(0, InstructionError::Custom(2))`. With the gate off, the error is `ProgramAccountNotFound`. With the gate on, a legacy or v0 transaction that invokes the precompile fails with `TransactionError::UnsupportedVersion` before execution (§3).
 
 The SDK builders have their own client-side errors (`MlDsaInstructionError`): `InvalidPublicKeyLength`, `InvalidSignatureLength`, `ContextTooLong`, `DataTooLarge`, `InvalidNumberOfSignatures`.
 
@@ -182,26 +193,29 @@ The SDK builders have their own client-side errors (`MlDsaInstructionError`): `I
 1. **The precompile only says "these bytes verify".** It does not say which key the consuming program trusts. A consuming program **must** introspect the instructions sysvar and check all of the following:
    * the ML-DSA instruction's program id is `MLDSASigVerify111…`;
    * `num_signatures` and the offsets record it relies on;
-   * `parameter_set` is the one the vault expects;
-   * the public key bytes the record points at equal the vault's stored key, or its hash;
-   * the message bytes equal the exact payload the program expects, bound to program id, vault, action, amount/recipient and a nonce;
+   * `parameter_set` is the one the program expects;
+   * the public key bytes the record points at equal the program's stored key, or its hash;
+   * the message bytes equal the exact payload the program expects, bound to program id, account, action, amount/recipient and a nonce;
    * the context equals the program's fixed context.
 
-   Checking the offsets' *instruction indexes* matters: the record can point at bytes in any instruction. This is the same class of pitfall as with ed25519 introspection. The vault's `verify::precompile_entry_matches` (`programs/mldsa-vault/src/verify.rs`) is a reference checker.
-2. **Replay.** ML-DSA signatures are not bound to a transaction. The signed message must include a vault nonce or sequence number, or a recent blockhash/slot, plus the vault address and the program id. The program has to enforce it.
+   Checking the offsets' *instruction indexes* matters: the record can point at bytes in any instruction. This is the same class of pitfall as with ed25519 introspection.
+2. **Replay.** ML-DSA signatures are not bound to a transaction. The signed message must include a nonce or sequence number kept by the program, or a recent blockhash/slot, plus the account address and the program id. The program has to enforce it.
 3. **Signature malleability.** For a given key and message, several valid ML-DSA signatures can exist (hedged signing). Never use the signature bytes as a unique identifier or a replay key.
-4. **Strictness.** Malformed hints and out-of-range `z` are rejected. Public keys need no validation. Behaviour is pinned by `aws-lc-sys =0.47.0` (AWS-LC 5.12.0, version-checked and self-tested at start-up) and `ml-dsa =0.1.2`, differentially tested against each other and against NIST ACVP and Wycheproof vectors (`mldsa-verify/tests`). Changing either is a consensus change that must be gated; validators must not mix backends while an ML-DSA gate is active unless the differential tests pass for both.
+4. **Strictness.** Malformed hints and out-of-range `z` are rejected. Public keys need no validation. Behaviour is pinned by `aws-lc-sys =0.47.0` (AWS-LC 5.12.0, version-checked and self-tested at start-up by `x1_mldsa_verify::init`, which aborts start-up on a mismatch), the only verify backend on every architecture. A differential test against RustCrypto `ml-dsa =0.1.2` and NIST ACVP and Wycheproof vectors, with the portable AWS-LC code path forced on x86_64, runs in CI (`ci/test-mldsa-differential.sh`, `mldsa-verify/tests`). Changing the AWS-LC version is a consensus change that must be gated. An unexpected AWS-LC error after start-up rejects the signature and is logged; it never aborts the validator.
 5. **Determinism.** The verifier has no randomness and no floating point. Rejection of malformed input does not depend on the order in which validators verify (pass 1 checks everything first).
-6. **Side channels.** Verification uses only public data. The RustSec advisory RUSTSEC-2025-0144 for `ml-dsa` concerns *signing* timing and does not apply to verification.
-7. **DoS.** Up to 8 signatures per instruction. Each declared signature costs 14,400 CU (38,400 for parameter set 87 with `enable_mldsa_87`) in the fee and in block cost; a 0-signature instruction is charged as 1.
-8. **Supply chain.** RustCrypto crates (`ml-dsa 0.1.2`, `module-lattice`, `shake`, `sponge-cursor`, `keccak`, `signature`; Apache-2.0/MIT) and `aws-lc-sys 0.47.0` (vendored C source; `.cargo/config.toml` forbids linking a system AWS-LC).
+6. **Side channels.** Verification uses only public data. The RustSec advisory RUSTSEC-2025-0144 for `ml-dsa` concerns *signing* timing; `ml-dsa` is not on the verify path.
+7. **DoS.** Up to 8 signatures per instruction. Each declared signature costs 14,400 CU (38,400 for parameter set 87 with `enable_mldsa_87`) in the fee and in block cost; a 0-signature instruction is charged as 1, and at most 8 are counted per instruction.
+8. **Supply chain.** The verify path links `aws-lc-sys 0.47.0` (vendored C source; `.cargo/config.toml` forbids linking a system AWS-LC). RustCrypto crates (`ml-dsa 0.1.2`, `module-lattice`, `shake`, `sponge-cursor`, `keccak`, `signature`; Apache-2.0/MIT) are used for signing in the SDKs and tests and as the differential test oracle, not by the precompile.
 9. **The fee payer stays Ed25519** in precompile-only designs. A post-CRQC attacker could drain fee-payer balances, but not assets guarded by ML-DSA. Native ML-DSA accounts remove the Ed25519 fee payer entirely.
+
 ## 11. Testing
 
 Unit tests in `agave-precompiles` (NIST ACVP sigVer/keyGen KATs; every parameter set × empty / short / 255-byte
 context; wrong message, key or context; tampered, all-zero and all-0xFF signatures; header and offset errors,
 offsets checked before verification; multiple signatures across instructions; hybrid Ed25519 + ML-DSA; feature
-gate on/off; `test_mldsa_87_feature_gate`), `x1-mldsa-program`, `x1-mldsa-verify` (differential AWS-LC vs
-RustCrypto, ACVP, Wycheproof), bank tests, and the localnet e2e (`mldsa-tests/`, precompile rows at both levels,
-including bad signature, wrong message, zero signatures and CPI introspection). Results:
+gate on/off; `test_mldsa_87_feature_gate`; reserved context), `x1-mldsa-program`, `x1-mldsa-verify`
+(differential AWS-LC vs RustCrypto, ACVP, Wycheproof; in CI via `ci/test-mldsa-differential.sh`), bank tests
+(including legacy / v0 rejection and precompile on with the fee model off), and the localnet e2e (`mldsa-tests/`,
+precompile rows at both levels, including bad signature, wrong message, zero signatures, CPI introspection, and a
+run with the precompile on and the fee model off in which legacy / v0 precompile transactions are rejected). Results:
 `TECH-DESIGN-GUIDE.md` §14.

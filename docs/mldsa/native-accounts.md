@@ -6,18 +6,19 @@ inactive-by-default feature `enable_mldsa_accounts`
 dev-team key; rotate it before the public release. Design notes and risks;
 the byte-level reference is [TECH-DESIGN-GUIDE.md](TECH-DESIGN-GUIDE.md) §4.4–§6.
 
-The ML-DSA vault program is the alternative that needs no change to
-transaction processing: it verifies through the precompile or the
-`sol_mldsa_verify` syscall. Native accounts are the
-consensus-level next step: an ML-DSA key controls an ordinary address that can
-sign and pay fees with no Ed25519 key anywhere in the transaction.
+Native accounts are the way to hold funds under an ML-DSA key: an ML-DSA key
+controls an ordinary address that can sign and pay fees with no Ed25519 key
+anywhere in the transaction. Programs that want ML-DSA authorization of their
+own verify through the precompile (instruction introspection) or the
+`sol_mldsa_verify` syscall.
 
 ## Summary
 
 | | |
 |---|---|
-| Address | v2, off-curve: first `sha256("x1-mldsa-account-v2" \|\| 44 \|\| ml_dsa_44_public_key \|\| [bump])` for bump 255, 254, ... that is **not** a valid Ed25519 point |
-| Algorithm | ML-DSA-44 (FIPS 204), pure, context `"x1-mldsa-account-v1"` (unchanged; only the address domain moved to `-v2`); ML-DSA-87 with the same context behind `enable_mldsa_87`, see [mldsa-87.md](mldsa-87.md) |
+| Gates | `enable_mldsa_accounts`; ML-DSA-87 also `enable_mldsa_87` and `enable_tx_v1_8k`; v1 transactions `enable_tx_v1`, priced under the v1 fee rules (`enable_x1_tx_v1_fees`). Ids: [rollout.md](rollout.md) |
+| Address | v2, off-curve: first `sha256("x1-mldsa-account-v2" \|\| level \|\| public_key \|\| [bump])` (level = 44 or 87) for bump 255, 254, ... that is **not** a valid Ed25519 point |
+| Algorithm | ML-DSA-87 (FIPS 204, the default level of the SDKs and CLI, behind `enable_mldsa_87`, see [mldsa-87.md](mldsa-87.md)) or ML-DSA-44 (explicit option), pure, context `"x1-mldsa-account-v1"` for both (unchanged; only the address domain moved to `-v2`). The context is reserved: the precompile and `sol_mldsa_verify` refuse it |
 | Transaction | v1 (SIMD-0385) only, 4,096 bytes (8,192 with `enable_tx_v1_8k`); layout unchanged |
 | Scheme tag | in the signer's 64-byte signature slot (`commitment(sig) \|\| tag \|\| "x1mldsa"`) |
 | Key + signature | one auth instruction to `MLDSAAccountAuth111111111111111111111111111` |
@@ -28,14 +29,16 @@ sign and pay fees with no Ed25519 key anywhere in the transaction.
 | Size | ML-DSA-44 native transfer = 4,000 bytes (96 bytes headroom); ML-DSA-87 = 7,487 bytes (needs `enable_tx_v1_8k`); one ML-DSA signer per tx |
 
 Code: `mldsa-account` crate (`x1-mldsa-account`): address derivation, layout,
-verifier and (feature `builder`) a transaction builder; example
+verifier and (feature `builder`) a transaction builder
+(`MlDsaAccountKeypair::from_seed` = ML-DSA-87, `from_seed_44` for ML-DSA-44;
+`sign` only signs v1 signing payloads, deterministically); example
 `mldsa_account_smoke` (keygen / airdrop / transfer against a validator).
 
 ## Address (v2, off-curve)
 
 ```
 for bump in 255, 254, ..., 0:
-    h = sha256(b"x1-mldsa-account-v2" || 44 || ml_dsa_44_public_key || [bump])
+    h = sha256(b"x1-mldsa-account-v2" || level || public_key || [bump])   # level = 44 or 87
     if h is not a valid compressed Ed25519 point:   # same check as Pubkey::is_on_curve
         return (Pubkey(h), bump)
 # all 256 candidates on the curve (probability 2^-256): the key is unusable
@@ -121,6 +124,10 @@ signatures, and only then the ML-DSA signatures (the expensive step).
   slot can never pass signature verification on a real path). Wallets can
   preview fees and effects before signing. The gate still applies: with the
   feature off the auth program does not exist.
+* **Status cache** (`enable_mldsa_accounts`): besides its message hash, a
+  processed native ML-DSA transaction is recorded under
+  `sha256("x1-mldsa-signing-payload-v1" || signing_payload)`, so a re-signed
+  copy of the same payload is rejected `AlreadyProcessed` (see Risks).
 * **Execution**: the auth instruction is a precompile registered with the
   feature; it only re-checks structure and uses no compute units. It can only
   succeed in a transaction whose ML-DSA signatures were verified (above), so
@@ -132,7 +139,7 @@ signatures, and only then the ML-DSA signatures (the expensive step).
 ## Costs and fees
 
 Verifying the account signer (ML-DSA-44 over a ~3.8 KB message with the
-context) takes ~26 us with the AWS-LC backend used on x86_64 validators
+context) takes ~26 us with AWS-LC, the only verify backend on every architecture
 (`x1-mldsa-verify`; ML-DSA-87 ~65-70 us, a 2.41-2.65x ratio). The price was set
 when the RustCrypto verifier took ~96-132 us and is kept as a conservative
 anchor (ML-DSA-87 = 8/3 of it, see [mldsa-87.md](mldsa-87.md)). The
@@ -150,7 +157,11 @@ priced as a builtin at 14,400 CU per signer (otherwise it would be charged the
 
 Interaction with `enable_mldsa_fee_model` (ML-DSA precompile pricing): the two
 gates price different program ids and are additive. A transaction that has a
-native ML-DSA signer *and* an ML-DSA precompile instruction pays both.
+native ML-DSA signer *and* an ML-DSA precompile instruction pays both. The v1
+fee rules that price a native transaction (configured compute-unit limit for
+non-builtins, compute-budget instructions ignored, 1,500-lamport minimum) are
+switched on by `enable_x1_tx_v1_fees` (or either ML-DSA fee gate), not by
+`enable_tx_v1`.
 
 ## What mainnet would still need
 
@@ -170,12 +181,11 @@ native ML-DSA signer *and* an ML-DSA precompile instruction pays both.
   and either verify ML-DSA itself or pass them to the CPU. Packet
   prioritization must account for the ML-DSA verify cost per packet (~26 us
   for ML-DSA-44 with AWS-LC, ~65-70 us for ML-DSA-87).
-* **Hardware wallets.** Ledger-class devices need ML-DSA-44 signing (~2.5 KB
-  signature, larger stack/RAM), a display flow for v1 messages, and the
-  zero-the-signature signing payload. Hedged (randomized) signing should be
-  the default on devices; the reference builder is deterministic. Either way
-  a wallet must resend the same signed bytes on retry, never re-sign (see
-  "Signature malleability" below).
+* **Hardware wallets.** Ledger-class devices need ML-DSA-87 (and optionally
+  ML-DSA-44) signing (~4.6 KB / ~2.4 KB signature, larger stack/RAM), a
+  display flow for v1 messages, and the zero-the-signature signing payload.
+  The SDKs sign deterministically. A wallet must resend the same signed
+  bytes on retry and never re-sign (see "Signature malleability" below).
 * **Wallets, SDKs, explorers.** Explorers should decode the auth instruction,
   show the scheme tag, and display the ML-DSA address derivation. Wallet SDKs
   need the builder (web3.js / Rust). Transaction ids still come from slot 0.
@@ -184,8 +194,8 @@ native ML-DSA signer *and* an ML-DSA precompile instruction pays both.
   new ML-DSA address while Ed25519 is still trusted; (2) an opt-in on-chain
   "rotation record" that binds an Ed25519 address to an ML-DSA key and, after
   a cutoff, requires the ML-DSA key for that address (needs sigverify to
-  read state); (3) the vault program as an interim custody layer. Programs
-  that derive PDAs from user keys are unaffected (PDAs have no key).
+  read state). Programs that derive PDAs from user keys are unaffected (PDAs
+  have no key).
 * **Policy for Ed25519 after a quantum break.** Freezing or rate-limiting
   Ed25519-only spends is a social/governance decision; native ML-DSA
   accounts only provide the destination.
@@ -195,11 +205,12 @@ native ML-DSA signer *and* an ML-DSA precompile instruction pays both.
 * **New consensus-critical parser and verifier.** The v1 scanner and the
   ML-DSA verifier run on every packet that carries the magic. Both are
   bounds-checked and fuzzable, but they are new attack surface. The verifier
-  is AWS-LC (`aws-lc-sys =0.47.0`, version-checked at start-up) on x86_64 and
-  RustCrypto `ml-dsa =0.1.2` elsewhere, differentially tested against each
-  other; the RustCrypto crate has not had an independent audit.
+  is AWS-LC (`aws-lc-sys =0.47.0`, AWS-LC 5.12.0, version-checked and
+  self-tested at start-up) on every architecture, differentially tested in CI
+  against RustCrypto `ml-dsa =0.1.2` and the ACVP / Wycheproof vectors. An
+  unexpected AWS-LC error after start-up rejects the signature and is logged.
 * **DoS.** An account-signer verify costs ~26 us (ML-DSA-44) or ~65-70 us
-  (ML-DSA-87) on x86_64. Sigverify cost per packet rises;
+  (ML-DSA-87). Sigverify cost per packet rises;
   the magic lets the leader deprioritize or rate-limit such packets.
 * **Signature-derived indexes.** Anything that indexes transactions by a
   partial signature (status cache: 20-byte slice) needs the slot to be
@@ -208,26 +219,32 @@ native ML-DSA signer *and* an ML-DSA precompile instruction pays both.
 * **Signature malleability / transaction id / replay.** The id commits to
   the ML-DSA signature. ML-DSA is believed strongly unforgeable, so a third
   party cannot produce a second valid signature for the same message. The
-  key holder can (hedged signing). Because the ML-DSA signature is
-  instruction data, a second signature gives a **different message hash**,
-  and the message hash is the status-cache replay key: the re-signed
-  transaction is a new transaction and executes again. Consequences:
+  key holder can (ML-DSA signing can be randomized). Because the ML-DSA
+  signature is instruction data, a second signature gives a **different
+  message hash** and transaction id. Consequences:
+  * **Signing-payload status-cache key.** With `enable_mldsa_accounts` the
+    bank also records each processed native ML-DSA transaction under
+    `sha256("x1-mldsa-signing-payload-v1" || signing_payload)`, a key that
+    does not depend on the signature. A re-signed copy of a landed
+    transaction is rejected `AlreadyProcessed`.
   * **Exactly one ML-DSA signer per transaction** is enforced
     (`MAX_AUTH_ENTRIES = 1`). With two ML-DSA signers, either one could
-    re-sign and replay the transaction while the other's signature stays
-    valid (each signs the message with all auth signatures zeroed). One
-    ML-DSA signer plus Ed25519 co-signers is safe: the Ed25519 signers sign
-    the full message, including the ML-DSA signature.
-  * The sole ML-DSA signer can create several valid transactions from one
-    intent, against itself only. Clients must resend the same signed bytes
-    on retry and never re-sign an unexpired transaction.
-  * Multiple ML-DSA signers need a signature-independent dedup key (for
-    example the message hash over the signing payload, gated), which
-    changes a consensus value at every message-hash call site; left for a
-    later design.
+    re-sign while the other's signature stays valid (each signs the message
+    with all auth signatures zeroed). One ML-DSA signer plus Ed25519
+    co-signers is safe: the Ed25519 signers sign the full message, including
+    the ML-DSA signature.
+  * The SDKs (Rust and JS) sign deterministically only. Wallets retry by
+    **resending the same signed bytes and never re-sign**: a re-signed copy
+    has a different transaction id, which the cluster rejects as
+    `AlreadyProcessed` if the first landed (each fork executes at most one
+    of them, and both expire with the same blockhash), but a wallet that
+    re-signs loses track of which id to confirm.
 * **Cross-scheme confusion.** A marker slot is a non-canonical Ed25519
-  signature (S >= L), so it can never be confused with a valid one.
-  Addresses are domain separated from vault PDAs and are **off the Ed25519
+  signature (S >= L), so it can never be confused with a valid one. The
+  signing context `x1-mldsa-account-v1` is reserved: the precompile refuses
+  it (`InvalidSignature`) and `sol_mldsa_verify` returns `ReservedContext`
+  (6), so a native-account signature is never accepted as an application
+  signature. Addresses are domain separated by level and are **off the Ed25519
   curve** by construction (v2 bump grind), so no Ed25519 private key exists
   for them, even for an attacker who can compute discrete logs. A raw hash
   output is not enough: about half of all 32-byte strings decode to curve

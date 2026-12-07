@@ -1,9 +1,9 @@
 # ML-DSA wallet integration
 
 *Status: matches the combined ML-DSA release (PR #71, branch `feat/mldsa-v41-combined`). Implemented: the precompile, the
-`sol_mldsa_verify` syscall, native ML-DSA accounts (ML-DSA-44 and -87), the vault program, the Rust crates, the
-`mldsa-cli` command-line client and the JavaScript SDK `x1-mldsa-sdk` (`tools/mldsa-js`). Marked 📝 PROPOSAL:
-the recovery-phrase key derivation (§2.2) and the wallet-standard extension (§6), which no wallet implements yet.*
+`sol_mldsa_verify` syscall, native ML-DSA accounts (ML-DSA-44 and -87), the Rust crates, the `mldsa-cli`
+command-line client and the JavaScript SDK `x1-mldsa-sdk` (`tools/mldsa-js`). Marked 📝 PROPOSAL: the
+recovery-phrase key derivation (§2.2) and the wallet-standard extension (§5), which no wallet implements yet.*
 
 Byte layouts, fees and gates are specified in [`TECH-DESIGN-GUIDE.md`](TECH-DESIGN-GUIDE.md); this document covers
 what a wallet has to do.
@@ -15,8 +15,18 @@ what a wallet has to do.
 | account model | what the user holds | transaction | needs |
 |---|---|---|---|
 | **native ML-DSA account** (recommended) | an ML-DSA key; the account address is derived from it (off-curve) | ML-DSA marker in the signature slot + `MLDSAAccountAuth111…` instruction; the ML-DSA key pays the fee, no Ed25519 key involved | `enable_tx_v1`, `enable_mldsa_accounts`; ML-DSA-87 also `enable_tx_v1_8k`, `enable_mldsa_87` |
-| **vault** (PDA) | an ML-DSA key; any Ed25519 fee payer / relayer submits | vault instruction with the ML-DSA signature inline (or in a precompile instruction) | the vault program deployed; its syscall build needs `enable_mldsa_verify_syscall` (ML-DSA-87 vaults: `enable_mldsa_87`, `enable_tx_v1_8k`) |
-| **program-defined** | an ML-DSA key registered in a program's account | program instruction + `sol_mldsa_verify` or a precompile instruction | `enable_mldsa_verify_syscall` / `enable_mldsa_precompile` |
+| **program-defined** | an ML-DSA key registered in a program's account | program instruction + `sol_mldsa_verify` or a precompile instruction (v1 transactions only) | `enable_mldsa_verify_syscall` / `enable_mldsa_precompile` (+ `enable_tx_v1`) |
+
+A wallet holds funds under an ML-DSA key with a **native ML-DSA account** ([`native-accounts.md`](native-accounts.md)).
+Programs that need ML-DSA authorization verify signatures themselves, with the precompile (instruction
+introspection) or `sol_mldsa_verify`.
+
+**ML-DSA-87 is the default parameter set** for key generation, account creation and the examples in this document
+(JS `DEFAULT_PARAMETER_SET = 87`, `MlDsaKeypair.generate()`, `mldsa-cli keygen`, Rust
+`MlDsaAccountKeypair::from_seed`). ML-DSA-44 is an explicit option (`MlDsaKeypair.generate(44)`,
+`new MlDsaKeypair(44, seed)`, `mldsa-cli keygen --param 44`, `MlDsaAccountKeypair::from_seed_44`). A native ML-DSA-87
+transaction is larger than 4,096 bytes, so it needs `enable_tx_v1_8k` and `enable_mldsa_87`; on a cluster where those
+are not active yet, only ML-DSA-44 accounts can send.
 
 Steps for a native account:
 
@@ -26,13 +36,13 @@ Steps for a native account:
    `loaded_accounts_data_size_limit` in the v1 config (they default to 0).
 4. Price it with `getFeeForMessage` (ML-DSA-44 transfer 145,500 lamports, ML-DSA-87 419,330); preview with
    `simulateTransaction` and `sigVerify: false` before asking the user to sign.
-5. Sign the message with all auth-entry signature bytes zeroed under context `"x1-mldsa-account-v1"`, insert the
-   signature and the marker slot, send with `sendTransaction` (JSON-RPC accepts v1 up to the gate limit).
+5. Sign the message (deterministically, §2.4) with all auth-entry signature bytes zeroed under context
+   `"x1-mldsa-account-v1"`, insert the signature and the marker slot, send with `sendTransaction` (JSON-RPC accepts v1 up to the gate limit).
 
 `x1-mldsa-sdk` does steps 2–5 (`MlDsaKeypair`, `buildNativeTransferTx`, `buildNativeTx`, `Rpc`), see
 `tools/mldsa-js/README.md`; `mldsa-cli account …` does the same from the shell.
 
-Sizes: an ML-DSA-44 native transfer is 4,000 bytes (fits 4 KB v1), ML-DSA-87 is 7,487 bytes (8 KB v1 only). Legacy
+Sizes: an ML-DSA-87 native transfer is 7,487 bytes (8 KB v1 only), ML-DSA-44 is 4,000 bytes (fits 4 KB v1). Legacy
 and v0 transactions (1,232 bytes) cannot carry an ML-DSA signature.
 
 ## 2. Key generation and storage
@@ -50,12 +60,12 @@ bip39_seed = PBKDF2-HMAC-SHA512(mnemonic, "mnemonic" || passphrase, 2048, 64)   
 (sk, pk) = ML-DSA-<parameter_set>.KeyGen_internal(ξ)
 ```
 
-* `parameter_set` ∈ {44, 65, 87}. Use **44** today. Including it means a 65/87 key is never related to a 44 key.
+* `parameter_set` ∈ {44, 65, 87}. Use **87** by default (44 as an explicit option; native accounts support 44 and 87). Including it means a key at one level is never related to a key at another level.
 * `account`, `index`: unsigned 32-bit integers, analogous to BIP-44 account/index. All derived keys are independent: there is no public derivation and no hierarchy.
 * **Why this is safe against a quantum adversary.** A quantum attacker who breaks a user's Ed25519 key with Shor's algorithm learns the Ed25519 *secret scalar* of that one key. With SLIP-0010 Ed25519 derivation, which is hardened-only and hash-based, the attacker does *not* learn the BIP-39 seed. The ML-DSA seed sits behind a separate HMAC branch of that seed, so it stays secret. If the BIP-39 seed itself is exposed, the attacker has both keys anyway.
 * **Why not BIP-32/SLIP-0010 paths?** Those define elliptic-curve child derivation. ML-DSA has no use for it, and a flat domain-separated HMAC is simpler to audit. Wallets may present it in their UI as a path, e.g. `x1-mldsa/44/account'/index'`.
 
-**Test vector** (computed with RustCrypto `ml-dsa` and checked with `@noble/post-quantum`. A PROPOSAL vector, not a standard):
+**Test vector** (parameter set 44; computed with RustCrypto `ml-dsa` and checked with `@noble/post-quantum`. A PROPOSAL vector, not a standard):
 
 | Input | Value |
 |---|---|
@@ -69,52 +79,43 @@ bip39_seed = PBKDF2-HMAC-SHA512(mnemonic, "mnemonic" || passphrase, 2048, 64)   
 ### 2.3 Storage
 
 * Store **only ξ (32 bytes)**, encrypted with the same protection as Ed25519 seeds. Re-derive the expanded signing key in memory when needed, and zeroize it after signing.
-* The public key (1,312 bytes) and its SHA-256 **fingerprint** may be cached in plaintext. Show users the fingerprint as the key identity, for example the first 8 bytes of SHA-256(pk) in base58.
+* The public key (2,592 bytes for ML-DSA-87, 1,312 for ML-DSA-44) and its SHA-256 **fingerprint** may be cached in plaintext. Show users the fingerprint as the key identity, for example the first 8 bytes of SHA-256(pk) in base58.
 * **Never export** expanded secret keys. Export or backup is either the recovery phrase (when derived) or ξ.
-* Hardware wallets: ML-DSA-44 signing needs noticeably more RAM and time than Ed25519. Support depends on the device and is out of scope here.
+* Hardware wallets: ML-DSA signing needs noticeably more RAM and time than Ed25519. Support depends on the device and is out of scope here.
 
 ### 2.4 Signing mode
 
-* FIPS 204 defines **hedged** signing (fresh randomness mixed in) and **deterministic** signing. Both produce signatures the precompile accepts.
-* Recommendation: use **hedged** signing in production, because it is more robust against fault and side-channel attacks. Use deterministic signing only for tests and reproducible vectors.
-* Signatures are not unique. Never use signature bytes as an identifier or a replay key.
+* Sign **deterministically** only. The Rust SDK, `mldsa-cli` and `x1-mldsa-sdk` have no randomized (hedged) mode
+  (JS `MlDsaKeypair.sign(message, context)` takes no options argument). The chain would accept a hedged signature,
+  but a wallet must not produce one.
+* **To retry, resend the same signed bytes; never re-sign.** A re-signed copy of the same transaction is a different
+  transaction id (the ML-DSA signature, and the marker derived from it, are part of the transaction). While the first
+  copy is in the status cache, the cluster rejects a re-signed copy as `AlreadyProcessed`, because with
+  `enable_mldsa_accounts` a processed native ML-DSA transaction is also keyed on its signing payload. Wallets must not
+  rely on that: a re-signed copy has a transaction id the wallet never saw confirmed, so a wallet that re-signs loses
+  track of what landed, and on a fork where the first copy did not land the two copies compete for the same intent.
+  Resending the identical bytes keeps one transaction id everywhere.
+* Signature bytes are not a stable identity for an intent. Never use them as an identifier or a replay key.
 
-## 3. Vault messages
-
-The vault program signs, with an empty FIPS 204 context:
-
-```
-"x1-mldsa-vault-v3" || cluster_id (32) || vault (32) || nonce (u64 le) || valid_until_slot (u64 le)
-  || action_tag (u8) || payload
-cluster_id = sha256("x1-mldsa-vault-cluster" || cluster_name)
-```
-
-Payloads per action: `programs/mldsa-vault/src/instruction.rs`. A wallet must:
-
-* decode the action and show destination, amount (and mint), or the new key / policy, never just a hash;
-* derive `cluster_id` locally from the cluster the user selected and refuse to sign if the vault account's stored
-  `cluster_id` differs;
-* treat a signature as a bearer authorization until its nonce is used or `valid_until_slot` passes; to void one,
-  land a `Cancel` at the same nonce;
-* after a `RotateKey`, confirm the new key with a signed action (e.g. `Cancel`) before the confirmation window ends.
-
-## 4. Native-account signing details
+## 3. Native-account signing details
 
 * Message: `VersionedMessage::serialize()` (with the `0x81` v1 prefix) where every signature byte in the auth entry is
   zero; context `"x1-mldsa-account-v1"`.
 * Marker slot (64 bytes): `sha256(sig) || sha256(0x01 || sig)[..24] || scheme || "x1mldsa"`, scheme 1 = ML-DSA-44,
   3 = ML-DSA-87. The transaction id (first signature) is this marker.
-* Exactly one ML-DSA signer per transaction; Ed25519 co-signers sign the final message after the ML-DSA signature is in.
+* **Exactly one ML-DSA signer per transaction** (`MAX_AUTH_ENTRIES = 1`); a transaction with two ML-DSA signers is
+  rejected. Ed25519 co-signers are allowed and sign the final message after the ML-DSA signature is in.
 
-## 5. Rust SDK
+## 4. Rust SDK
 
 `x1-mldsa-program` (`mldsa-program/`): program id, `MlDsaParameterSet`, sizes, `MlDsaSignatureOffsets`,
 `new_mldsa_instruction_with_signature`, `offsets_to_mldsa_instruction`, prices
 (`MLDSA_VERIFY_COMPUTE_UNITS`, `MLDSA_87_VERIFY_COMPUTE_UNITS`, `verify_compute_units`) and the syscall ABI
-(`syscall` module). `x1-mldsa-account` (feature `builder`): native-account address derivation and transaction
-building. `x1_mldsa_vault::instruction`: vault instruction builders and `signed_message`.
+(`syscall` module), and `RESERVED_CONTEXTS` / `is_reserved_context`. `x1-mldsa-account` (feature `builder`):
+native-account address derivation and transaction building; `MlDsaAccountKeypair::from_seed` is ML-DSA-87,
+`from_seed_44` ML-DSA-44, and `MlDsaAccountKeypair::sign` only signs v1 signing payloads.
 
-## 6. Wallet-standard extension (📝 PROPOSAL)
+## 5. Wallet-standard extension (📝 PROPOSAL)
 
 Wallet-standard features are namespaced `"<chain>:<feature>"`. Proposed feature: **`x1:mldsa`**, version `1.0.0`.
 
@@ -135,7 +136,7 @@ export type X1MldsaFeature = {
 
 export interface X1MldsaGetPublicKeyInput {
   account: WalletAccount;            // the Ed25519 account this PQ key is paired with
-  parameterSet: 44 | 65 | 87;
+  parameterSet?: 44 | 65 | 87;       // default 87
   index?: number;                    // default 0 (PROPOSAL §2.2)
 }
 export interface X1MldsaGetPublicKeyOutput {
@@ -146,9 +147,9 @@ export interface X1MldsaGetPublicKeyOutput {
 
 export interface X1MldsaSignInput {
   account: WalletAccount;
-  parameterSet: 44 | 65 | 87;
+  parameterSet?: 44 | 65 | 87;       // default 87
   message: Uint8Array;               // keep short: every byte is in the transaction
-  context: Uint8Array;               // 0..=255 bytes; wallet displays it
+  context: Uint8Array;               // 0..=255 bytes, not a reserved context; wallet displays it
   display?: { title: string; details: Record<string, string> };  // human-readable action
 }
 export interface X1MldsaSignOutput {
@@ -160,6 +161,7 @@ export interface X1MldsaSignOutput {
 export interface X1MldsaHybridInput {
   account: WalletAccount;            // Ed25519 fee payer / owner
   transaction: Uint8Array;           // unsigned v1 message; must contain exactly one ML-DSA ix
+                                     // (exactly one ML-DSA signer per transaction)
                                      // whose signature bytes are zero placeholders
   mldsa: { parameterSet: 44 | 87; message: Uint8Array; context: Uint8Array };
   submit: { via: "rpc" | "tpu"; endpoint?: string };
@@ -172,8 +174,13 @@ export interface X1MldsaHybridOutput {
 
 **Wallet obligations**
 
-* Refuse `signMldsa` if `context.length > 255` or the parameter set is not supported.
-* Show the context and the decoded action, and warn when a dApp asks to sign under a context that belongs to a vault program it is not interacting with.
+* Refuse `signMldsa` if `context.length > 255`, the parameter set is not supported, or the context is a **reserved
+  context** (`x1-mldsa-account-v1`, the native-account transaction context; JS `RESERVED_SIGNING_CONTEXTS` /
+  `isReservedSigningContext`, Rust `x1_mldsa_program::is_reserved_context`). A signature under that context would
+  authorize native-account transactions, so a dApp must never get one. The precompile (`InvalidSignature`) and
+  `sol_mldsa_verify` (`ReservedContext`, 6) refuse that context anyway, but a wallet must refuse it before signing.
+* Sign deterministically (§2.4).
+* Show the context and the decoded action, and warn when a dApp asks to sign under a context that belongs to a program it is not interacting with.
 * `signAndSendHybridTransaction` fills in the ML-DSA signature, re-checks that the precompile instruction's public key, message and context match `mldsa`, then signs with Ed25519, so both halves cover the same intent. It also rejects transactions larger than the cluster's v1 limit (4,096 bytes, or 8,192 with `enable_tx_v1_8k`).
 
 **Errors** (📝 PROPOSED, wallet-standard style `{ code, message }`):
@@ -186,12 +193,16 @@ export interface X1MldsaHybridOutput {
 | 4201 | `ContextTooLong` | context > 255 bytes |
 | 4202 | `TransactionTooLarge` | over the cluster's v1 limit (4,096 / 8,192 bytes) |
 | 4203 | `ClusterFeatureInactive` | a gate the transaction needs (`enable_tx_v1`, `enable_mldsa_precompile`, `enable_mldsa_accounts`, `enable_tx_v1_8k`, `enable_mldsa_87`) is not active |
+| 4204 | `ReservedContext` | `signMldsa` asked for a reserved context (`x1-mldsa-account-v1`) |
+
+Gate ids and the full list (including `enable_x1_tx_v1_fees`, the X1 v1 fee rules, and `enable_mldsa_fee_model`,
+which a transaction does not need but which change its fee) are in [`rollout.md`](rollout.md).
 
 ---
 
-## 7. Error codes
+## 6. Error codes
 
-### 7.1 Precompile
+### 6.1 Precompile
 
 A failing precompile fails the transaction with `TransactionError::InstructionError(ix_index, InstructionError::Custom(n))`. `n` is the `solana_precompile_error::PrecompileError` discriminant (via `InstructionError: From<T: ToPrimitive>`):
 
@@ -199,23 +210,23 @@ A failing precompile fails the transaction with `TransactionError::InstructionEr
 |---:|---|---|---|
 | 0 | `InvalidPublicKey` | not reachable for ML-DSA (key length fixed by parameter set) | — |
 | 1 | `InvalidRecoveryId` | never | — |
-| 2 | `InvalidSignature` | malformed signature encoding or verification failed (wrong key/message/context) | "Post-quantum signature rejected" |
+| 2 | `InvalidSignature` | malformed signature encoding, verification failed (wrong key/message/context), or a reserved context (`x1-mldsa-account-v1`) | "Post-quantum signature rejected" |
 | 3 | `InvalidDataOffsets` | parameter set not 44/65/87, or 87 while `enable_mldsa_87` is inactive; reserved ≠ 0; context > 255; instruction index out of range; offset + length past end | "Malformed ML-DSA instruction (offsets)" |
 | 4 | `InvalidInstructionDataSize` | < 2 bytes; `num_signatures` 0 or > 8; padding ≠ 0; truncated offsets table | "Malformed ML-DSA instruction (size)" |
 
-### 7.2 Other errors wallets will see
+### 6.2 Other errors wallets will see
 
 | Error | Meaning |
 |---|---|
 | `ProgramAccountNotFound` | the precompile's (or auth program's) gate is not active |
-| `UnsupportedVersion` | `enable_tx_v1` is not active |
+| `UnsupportedVersion` | `enable_tx_v1` is not active, or a legacy / v0 transaction calls the ML-DSA precompile while `enable_mldsa_precompile` is active (the precompile is v1-only; no fee is charged) |
 | `SignatureFailure` | a native ML-DSA signature is invalid, or `enable_mldsa_accounts` (or, for ML-DSA-87, `enable_mldsa_87`) is not active; no fee is charged |
 | RPC `transaction has a native ML-DSA signer but feature enable_mldsa_accounts (…) is not active` | the cluster does not accept native ML-DSA signers yet (also returned with `skipPreflight`) |
 | RPC `decoded … too large: N bytes (max: M bytes)` | over the cluster's size limit: 1,232 without `enable_tx_v1`, 4,096 with it, 8,192 with `enable_tx_v1_8k` |
-| vault `Custom(n)` | `programs/mldsa-vault/src/error.rs` (e.g. 5 SignatureInvalid, 12 SyscallFailed, 15 Expired) |
-| syscall program `Custom(n)` | `sol_mldsa_verify` return code: 1 InvalidParameterSet, 2 signature length, 3 key length, 4 context too long, 5 InvalidSignature |
+| `AlreadyProcessed` | the transaction, or a re-signed copy of the same native ML-DSA signing payload, is already in the status cache (§2.4) |
+| syscall program `Custom(n)` | `sol_mldsa_verify` return code: 1 InvalidParameterSet (also level 87 while `enable_mldsa_87` is inactive), 2 signature length, 3 key length, 4 context too long, 5 InvalidSignature, 6 ReservedContext |
 
-### 7.3 Client-side builder errors (`x1-mldsa-program`)
+### 6.3 Client-side builder errors (`x1-mldsa-program`)
 
 | Rust `MlDsaInstructionError` | Cause |
 |---|---|
