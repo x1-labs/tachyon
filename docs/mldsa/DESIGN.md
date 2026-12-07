@@ -65,7 +65,7 @@ Out of scope for this threat model: quantum attacks on validator vote/identity k
   )
   ```
 
-* **Gate off.** `is_precompile` / `get_precompile` / `verify_if_precompile` treat the id as an ordinary non-existent program. No account exists, and an instruction to it fails with `ProgramAccountNotFound` whatever its data (bank test `test_mldsa_precompile_feature_gate`).
+* **Gate off.** `is_precompile` / `get_precompile` / `verify_if_precompile` treat the id as an ordinary non-existent program. No account exists, and an instruction to it fails with `ProgramAccountNotFound` whatever its data (bank test `test_mldsa_precompile_feature_gate`). It also carries no ML-DSA signature cost in the cost model (§10.1), so block cost is unchanged.
 * **Gate on.** `Bank::apply_feature_activations` already iterates feature-gated precompiles and calls `add_precompile`, which creates a native-loader-owned account. No bank code changed. `reserved-account-keys` lists the id as `ReservedAccount::new_pending(mldsa_id, enable_mldsa_precompile)`, so once the feature is active it can no longer be write-locked.
 
 ## 5. Feature gate
@@ -211,9 +211,9 @@ pub const MLDSA_VERIFY_COST: u64 = COMPUTE_UNIT_TO_US_RATIO * 480; // = 14,400
 
 * **Pricing.** One flat price per signature, sized for the most expensive set (ed25519's 80 × ~6.0). This overprices ML-DSA-44 by about 2.5x, deliberately on the conservative side.
 * **Counting.** `runtime-transaction` counts signatures from `data[0]` of every instruction whose program id is the ML-DSA id, the same way as for the other precompiles. The count is kept in a new field `num_mldsa_instruction_signatures` (on `PrecompileSignatureDetails` / `CachedTransactionMeta`), because `solana_message::TransactionSignatureDetails` is an external type with fixed counters. It is exposed through `TransactionMeta::num_mldsa_instruction_signatures()`.
-* **Charging.** `CostModel::get_signature_cost` adds `num_mldsa × MLDSA_VERIFY_COST`. The test `test_cost_model_mldsa_signature_cost` checks that three ML-DSA signatures plus one ed25519 signature are charged `SIGNATURE_COST + ED25519_VERIFY_STRICT_COST + 3 × 14,400`.
+* **Charging is gated.** `CostModel::get_signature_cost` adds `num_mldsa × MLDSA_VERIFY_COST` only while `enable_mldsa_precompile` is active (`CostModel::mldsa_signature_cost_enabled`). With the gate off an instruction to the ML-DSA id adds no signature cost, so the block cost of every transaction is identical to that computed by a validator without ML-DSA support. The test `test_cost_model_mldsa_signature_cost` checks that, with the gate on, three ML-DSA signatures plus one ed25519 signature are charged `SIGNATURE_COST + ED25519_VERIFY_STRICT_COST + 3 × 14,400`; `test_cost_model_mldsa_signature_cost_gate_off` checks that with the gate off the same transaction is charged only `SIGNATURE_COST + ED25519_VERIFY_STRICT_COST`. `test_cost_model_mldsa_gate_off_replay_cost` checks the replay path (`calculate_cost_for_executed_transaction`) with the gate off: 17 instructions each declaring 255 signatures cost exactly as much as the same instructions to an ordinary program id.
 * **Metric.** `CostTracker` reports `mldsa_instruction_signature_count`.
-* **Counting is not gated.** As for the other precompiles, counting reads the raw `data[0]` byte and does not check the feature gate or the record contents. A transaction that claims up to 255 signatures is charged block cost for 255 and then fails at execution. This matches existing precompile behaviour.
+* **Counting is raw; pricing is gated.** As for the other precompiles, counting reads the raw `data[0]` byte and does not check the record contents, and `runtime-transaction` counts regardless of the gate (it has no feature set). The cost model must therefore apply the gate itself: unlike ed25519/secp256k1/secp256r1, which are always enabled, this precompile has an off state, and charging block cost for it while the gate is off would make upgraded and non-upgraded validators disagree on block cost during the release window (step 2 of §15), which is consensus-relevant because replay checks block cost limits. Once the gate is active, an instruction that claims up to 255 signatures is charged block cost for 255 and then fails at execution, as for the other precompiles. The `mldsa_instruction_signature_count` metric still reports the raw count; it does not affect consensus.
 * **Fees.** X1's fee is compute-unit based (`fee/src/lib.rs`: base fee = CU × `BASE_FEE_MULTIPLIER` (10), floor `MINIMUM_BASE_FEE` = 1,500 when `enforce_minimum_transaction_fee` is active). It does **not** look at precompile signature counts, for any precompile. The ML-DSA id is not in the fee builtins list, so like secp256r1 it is charged as a non-builtin instruction: its CU limit is the default per-instruction limit or what the transaction requests. In a v1 transaction that is `compute_unit_limit` in the config. See open issue 4 in §16.
 
 ### 10.2 Transaction size: what fits
@@ -227,7 +227,7 @@ Limits in this repo:
 
 **Legacy / v0: nothing fits.** A bare ML-DSA-44 signature alone (2420 bytes) exceeds 1232.
 
-**v1: exactly one ML-DSA-44 verification with its key inline.** Measured serialized sizes (`wincode::serialized_size` of a signed `VersionedTransaction::V1` with one Ed25519 fee payer, a 32-byte message, empty context, and a config setting `compute_unit_limit` and `loaded_accounts_data_size_limit`; v1 defaults both to 0, so a real transaction must set them):
+**v1: exactly one ML-DSA-44 public key and signature inline** (several offsets records may still reference them; see §16, item 4). Measured serialized sizes (`wincode::serialized_size` of a signed `VersionedTransaction::V1` with one Ed25519 fee payer, a 32-byte message, empty context, and a config setting `compute_unit_limit` and `loaded_accounts_data_size_limit`; v1 defaults both to 0, so a real transaction must set them):
 
 | Case | Instructions | Size (bytes) | Fits 4096? |
 |---|---|---:|---|
@@ -334,7 +334,7 @@ Additional check for these docs: the TypeScript reference builder in `WALLET_API
 ## 15. Rollout and activation plan
 
 1. **Before merge:** replace the feature id with a keypair held by X1 feature-activation custody (§16, item 1), and run CI (nightly fmt, audit, frozen-abi).
-2. **Release** the gated code in a validator release. Wait until a supermajority of stake runs it.
+2. **Release** the gated code in a validator release. Wait until a supermajority of stake runs it. During this window upgraded and non-upgraded validators must agree on everything, block cost included: with `enable_mldsa_precompile` off the new binary charges no ML-DSA signature cost (§10.1), so both compute the same cost for any transaction naming the ML-DSA id.
 3. **Testnet:** activate `enable_tx_v1` (prerequisite, as no ML-DSA transaction fits otherwise), then `enable_mldsa_precompile`. Exercise with TPU-direct submission and a reference vault program.
 4. **RPC follow-up:** ship the v1 RPC size increase (§11) so wallets can use ordinary RPC.
 5. **Mainnet:** activate after testnet soak and an external review of the verifier integration.
@@ -346,7 +346,7 @@ The two gates are independent. `enable_mldsa_precompile` without `enable_tx_v1` 
 1. **Feature id ownership.** `7SRDB38V…ferb` comes from a locally generated keypair. Swap in a custody-held key before merge.
 2. **RPC 1232-byte cap** on `sendTransaction`/`simulateTransaction` (§11).
 3. **Only ML-DSA-44 fits**, with 2–126 bytes of headroom depending on the consumer (§10.2). A vault instruction can reference only the fee payer, the vault and the instructions sysvar. A third-party recipient does not fit (cases H, I).
-4. **Fees do not price precompile verification.** X1's CU-based fee ignores precompile signature counts (ed25519 is even a zero-CU builtin). A transaction with a tiny CU limit can buy up to 8 verifications for the minimum fee (in practice 1 today because of size). Consider adding `num_mldsa × MLDSA_VERIFY_COST`-derived CU to `fee::get_transaction_cost`, behind a gate.
+4. **Fees do not price precompile verification.** X1's CU-based fee ignores precompile signature counts (ed25519 is even a zero-CU builtin). A transaction with a tiny CU limit pays the minimum fee for all of its ML-DSA verifications. The cap of 8 signatures is per instruction, not per transaction, and verifications are not limited to one per transaction by size: only one ML-DSA-44 public key and signature fit, but several offsets records (in one instruction, or across several ML-DSA instructions) may point at the same key, signature and message, and each is verified. Six records over one ML-DSA-44 key and signature fit within the 126-byte headroom of §10.2. Block cost is charged per declared signature, so block space is priced correctly; only the fee is not. Consider adding `num_mldsa × MLDSA_VERIFY_COST`-derived CU to `fee::get_transaction_cost`, behind a gate.
 5. **Flat pricing.** It overprices ML-DSA-44 about 2.5x. See per-parameter pricing in §17.
 6. Nightly `rustfmt` import ordering may differ (stable fmt was used).
 7. No transaction-status/explorer parser for the program id.
