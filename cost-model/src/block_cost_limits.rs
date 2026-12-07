@@ -24,6 +24,13 @@ pub const SECP256R1_VERIFY_COST: u64 = COMPUTE_UNIT_TO_US_RATIO * 160;
 /// ML-DSA-87 ~237us per signature. Relative to ed25519 (80 units), ML-DSA-87
 /// is ~6x, so 480 units.
 pub const MLDSA_VERIFY_COST: u64 = COMPUTE_UNIT_TO_US_RATIO * 480;
+/// Number of compute units for one ML-DSA-87 signature verification once
+/// `enable_mldsa_87` is active (38,400; `MLDSA_VERIFY_COST` stays the price of
+/// ML-DSA-44 / ML-DSA-65). Defined in one place,
+/// `x1_mldsa_program::MLDSA_87_VERIFY_COMPUTE_UNITS`, shared with the fee model.
+pub const MLDSA_87_VERIFY_COST: u64 = x1_mldsa_program::MLDSA_87_VERIFY_COMPUTE_UNITS;
+/// Extra compute units of an ML-DSA-87 signature over [`MLDSA_VERIFY_COST`].
+pub const MLDSA_87_EXTRA_COST: u64 = MLDSA_87_VERIFY_COST - MLDSA_VERIFY_COST;
 /// Number of compute units for one write lock
 pub const WRITE_LOCK_UNITS: u64 = COMPUTE_UNIT_TO_US_RATIO * 10;
 /// Number of data bytes per compute units

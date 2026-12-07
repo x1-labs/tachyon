@@ -14,6 +14,11 @@ pub struct PrecompileSignatureDetails {
     /// the precompile count because it is only priced while
     /// `enable_mldsa_accounts` is active (the cost model gates it).
     pub num_mldsa_account_signatures: u64,
+    /// The ML-DSA-87 records (parameter set 87) among
+    /// `num_mldsa_instruction_signatures` (X1 `enable_mldsa_87` pricing).
+    pub num_mldsa_87_instruction_signatures: u64,
+    /// The ML-DSA-87 entries among `num_mldsa_account_signatures`.
+    pub num_mldsa_87_account_signatures: u64,
 }
 
 pub(crate) struct PrecompileSignatureDetailsBuilder {
@@ -31,6 +36,8 @@ impl Default for PrecompileSignatureDetailsBuilder {
                 num_secp256r1_instruction_signatures: 0,
                 num_mldsa_instruction_signatures: 0,
                 num_mldsa_account_signatures: 0,
+                num_mldsa_87_instruction_signatures: 0,
+                num_mldsa_87_account_signatures: 0,
             },
         }
     }
@@ -64,14 +71,21 @@ impl PrecompileSignatureDetailsBuilder {
                     .value
                     .num_mldsa_instruction_signatures
                     .wrapping_add(get_num_signatures_in_instruction(instruction));
+                self.value.num_mldsa_87_instruction_signatures = self
+                    .value
+                    .num_mldsa_87_instruction_signatures
+                    .wrapping_add(x1_mldsa_program::num_mldsa_87_signatures(instruction.data));
             }
             ProgramIdStatus::MlDsaAccount => {
                 // Per-transaction total capped at MAX_AUTH_ENTRIES, same as
                 // the fee model.
-                self.value.num_mldsa_account_signatures = x1_mldsa_account::add_auth_signatures(
-                    self.value.num_mldsa_account_signatures,
-                    instruction.data,
-                );
+                let count = x1_mldsa_account::AuthSignatureCount {
+                    total: self.value.num_mldsa_account_signatures,
+                    mldsa_87: self.value.num_mldsa_87_account_signatures,
+                }
+                .add_auth_data(instruction.data);
+                self.value.num_mldsa_account_signatures = count.total;
+                self.value.num_mldsa_87_account_signatures = count.mldsa_87;
             }
         }
     }
@@ -299,5 +313,44 @@ mod tests {
         assert_eq!(signature_details.num_ed25519_instruction_signatures, 2);
         assert_eq!(signature_details.num_secp256k1_instruction_signatures, 0);
         assert_eq!(signature_details.num_secp256r1_instruction_signatures, 0);
+    }
+
+    #[test]
+    fn test_get_signature_details_mldsa_87() {
+        let program_ids = [x1_mldsa_program::ID, x1_mldsa_account::ID];
+        let record = |level: u8| {
+            x1_mldsa_program::MlDsaSignatureOffsets {
+                parameter_set: level,
+                ..Default::default()
+            }
+            .to_bytes()
+        };
+        let mut precompile = vec![2u8, 0];
+        precompile.extend_from_slice(&record(87));
+        precompile.extend_from_slice(&record(44));
+        let mut precompile87 = vec![1u8, 0];
+        precompile87.extend_from_slice(&record(87));
+        let auth87 = [1u8, 1, 0, x1_mldsa_account::SCHEME_MLDSA_87];
+        let auth44 = [1u8, 1, 0, x1_mldsa_account::SCHEME_MLDSA_44];
+        let instructions = [
+            make_instruction(&program_ids, 0, &precompile),
+            make_instruction(&program_ids, 0, &precompile87),
+            make_instruction(&program_ids, 1, &auth87),
+            // a second auth instruction is not counted (one signer per tx)
+            make_instruction(&program_ids, 1, &auth44),
+        ];
+        let details = get_precompile_signature_details(instructions.into_iter());
+        assert_eq!(details.num_mldsa_instruction_signatures, 3);
+        assert_eq!(details.num_mldsa_87_instruction_signatures, 2);
+        assert_eq!(details.num_mldsa_account_signatures, 1);
+        assert_eq!(details.num_mldsa_87_account_signatures, 1);
+
+        let instructions = [
+            make_instruction(&program_ids, 1, &auth44),
+            make_instruction(&program_ids, 1, &auth87),
+        ];
+        let details = get_precompile_signature_details(instructions.into_iter());
+        assert_eq!(details.num_mldsa_account_signatures, 1);
+        assert_eq!(details.num_mldsa_87_account_signatures, 0);
     }
 }

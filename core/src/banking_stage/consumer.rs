@@ -775,6 +775,7 @@ mod tests {
             enable_mldsa_accounts: false,
             enable_mldsa_fee_model: false,
             enable_mldsa_precompile: false,
+            enable_mldsa_87: false,
             enable_tx_v1_8k: false,
             enable_tx_v1: false,
         };
@@ -948,6 +949,7 @@ mod tests {
             enable_mldsa_accounts: false,
             enable_mldsa_fee_model: false,
             enable_mldsa_precompile: false,
+            enable_mldsa_87: false,
             enable_tx_v1_8k: false,
             enable_tx_v1: false,
         };

@@ -87,6 +87,12 @@ impl<T> TransactionMeta for RuntimeTransaction<T> {
     fn num_mldsa_account_signatures(&self) -> u64 {
         self.meta.num_mldsa_account_signatures
     }
+    fn num_mldsa_87_instruction_signatures(&self) -> u64 {
+        self.meta.num_mldsa_87_instruction_signatures
+    }
+    fn num_mldsa_87_account_signatures(&self) -> u64 {
+        self.meta.num_mldsa_87_account_signatures
+    }
 }
 
 impl<T> Deref for RuntimeTransaction<T> {
