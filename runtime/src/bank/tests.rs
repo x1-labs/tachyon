@@ -13157,6 +13157,46 @@ fn test_mldsa_precompile_on_fee_model_off_cost_and_fee() {
         before - bank.get_balance(&mint_keypair.pubkey()),
         expected_fee
     );
+
+    // The precompile is v1-only: a legacy or v0 transaction with an
+    // instruction to it is rejected before any fee (UnsupportedVersion),
+    // whatever the instruction declares, also with the fee model off. (A
+    // real ML-DSA instruction does not fit in a legacy / v0 packet; these
+    // are small malformed ones that would otherwise be priced as a
+    // 200,000-CU non-builtin by the fee and per signature by the cost
+    // model.)
+    let before = bank.get_balance(&mint_keypair.pubkey());
+    for declared in [0u8, 1, 8, 255] {
+        let ix = Instruction::new_with_bytes(x1_mldsa_program::id(), &[declared, 0], vec![]);
+        let legacy = VersionedTransaction::from(Transaction::new_signed_with_payer(
+            &[ix.clone()],
+            Some(&mint_keypair.pubkey()),
+            &[&mint_keypair],
+            bank.last_blockhash(),
+        ));
+        let v0 = VersionedTransaction::try_new(
+            VersionedMessage::V0(
+                v0::Message::try_compile(
+                    &mint_keypair.pubkey(),
+                    &[ix],
+                    &[],
+                    bank.last_blockhash(),
+                )
+                .unwrap(),
+            ),
+            &[&mint_keypair],
+        )
+        .unwrap();
+        assert_eq!(
+            bank.try_process_entry_transactions(vec![legacy, v0])
+                .unwrap(),
+            vec![
+                Err(TransactionError::UnsupportedVersion),
+                Err(TransactionError::UnsupportedVersion),
+            ]
+        );
+    }
+    assert_eq!(bank.get_balance(&mint_keypair.pubkey()), before);
 }
 
 /// The three ML-DSA gates activate mid-chain, at an epoch boundary, on a

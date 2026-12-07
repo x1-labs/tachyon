@@ -187,14 +187,29 @@ pub const fn verify_compute_units(parameter_set: u8, enable_mldsa_87: bool) -> u
     }
 }
 
+/// Number of signatures the fee and cost models count for one ML-DSA
+/// precompile instruction: its declared `num_signatures` (first data byte),
+/// capped at [`MAX_SIGNATURES_PER_INSTRUCTION`]. The precompile rejects an
+/// instruction declaring more, so no executed instruction is priced
+/// differently by the cap; it bounds what a malformed instruction can make a
+/// leader account for.
+pub fn num_counted_signatures(data: &[u8]) -> u64 {
+    u64::from(
+        data.first()
+            .copied()
+            .unwrap_or(0)
+            .min(MAX_SIGNATURES_PER_INSTRUCTION),
+    )
+}
+
 /// Number of ML-DSA-87 offsets records in ML-DSA precompile instruction
-/// `data`: records among the first `num_signatures` (first data byte) whose
+/// `data`: records among the first [`num_counted_signatures`] whose
 /// parameter-set byte is 87 and that lie inside `data`. Used by the fee and
-/// cost models, together with the declared signature count, to price an
+/// cost models, together with the counted signatures, to price an
 /// instruction per level; structure is not validated here (the precompile
 /// rejects malformed instructions).
 pub fn num_mldsa_87_signatures(data: &[u8]) -> u64 {
-    let num_signatures = usize::from(data.first().copied().unwrap_or(0));
+    let num_signatures = num_counted_signatures(data) as usize;
     (0..num_signatures)
         .filter(|i| {
             let offset = i

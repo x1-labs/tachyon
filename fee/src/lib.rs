@@ -237,8 +237,10 @@ const BUILTIN_COSTS: &[(&Pubkey, u64)] = &[
 pub const MLDSA_VERIFY_COMPUTE_UNITS: u64 = x1_mldsa_program::MLDSA_VERIFY_COMPUTE_UNITS;
 
 /// Fee-model cost of one ML-DSA precompile instruction: the number of
-/// signatures it declares (its first data byte, as counted by the cost model)
-/// times [`MLDSA_VERIFY_COMPUTE_UNITS`], plus
+/// signatures it declares (its first data byte, capped at the precompile's
+/// maximum of 8, as counted by the cost model:
+/// `x1_mldsa_program::num_counted_signatures`) times
+/// [`MLDSA_VERIFY_COMPUTE_UNITS`], plus
 /// `x1_mldsa_program::MLDSA_87_EXTRA_COMPUTE_UNITS` per ML-DSA-87 record once
 /// `enable_mldsa_87` is active (the per-level price,
 /// `x1_mldsa_program::verify_compute_units`).
@@ -247,7 +249,8 @@ pub const MLDSA_VERIFY_COMPUTE_UNITS: u64 = x1_mldsa_program::MLDSA_VERIFY_COMPU
 /// one signature: the precompile rejects it, and it must never be cheaper
 /// than a valid one (or free).
 fn mldsa_instruction_cost(instruction: &SVMInstruction, enable_mldsa_87: bool) -> u64 {
-    let base = u64::from(instruction.data.first().copied().unwrap_or(0).max(1))
+    let base = x1_mldsa_program::num_counted_signatures(instruction.data)
+        .max(1)
         .saturating_mul(MLDSA_VERIFY_COMPUTE_UNITS);
     if enable_mldsa_87 {
         base.saturating_add(
@@ -1337,6 +1340,12 @@ mod tests {
         assert_eq!(calculate_fee(&empty, 5000, 0, features), 144_000);
         let zero = v1_message(&payer, &[mldsa_ix(0)], None);
         assert_eq!(calculate_fee(&zero, 5000, 0, features), 144_000);
+        // More than the precompile maximum (8) declared: counted as 8, like
+        // the cost model (the precompile rejects the instruction).
+        for declared in [9, 255] {
+            let over = v1_message(&payer, &[mldsa_ix(declared)], None);
+            assert_eq!(calculate_fee(&over, 5000, 0, features), 8 * 144_000);
+        }
         // Priority fee is added on top.
         let message = v1_message(&payer, &[mldsa_ix(1)], None);
         assert_eq!(calculate_fee(&message, 5000, 777, features), 144_777);

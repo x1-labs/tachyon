@@ -78,6 +78,8 @@ impl Bank {
     ) -> (Vec<TransactionCheckResult>, Option<Vec<Option<Slot>>>) {
         let lock_results = self.filter_v1_transactions(sanitized_txs, lock_results);
         let lock_results = self.filter_mldsa_account_transactions(sanitized_txs, &lock_results);
+        let lock_results =
+            self.filter_legacy_mldsa_precompile_transactions(sanitized_txs, &lock_results);
 
         let lock_results = self.check_age_and_compute_budget_limits(
             sanitized_txs,
@@ -175,6 +177,53 @@ impl Bank {
                 };
                 if invalid {
                     Err(TransactionError::SignatureFailure)
+                } else {
+                    Ok(())
+                }
+            })
+            .collect()
+    }
+
+    /// X1 `enable_mldsa_precompile`: the ML-DSA precompile is v1-only. A
+    /// legacy or v0 transaction with an instruction to
+    /// `MLDSASigVerify111…` is rejected with `UnsupportedVersion` (not
+    /// processed, no fee) on every path (banking stage, replay, simulation).
+    ///
+    /// ML-DSA signatures and public keys do not fit in a 1232-byte packet
+    /// anyway (except a malformed or data-referencing instruction), and
+    /// legacy / v0 pricing does not know the precompile unless
+    /// `enable_mldsa_fee_model` is active: without this rule such an
+    /// instruction would be priced as an ordinary 200,000-CU non-builtin by
+    /// the fee and as a precompile by the cost model, depending on two gates.
+    /// With the rule there is one model: the precompile is priced per
+    /// signature in v1 messages (the v1 fee rules) and never runs elsewhere,
+    /// so `solana-builtins-default-costs` needs no entry for it.
+    ///
+    /// Before the gate is active the program id is an ordinary account
+    /// without a program, and such instructions fail at execution as before.
+    fn filter_legacy_mldsa_precompile_transactions<Tx: TransactionWithMeta>(
+        &self,
+        sanitized_txs: &[impl core::borrow::Borrow<Tx>],
+        lock_results: &[TransactionResult<()>],
+    ) -> Vec<TransactionResult<()>> {
+        if !self
+            .feature_set
+            .is_active(&agave_feature_set::enable_mldsa_precompile::id())
+        {
+            return lock_results.to_vec();
+        }
+        sanitized_txs
+            .iter()
+            .zip(lock_results)
+            .map(|(tx, lock_result)| {
+                lock_result.clone()?;
+                let tx = tx.borrow();
+                if tx.version() != TransactionVersion::Number(1)
+                    && tx
+                        .program_instructions_iter()
+                        .any(|(program_id, _)| x1_mldsa_program::check_id(program_id))
+                {
+                    Err(TransactionError::UnsupportedVersion)
                 } else {
                     Ok(())
                 }

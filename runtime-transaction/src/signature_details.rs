@@ -67,10 +67,11 @@ impl PrecompileSignatureDetailsBuilder {
                     .wrapping_add(get_num_signatures_in_instruction(instruction));
             }
             ProgramIdStatus::MlDsa => {
+                // Capped at the precompile's per-instruction maximum (8).
                 self.value.num_mldsa_instruction_signatures = self
                     .value
                     .num_mldsa_instruction_signatures
-                    .wrapping_add(get_num_signatures_in_instruction(instruction));
+                    .wrapping_add(x1_mldsa_program::num_counted_signatures(instruction.data));
                 self.value.num_mldsa_87_instruction_signatures = self
                     .value
                     .num_mldsa_87_instruction_signatures
@@ -352,5 +353,32 @@ mod tests {
         let details = get_precompile_signature_details(instructions.into_iter());
         assert_eq!(details.num_mldsa_account_signatures, 1);
         assert_eq!(details.num_mldsa_87_account_signatures, 0);
+    }
+
+    /// The counted ML-DSA precompile signatures are capped per instruction
+    /// at the precompile maximum (8); the precompile rejects more.
+    #[test]
+    fn test_get_signature_details_mldsa_capped_per_instruction() {
+        assert_eq!(x1_mldsa_program::MAX_SIGNATURES_PER_INSTRUCTION, 8);
+        let program_ids = [x1_mldsa_program::ID];
+        let mut all_87 = vec![255u8, 0];
+        for _ in 0..255 {
+            all_87.extend_from_slice(
+                &x1_mldsa_program::MlDsaSignatureOffsets {
+                    parameter_set: 87,
+                    ..Default::default()
+                }
+                .to_bytes(),
+            );
+        }
+        let instructions = [
+            make_instruction(&program_ids, 0, &[255]),
+            make_instruction(&program_ids, 0, &[9]),
+            make_instruction(&program_ids, 0, &[8]),
+            make_instruction(&program_ids, 0, &all_87),
+        ];
+        let details = get_precompile_signature_details(instructions.into_iter());
+        assert_eq!(details.num_mldsa_instruction_signatures, 4 * 8);
+        assert_eq!(details.num_mldsa_87_instruction_signatures, 8);
     }
 }
