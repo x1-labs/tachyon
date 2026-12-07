@@ -167,6 +167,11 @@ impl CostModel {
                     .num_secp256r1_instruction_signatures()
                     .saturating_mul(SECP256R1_VERIFY_COST),
             )
+            .saturating_add(
+                transaction
+                    .num_mldsa_instruction_signatures()
+                    .saturating_mul(MLDSA_VERIFY_COST),
+            )
     }
 
     /// Returns the total write-lock cost.
@@ -815,6 +820,31 @@ mod tests {
         assert_eq!(signer2.pubkey(), *writable_accounts[1]);
         assert_eq!(key1, *writable_accounts[2]);
         assert_eq!(key2, *writable_accounts[3]);
+    }
+
+    #[test]
+    fn test_cost_model_mldsa_signature_cost() {
+        let (mint_keypair, start_hash) = test_setup();
+        let instructions = [
+            Instruction::new_with_bytes(x1_mldsa_program::id(), &[2, 0], vec![]),
+            Instruction::new_with_bytes(solana_sdk_ids::ed25519_program::id(), &[1, 0], vec![]),
+            Instruction::new_with_bytes(x1_mldsa_program::id(), &[1, 0], vec![]),
+        ];
+        let tx =
+            RuntimeTransaction::from_transaction_for_tests(Transaction::new_signed_with_payer(
+                &instructions,
+                Some(&mint_keypair.pubkey()),
+                &[&mint_keypair],
+                start_hash,
+            ));
+
+        let tx_cost = CostModel::calculate_cost(&tx, &FeatureSet::default());
+        assert_eq!(tx_cost.num_mldsa_instruction_signatures(), 3);
+        assert_eq!(
+            tx_cost.signature_cost(),
+            SIGNATURE_COST + ED25519_VERIFY_STRICT_COST + 3 * MLDSA_VERIFY_COST
+        );
+        assert_eq!(MLDSA_VERIFY_COST, 14_400);
     }
 
     #[test]

@@ -81,6 +81,9 @@ impl<T> TransactionMeta for RuntimeTransaction<T> {
     fn instruction_data_len(&self) -> u16 {
         self.meta.instruction_data_len
     }
+    fn num_mldsa_instruction_signatures(&self) -> u64 {
+        self.meta.num_mldsa_instruction_signatures
+    }
 }
 
 impl<T> Deref for RuntimeTransaction<T> {
