@@ -45,3 +45,4 @@ solana-transaction = { workspace = true, features = ["wincode"] }
 spl-memo-interface = { workspace = true }
 test-case = { workspace = true }
 wincode = { workspace = true }
+x1-mldsa-account = { workspace = true, features = ["builder"] }

@@ -14,6 +14,10 @@
 //!
 //! Each row: 64 distinct keys/signatures cycled, `ROUNDS` timed batches of 64
 //! verifies; the per-verify median and minimum over the batches are printed.
+//!
+//! The per-level ML-DSA price (`x1_mldsa_program::MLDSA_87_VERIFY_COMPUTE_UNITS`)
+//! is derived from the ML-DSA-87 / ML-DSA-44 ratio of these rows; see
+//! `docs/mldsa/mldsa-87.md`.
 #![allow(clippy::arithmetic_side_effects)]
 
 use {
@@ -160,6 +164,18 @@ fn main() {
         )));
     });
     row("ML-DSA-44 account path (ctx, 4000 B msg)", t);
+
+    // Native-account signer shape for ML-DSA-87: account context, 7,400-byte
+    // message (a native ML-DSA-87 transfer is 7,487 bytes on the wire;
+    // `x1_mldsa_account::verify_mldsa_87`).
+    let cases = mldsa_cases::<MlDsa87>(7400, ACCOUNT_CONTEXT);
+    let t = time(|i| {
+        let c = &cases[i];
+        assert!(black_box(x1_mldsa_account::verify_mldsa_87(
+            &c.pk, &c.msg, &c.sig
+        )));
+    });
+    row("ML-DSA-87 account path (ctx, 7400 B msg)", t);
 
     // Ed25519 over a 4,000-byte message.
     let ed_ixs = ed25519_instructions(4000, 3000);

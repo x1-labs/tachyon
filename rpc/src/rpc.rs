@@ -3881,7 +3881,7 @@ pub mod rpc_full {
             } else {
                 verify_transaction_signatures(
                     &unsanitized_tx,
-                    mldsa_accounts_enabled(preflight_bank),
+                    preflight_bank.mldsa_account_features(),
                 )
                 .err()
             };
@@ -4056,7 +4056,8 @@ pub mod rpc_full {
             check_mldsa_accounts_gate(&unsanitized_tx, bank)?;
             // Verify before sanitizing: see `verify_transaction_signatures`.
             let verification_error = if sig_verify {
-                verify_transaction_signatures(&unsanitized_tx, mldsa_accounts_enabled(bank)).err()
+                verify_transaction_signatures(&unsanitized_tx, bank.mldsa_account_features())
+                    .err()
             } else {
                 None
             };
@@ -4563,36 +4564,30 @@ where
 /// `SignatureFailure`. For legacy/v0 transactions both paths sign the same
 /// bytes, so behavior is unchanged.
 ///
-/// X1: native ML-DSA signers (`enable_mldsa_accounts`) are verified here as
-/// well, via `x1_mldsa_account::check_transaction_signatures`.
+/// X1: native ML-DSA signers (`enable_mldsa_accounts`; ML-DSA-87 also
+/// `enable_mldsa_87`) are verified here as well, via
+/// `x1_mldsa_account::check_transaction_signatures`.
 fn verify_transaction_signatures(
     transaction: &VersionedTransaction,
-    mldsa_accounts_enabled: bool,
+    mldsa_features: x1_mldsa_account::AccountFeatures,
 ) -> std::result::Result<(), TransactionError> {
     x1_mldsa_account::check_transaction_signatures(
         &transaction.message.serialize(),
         &transaction.signatures,
         transaction.message.static_account_keys(),
-        mldsa_accounts_enabled,
+        mldsa_features,
     )
     .map_err(|_| TransactionError::SignatureFailure)
 }
 
-fn mldsa_accounts_enabled(bank: &Bank) -> bool {
-    bank.feature_set
-        .is_active(&agave_feature_set::enable_mldsa_accounts::id())
-}
-
 /// X1: reject a transaction with a native ML-DSA signer up front, with a
-/// clear message, while `enable_mldsa_accounts` is inactive (even with
-/// `skipPreflight`, since sigverify would drop it silently).
+/// clear message, while `enable_mldsa_accounts` (or, for an ML-DSA-87 signer,
+/// `enable_mldsa_87`) is inactive, even with `skipPreflight`, since
+/// sigverify would drop it silently.
 fn check_mldsa_accounts_gate(transaction: &VersionedTransaction, bank: &Bank) -> Result<()> {
-    if x1_mldsa_account::has_mldsa_slots(&transaction.signatures) && !mldsa_accounts_enabled(bank) {
-        return Err(Error::invalid_params(
-            x1_mldsa_account::SignerVerifyError::MlDsaAccountsDisabled.to_string(),
-        ));
-    }
-    Ok(())
+    bank.mldsa_account_features()
+        .check_slots(&transaction.signatures)
+        .map_err(|err| Error::invalid_params(err.to_string()))
 }
 
 fn sanitize_transaction(
@@ -9598,9 +9593,9 @@ pub mod tests {
         let tx =
             x1_mldsa_account::builder::transfer(&key, &Pubkey::new_unique(), 5, Hash::default())
                 .unwrap();
-        assert_eq!(verify_transaction_signatures(&tx, true), Ok(()));
+        assert_eq!(verify_transaction_signatures(&tx, x1_mldsa_account::AccountFeatures::all()), Ok(()));
         assert_eq!(
-            verify_transaction_signatures(&tx, false),
+            verify_transaction_signatures(&tx, x1_mldsa_account::AccountFeatures::default()),
             Err(TransactionError::SignatureFailure)
         );
 
@@ -9620,6 +9615,38 @@ pub mod tests {
         let legacy = large_versioned_transaction(false, 100);
         bank.deactivate_feature(&agave_feature_set::enable_mldsa_accounts::id());
         assert!(check_mldsa_accounts_gate(&legacy, &bank).is_ok());
+    }
+
+    #[test]
+    fn test_verify_transaction_signatures_mldsa_87_signer() {
+        use x1_mldsa_account::AccountFeatures;
+        let key = x1_mldsa_account::builder::MlDsaAccountKeypair::from_seed_87(&[8u8; 32]);
+        let tx =
+            x1_mldsa_account::builder::transfer(&key, &Pubkey::new_unique(), 5, Hash::default())
+                .unwrap();
+        assert_eq!(verify_transaction_signatures(&tx, AccountFeatures::all()), Ok(()));
+        for features in [AccountFeatures::new(true, false), AccountFeatures::default()] {
+            assert_eq!(
+                verify_transaction_signatures(&tx, features),
+                Err(TransactionError::SignatureFailure)
+            );
+        }
+
+        let genesis = create_genesis_config(100);
+        let mut bank = Bank::new_for_tests(&genesis.genesis_config);
+        bank.activate_feature(&agave_feature_set::enable_mldsa_accounts::id());
+        bank.deactivate_feature(&agave_feature_set::enable_mldsa_87::id());
+        let err = check_mldsa_accounts_gate(&tx, &bank).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidParams);
+        assert!(err.message.contains("enable_mldsa_87"), "{}", err.message);
+        // ML-DSA-44 is not affected by enable_mldsa_87
+        let key44 = x1_mldsa_account::builder::MlDsaAccountKeypair::from_seed(&[8u8; 32]);
+        let tx44 =
+            x1_mldsa_account::builder::transfer(&key44, &Pubkey::new_unique(), 5, Hash::default())
+                .unwrap();
+        assert!(check_mldsa_accounts_gate(&tx44, &bank).is_ok());
+        bank.activate_feature(&agave_feature_set::enable_mldsa_87::id());
+        assert!(check_mldsa_accounts_gate(&tx, &bank).is_ok());
     }
 
     /// Serialized v1 (or legacy) transaction of exactly `size` bytes.
@@ -9687,7 +9714,7 @@ pub mod tests {
     #[test]
     fn test_verify_transaction_signatures_v1() {
         let tx = large_versioned_transaction(true, 2_000);
-        assert_eq!(verify_transaction_signatures(&tx, false), Ok(()));
+        assert_eq!(verify_transaction_signatures(&tx, x1_mldsa_account::AccountFeatures::default()), Ok(()));
         // `SanitizedTransaction::verify()` signs over the v1 message without
         // its V1_PREFIX byte and therefore rejects this valid transaction;
         // that is why RPC verifies the unsanitized transaction instead.
@@ -9703,13 +9730,13 @@ pub mod tests {
         let mut tampered = tx;
         tampered.signatures[0] = Signature::from([1u8; 64]);
         assert_eq!(
-            verify_transaction_signatures(&tampered, false),
+            verify_transaction_signatures(&tampered, x1_mldsa_account::AccountFeatures::default()),
             Err(TransactionError::SignatureFailure)
         );
 
         // Legacy transactions: unchanged behavior, both paths agree.
         let legacy = large_versioned_transaction(false, 100);
-        assert_eq!(verify_transaction_signatures(&legacy, false), Ok(()));
+        assert_eq!(verify_transaction_signatures(&legacy, x1_mldsa_account::AccountFeatures::default()), Ok(()));
         let sanitized = sanitize_transaction(
             legacy,
             SimpleAddressLoader::Disabled,

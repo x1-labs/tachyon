@@ -1,6 +1,6 @@
 # ML-DSA feature rollout
 
-Four X1 feature gates are involved in ML-DSA support:
+These X1 feature gates are involved in ML-DSA support:
 
 | gate | from | what it does |
 |---|---|---|
@@ -8,6 +8,9 @@ Four X1 feature gates are involved in ML-DSA support:
 | `enable_mldsa_precompile` | #62 | the ML-DSA precompile (`MLDSASigVerify1111…`) verifies signatures; block cost charges 14,400 CU per ML-DSA signature; v1 messages price ML-DSA signatures at 14,400 CU each |
 | `enable_mldsa_fee_model` | #66 | the per-signature price and the 1,500-lamport minimum fee also for legacy / v0 messages |
 | `enable_mldsa_verify_syscall` | #66 | the `sol_mldsa_verify` syscall (public key read from account data) |
+| `enable_mldsa_accounts` | #67 | native ML-DSA accounts (`native-accounts.md`) |
+| `enable_tx_v1_8k` | #63 | v1 transactions up to 8,192 bytes, 10 lamports per byte above 4,096, `MAX_BLOCK_TX_BYTES` |
+| `enable_mldsa_87` | this PR | ML-DSA-87 in the precompile, `sol_mldsa_verify` and native accounts, priced at 38,400 CU per signature (`mldsa-87.md`) |
 
 ## v1 fee rules
 
@@ -50,3 +53,31 @@ Once either gate is active, binaries with and without #66 compute different fees
 ## Feature keys
 
 The X1 dev team holds the feature keys of `enable_mldsa_fee_model` (`AEWwXhYanpnSWyaiEREUVg8SwAKU8NKmUrKKg2KfUW8Q`) and `enable_mldsa_verify_syscall` (`5co3FDpRTR5MPsakzHoy3Gi1XcTAXHqZEJHiBiyPKgy4`). The keypairs are kept off-repo. This is dev code, and the team can rotate the keys before any public release.
+
+`enable_mldsa_87` (`CHeGhZ2gGUW8hM9LMbvpQ8nRrLpF7C9MVUBZ8DfTKQ6Q`) is held the same way.
+
+### Release rule for #70 (`enable_mldsa_87`)
+
+#70 changes what two existing gates do. With `enable_mldsa_87` inactive:
+
+- `enable_mldsa_precompile` (#62) now rejects ML-DSA-87 records.
+- `enable_mldsa_verify_syscall` (#66) now returns `InvalidParameterSet` for
+  level 87.
+
+Binaries with and without #70 therefore disagree on any level-87 instruction
+once either older gate is active. So:
+
+1. **#70 ships in the same release as #62, #66 and #67.** No release contains
+   the ML-DSA precompile or `sol_mldsa_verify` without the #70 level gate.
+2. **`enable_mldsa_precompile` and `enable_mldsa_verify_syscall` stay
+   inactive on every cluster until all validators run a release containing
+   #70.** This covers mainnet, testnet and every long-lived devnet. All these
+   gate keys are X1 dev-team keys, and none of them is activated on any
+   cluster.
+3. `enable_mldsa_87` itself is activated only after every validator runs that
+   release (rule below).
+
+### `enable_mldsa_87` activation
+
+`enable_mldsa_87` changes fees and block cost of ML-DSA-87 signatures only once active (inactive: priced exactly as before), so it follows the same release rule: activate it only after every validator runs a release containing it. Activate it with or after `enable_mldsa_accounts` and `enable_tx_v1_8k`; before `enable_tx_v1_8k` a native ML-DSA-87 transaction is simply too large.
+

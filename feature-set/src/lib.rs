@@ -92,6 +92,7 @@ pub struct FeatureSnapshot {
     pub validate_chained_block_id_2: bool,
     pub loaderv3_programdata_size_floor: bool,
     pub enable_mldsa_verify_syscall: bool,
+    pub enable_mldsa_87: bool,
 }
 
 impl From<&AHashMap<Pubkey, u64>> for FeatureSnapshot {
@@ -212,6 +213,7 @@ impl From<&AHashMap<Pubkey, u64>> for FeatureSnapshot {
             validate_chained_block_id_2: is_active(&validate_chained_block_id_2::ID),
             loaderv3_programdata_size_floor: is_active(&loaderv3_programdata_size_floor::ID),
             enable_mldsa_verify_syscall: is_active(&enable_mldsa_verify_syscall::ID),
+            enable_mldsa_87: is_active(&enable_mldsa_87::ID),
         }
     }
 }
@@ -380,6 +382,7 @@ impl FeatureSet {
             define_ltds_fee_only_semantics: snapshot.define_ltds_fee_only_semantics,
             loaderv3_programdata_size_floor: snapshot.loaderv3_programdata_size_floor,
             enable_mldsa_verify_syscall: snapshot.enable_mldsa_verify_syscall,
+            enable_mldsa_87: snapshot.enable_mldsa_87,
         }
     }
 }
@@ -1840,6 +1843,23 @@ pub mod enable_mldsa_verify_syscall {
     solana_pubkey::declare_id!("5co3FDpRTR5MPsakzHoy3Gi1XcTAXHqZEJHiBiyPKgy4");
 }
 
+pub mod enable_mldsa_87 {
+    //! X1: accept ML-DSA-87 (FIPS 204, NIST category 5) everywhere ML-DSA-44
+    //! is accepted: the ML-DSA precompile (parameter set 87), the
+    //! `sol_mldsa_verify` syscall (level 87) and native ML-DSA-87 accounts
+    //! (`enable_mldsa_accounts`, scheme tag 3, address
+    //! `sha256("x1-mldsa-account-v2" || 87 || pubkey || [bump])`). An
+    //! ML-DSA-87 signature costs `x1_mldsa_program::MLDSA_87_VERIFY_COMPUTE_UNITS`
+    //! (38,400 CU) in the fee and cost models instead of 14,400. Before
+    //! activation every ML-DSA-87 object is rejected and priced as before.
+    //! ML-DSA-87 transactions are larger than 4096 bytes, so they also need
+    //! `enable_tx_v1_8k`. See `docs/mldsa/mldsa-87.md`.
+    //!
+    //! Feature key held by the X1 dev team (keypair kept off-repo). This is dev
+    //! code: the team may rotate the key before a public release.
+    solana_pubkey::declare_id!("CHeGhZ2gGUW8hM9LMbvpQ8nRrLpF7C9MVUBZ8DfTKQ6Q");
+}
+
 pub static FEATURE_NAMES: LazyLock<AHashMap<Pubkey, &'static str>> = LazyLock::new(|| {
     [
         (secp256k1_program_enabled::id(), "secp256k1 program"),
@@ -2956,6 +2976,10 @@ pub static FEATURE_NAMES: LazyLock<AHashMap<Pubkey, &'static str>> = LazyLock::n
         (
             enable_mldsa_verify_syscall::id(),
             "X1: sol_mldsa_verify syscall (ML-DSA verify against account-held public key)",
+        ),
+        (
+            enable_mldsa_87::id(),
+            "X1: ML-DSA-87 (precompile, sol_mldsa_verify, native accounts) with per-level price",
         ),
     ]
     .iter()

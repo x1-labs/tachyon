@@ -216,10 +216,11 @@ impl UnverifiedSignatures {
         }
     }
 
-    /// Verify all collected signatures. `mldsa_accounts_enabled` is the
-    /// state of `enable_mldsa_accounts` in the bank being replayed: with it
-    /// off, any transaction with a native ML-DSA signer slot fails.
-    pub fn verify(&self, mldsa_accounts_enabled: bool) -> Result<()> {
+    /// Verify all collected signatures. `mldsa_features` are the states of
+    /// `enable_mldsa_accounts` / `enable_mldsa_87` in the bank being replayed:
+    /// with the first off, any transaction with a native ML-DSA signer slot
+    /// fails, with the second off any with an ML-DSA-87 signer slot.
+    pub fn verify(&self, mldsa_features: x1_mldsa_account::AccountFeatures) -> Result<()> {
         let verification_items = self
             .signatures
             .par_iter()
@@ -241,7 +242,7 @@ impl UnverifiedSignatures {
                         &tx.serialized_message,
                         &tx.signatures,
                         &tx.signer_pubkeys,
-                        mldsa_accounts_enabled,
+                        mldsa_features,
                     )
                 })
         };
@@ -838,7 +839,7 @@ mod tests {
         let Ok(txs) = txs else {
             return false;
         };
-        skip_verification || txs.unverified_signatures.verify(true).is_ok()
+        skip_verification || txs.unverified_signatures.verify(x1_mldsa_account::AccountFeatures::all()).is_ok()
     }
 
     #[test]
@@ -922,10 +923,10 @@ mod tests {
         let ed_tx = system_transaction::transfer(&keypair, &keypair.pubkey(), 1, zero);
         let entries = vec![entry_with(tx.clone()), Entry::new(&zero, 0, vec![ed_tx])];
         let txs = validate_and_hash_transactions(entries, 2, &thread_pool, validate).unwrap();
-        assert!(txs.unverified_signatures.verify(true).is_ok());
+        assert!(txs.unverified_signatures.verify(x1_mldsa_account::AccountFeatures::all()).is_ok());
         // gate off: the same (valid) entries fail verification
         assert_eq!(
-            txs.unverified_signatures.verify(false),
+            txs.unverified_signatures.verify(x1_mldsa_account::AccountFeatures::default()),
             Err(TransactionError::SignatureFailure)
         );
         // Ed25519-only entries are unaffected by the gate
@@ -940,7 +941,7 @@ mod tests {
             )],
         )];
         let txs = validate_and_hash_transactions(ed_only, 1, &thread_pool, validate).unwrap();
-        assert!(txs.unverified_signatures.verify(false).is_ok());
+        assert!(txs.unverified_signatures.verify(x1_mldsa_account::AccountFeatures::default()).is_ok());
 
         let mut bad = tx;
         if let solana_message::VersionedMessage::V1(message) = &mut bad.message {
@@ -949,7 +950,7 @@ mod tests {
         let txs = validate_and_hash_transactions(vec![entry_with(bad)], 1, &thread_pool, validate)
             .unwrap();
         assert_eq!(
-            txs.unverified_signatures.verify(true),
+            txs.unverified_signatures.verify(x1_mldsa_account::AccountFeatures::all()),
             Err(TransactionError::SignatureFailure)
         );
     }
@@ -981,7 +982,7 @@ mod tests {
             validate_and_hash_transactions(entries, 1, &thread_pool, validate_and_hash_transaction)
                 .expect("transaction validation and hashing must not verify signatures");
         assert_eq!(txs.entries.len(), 1);
-        assert!(txs.unverified_signatures.verify(true).is_ok());
+        assert!(txs.unverified_signatures.verify(x1_mldsa_account::AccountFeatures::all()).is_ok());
 
         let mut tx = system_transaction::transfer(&keypair, &keypair.pubkey(), 1, zero);
         tx.signatures[0] = solana_signature::Signature::default();
@@ -991,7 +992,7 @@ mod tests {
                 .expect("transaction validation and hashing must not verify signatures");
         assert_eq!(txs.entries.len(), 1);
         assert!(matches!(
-            txs.unverified_signatures.verify(true),
+            txs.unverified_signatures.verify(x1_mldsa_account::AccountFeatures::all()),
             Err(solana_transaction_error::TransactionError::SignatureFailure)
         ));
     }

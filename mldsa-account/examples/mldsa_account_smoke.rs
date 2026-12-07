@@ -1,7 +1,7 @@
 //! Smoke client for X1 native ML-DSA accounts (`enable_mldsa_accounts`).
 //!
 //! ```text
-//! mldsa_account_smoke keygen   --out KEY.json [--seed-hex HEX32]   (refuses to overwrite KEY.json)
+//! mldsa_account_smoke keygen   --out KEY.json [--seed-hex HEX32] [--level 44|87]   (refuses to overwrite KEY.json)
 //! mldsa_account_smoke address  --key KEY.json
 //! mldsa_account_smoke airdrop  --url URL --key KEY.json --lamports N
 //! mldsa_account_smoke balance  --url URL --key KEY.json
@@ -14,6 +14,10 @@
 //! "address_version":2,"bump":N}`. The seed is the FIPS 204 key-generation
 //! seed (`xi`); keep the file private. The address is always re-derived from
 //! the seed (v2, off-curve); a stale `address` field is reported and ignored.
+//! `--level 87` (default 44) makes an ML-DSA-87 key (`"scheme":"ml-dsa-87",
+//! "parameter_set":87`; needs `enable_mldsa_87` and, for its 7,487-byte
+//! transfer, `enable_tx_v1_8k`). A key file without `parameter_set` is
+//! ML-DSA-44.
 //! `transfer` prints one JSON line with signature, slot, status, size, fee
 //! and compute units, for RESULTS.md / results.json.
 
@@ -36,8 +40,8 @@ use {
 fn usage() -> ! {
     eprintln!(
         "usage: mldsa_account_smoke <keygen|address|airdrop|balance|transfer> [--out F] [--key \
-         F] [--url U] [--to PK] [--lamports N] [--seed-hex H] [--tamper] [--skip-preflight] \
-         [--no-confirm]"
+         F] [--url U] [--to PK] [--lamports N] [--seed-hex H] [--level 44|87] [--tamper] \
+         [--skip-preflight] [--no-confirm]"
     );
     exit(2)
 }
@@ -59,7 +63,11 @@ fn load_key(path: &str) -> MlDsaAccountKeypair {
     let seed: [u8; 32] = hex_decode(v["seed"].as_str().expect("seed"))
         .try_into()
         .expect("32-byte seed");
-    let key = MlDsaAccountKeypair::from_seed(&seed);
+    let parameter_set = v["parameter_set"].as_u64().unwrap_or(44);
+    let key = u8::try_from(parameter_set)
+        .ok()
+        .and_then(|ps| MlDsaAccountKeypair::from_seed_with_parameter_set(ps, &seed))
+        .unwrap_or_else(|| panic!("{path}: unsupported parameter_set {parameter_set}"));
     let stored = v["address"].as_str().unwrap_or_default();
     if !stored.is_empty() && stored != key.address().to_string() {
         eprintln!(
@@ -105,11 +113,19 @@ fn main() {
                     s
                 }
             };
-            let key = MlDsaAccountKeypair::from_seed(&seed);
+            let level: u8 = opts
+                .get("level")
+                .map(|l| l.parse().expect("--level 44|87"))
+                .unwrap_or(44);
+            let key = MlDsaAccountKeypair::from_seed_with_parameter_set(level, &seed)
+                .unwrap_or_else(|| {
+                    eprintln!("--level must be 44 or 87");
+                    exit(2)
+                });
             let out = opt("out");
             let body = json!({
-                "scheme": "ml-dsa-44",
-                "parameter_set": 44,
+                "scheme": format!("ml-dsa-{level}"),
+                "parameter_set": level,
                 "seed": hex_encode(&seed),
                 "public_key": hex_encode(key.public_key()),
                 "address": key.address().to_string(),
@@ -203,6 +219,7 @@ fn main() {
             let sent = client.send_transaction_with_config(&tx, config);
             let mut row = json!({
                 "kind": if opts.contains_key("tamper") { "transfer-tampered" } else { "transfer" },
+                "parameter_set": key.parameter_set(),
                 "from": key.address().to_string(),
                 "to": to.to_string(),
                 "lamports": lamports,

@@ -38,18 +38,26 @@
 //! the Instructions sysvar.
 
 use {
-    agave_feature_set::FeatureSet, solana_precompile_error::PrecompileError,
-    x1_mldsa_account::parse_auth_data,
+    agave_feature_set::FeatureSet,
+    solana_precompile_error::PrecompileError,
+    x1_mldsa_account::{SCHEME_MLDSA_87, parse_auth_data},
 };
 
 pub fn verify(
     data: &[u8],
     _instruction_datas: &[&[u8]],
-    _feature_set: &FeatureSet,
+    feature_set: &FeatureSet,
 ) -> Result<(), PrecompileError> {
-    parse_auth_data(data)
-        .map(|_| ())
-        .map_err(|_| PrecompileError::InvalidInstructionDataSize)
+    let entries =
+        parse_auth_data(data).map_err(|_| PrecompileError::InvalidInstructionDataSize)?;
+    // X1 `enable_mldsa_87`: an ML-DSA-87 entry is structurally invalid until
+    // the gate is active (as it was before the gate existed).
+    if !feature_set.is_active(&agave_feature_set::enable_mldsa_87::id())
+        && entries.iter().any(|entry| entry.scheme == SCHEME_MLDSA_87)
+    {
+        return Err(PrecompileError::InvalidInstructionDataSize);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -75,6 +83,26 @@ mod tests {
         bad.pop();
         assert!(verify(&bad, &[], &all).is_err());
         assert!(verify(&[], &[], &all).is_err());
+    }
+
+    #[test]
+    fn test_structure_87_behind_feature() {
+        let mut data = vec![0u8; AUTH_HEADER_SIZE + x1_mldsa_account::AUTH_ENTRY_SIZE_87];
+        data[..4].copy_from_slice(&[1, 1, 0, SCHEME_MLDSA_87]);
+        let all = FeatureSet::all_enabled();
+        assert!(verify(&data, &[], &all).is_ok());
+        let mut gate_off = FeatureSet::all_enabled();
+        gate_off.deactivate(&agave_feature_set::enable_mldsa_87::id());
+        assert_eq!(
+            verify(&data, &[], &gate_off),
+            Err(PrecompileError::InvalidInstructionDataSize)
+        );
+        // -44 is not affected by the gate
+        assert!(verify(&auth_data(), &[], &gate_off).is_ok());
+        // tag 2 (ML-DSA-65) is never accepted
+        let mut data65 = auth_data();
+        data65[3] = 2;
+        assert!(verify(&data65, &[], &all).is_err());
     }
 
     #[test]

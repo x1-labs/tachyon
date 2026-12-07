@@ -25,7 +25,8 @@ import {
 
 const kp = MlDsaKeypair.generate(44);           // or new MlDsaKeypair(44, seed32)
 kp.vaultAddress();   // { address, bump }: seeds [b"mldsa-vault", sha256(44 || pk)]
-kp.nativeAddress();  // v2: first bump 255..0 with sha256("x1-mldsa-account-v2" || 44 || pk || bump) off the Ed25519 curve
+kp.nativeAddress();  // v2: first bump 255..0 with sha256("x1-mldsa-account-v2" || p || pk || bump) off the Ed25519 curve
+                     // (p = 44 or 87: native accounts take ML-DSA-44 and ML-DSA-87 keys; 65 throws)
 kp.sign(msg, ctx);   // pure ML-DSA, deterministic (pass { hedged: true } for the randomized variant)
 
 // What a vault action signature covers (vault v3: bound to a cluster id and an expiry slot). The id is
@@ -36,7 +37,7 @@ const validUntilSlot = (await rpc.getSlot()) + 150n;              // later: Cust
 vaultSignedMessage(cid, vault, decodeVaultAccount(data).nonce, validUntilSlot, { type: 'Transfer', destination, lamports: 1000n });
 // offline: vaultSignedMessage(clusterId('x1-localnet'), vault, nonce, validUntilSlot, action)
 
-// v1 transactions (4096-byte SIMD-0385 format)
+// v1 transactions (SIMD-0385; 4096 bytes, or up to 8192 with enable_tx_v1_8k)
 const rpc = new Rpc('http://127.0.0.1:18899');
 const payer = await readSolanaKeypair('payer.json');   // Ed25519 fee payer (throwaway)
 const tx = buildVerifyTx({ payer, keypair: kp, message, recentBlockhash: await rpc.latestBlockhash() });
@@ -46,7 +47,12 @@ console.log(await rpc.confirm(tx.signature));   // { signature, slot, ok, err, c
 
 `buildHybridTx` adds an Ed25519 precompile instruction. That instruction reads the message bytes from the ML-DSA
 instruction, so they appear only once in the transaction. With the default v1 config, a hybrid transaction with an
-8-byte message is 4094 bytes, so the message can be at most 10 bytes.
+8-byte message is 4094 bytes, so the message can be at most 10 bytes within 4096 bytes.
+
+Size limits: `MAX_V1_TX_SIZE` (4096) is the v1 limit without `enable_tx_v1_8k`, and `MAX_V1_TX_SIZE_8K` (8192) is the
+limit with it. The builders (`checkSize`) refuse anything over 8192 bytes and accept 4097..=8192.
+`needsTxV1_8k(size)` tells you whether the cluster must have `enable_tx_v1_8k`
+(`ENABLE_TX_V1_8K_FEATURE`), and the JS CLI prints a note on stderr when it does.
 
 Low-level builders: `mldsaInstruction`, `ed25519InstructionReferencing`, `compileV1Message` and `signV1Transaction`.
 `compileV1Message` orders accounts the same way as `solana_message::v1::Message::try_compile`.
@@ -68,14 +74,30 @@ and must differ from `destAta`); `associatedTokenAddress` finds the vault's ATA.
 accept ML-DSA-44 keys only. 
 
 Native ML-DSA accounts (`native-wire.md`): `buildNativeTransferTx` and `buildNativeTx` build transactions whose fee
-payer and only required signer is the ML-DSA address. There is no Ed25519 payer. Slot 0 holds the ML-DSA marker and
-an auth instruction carries the public key and signature. A transfer is 4000 bytes. The validator needs
-`enable_mldsa_accounts` to be active.
+payer is the ML-DSA address. There is no Ed25519 payer. Ed25519 co-signers (`ed25519Signers`) are optional and sign
+the final message. Slot 0 holds the ML-DSA marker
+(`sha256(sig) || sha256(0x01 || sig)[..24] || scheme || "x1mldsa"`). An auth instruction (no accounts) carries
+`1 | 1 | signer_index | scheme | public key | signature`. The ML-DSA signature covers the message with those signature
+bytes zeroed, using context `x1-mldsa-account-v1` at both levels.
+
+| level | scheme | auth data | transfer | hybrid (+ Ed25519 co-signer) | gates |
+|---|---|---|---|---|---|
+| ML-DSA-44 | 1 | 3736 bytes | 4000 bytes | 4114 bytes | `enable_mldsa_accounts` |
+| ML-DSA-87 | 3 | 7223 bytes | 7487 bytes | 7601 bytes | `enable_mldsa_accounts`, `enable_mldsa_87`, `enable_tx_v1_8k` |
+
+Scheme 2 is reserved for ML-DSA-65 and rejected. ML-DSA-65 keys get no native address. Helpers: `nativeSchemeTag`,
+`nativeSchemeParameterSet`, `nativeAuthEntrySize`, `nativeAuthData`, `nativeSignatureSlot(sig, scheme)`, and
+`verifyNativeTx(wire)`. The last one is a local mirror of the validator's checks: scheme and entry size, slot,
+address, ML-DSA signature over the zeroed payload, and Ed25519 co-signers. `parseV1Transaction` parses v1 wire bytes.
+Feature ids: `ENABLE_MLDSA_ACCOUNTS_FEATURE`, `ENABLE_MLDSA_87_FEATURE` and `ENABLE_TX_V1_8K_FEATURE`. Fees are not
+hard-coded. `rpc.confirm` reports the fee the cluster charged; ask the RPC (`getFeeForMessage`) for a quote. The
+ML-DSA-87 transfer and hybrid are byte-identical to the Rust CLI's, and the `vectors_87` address vectors are shared
+with it.
 
 ## CLI
 
 ```sh
-node bin/x1-mldsa.js keygen --out mldsa-key.json
+node bin/x1-mldsa.js keygen --out mldsa-key.json [--param 44|65|87]   # native accounts: 44 or 87
 node bin/x1-mldsa.js addresses --key mldsa-key.json
 node bin/x1-mldsa.js verify-send --url http://127.0.0.1:18899 --key mldsa-key.json --payer payer.json
 node bin/x1-mldsa.js account-transfer --url http://127.0.0.1:48899 --key mldsa-key.json --to <PUBKEY> --lamports 1000

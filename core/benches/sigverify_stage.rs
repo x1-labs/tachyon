@@ -184,7 +184,7 @@ fn bench_shrink_sigverify_stage_core(bencher: &mut Bencher, discard_factor: i32)
             &mut batches,
             false,
             num_valid_packets,
-            Default::default(),
+            sigverify::SigverifyFeatures::default(),
         );
         verify_time.stop();
         black_box(sigverify::count_valid_packets(&batches));

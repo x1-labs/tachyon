@@ -1300,6 +1300,68 @@ mod block_tx_bytes_tests {
 
     // enable_tx_v1_8k on: the byte budget rejects the transaction that would
     // push the block past it, atomically, and `remove` gives the bytes back.
+    /// F-1 with ML-DSA-87: a block of native ML-DSA-87 transfers (7,487 bytes
+    /// each) stops at `MAX_BLOCK_TX_BYTES` when only the byte budget limits
+    /// it; with the default compute-unit limits the block cost limit binds
+    /// first (ML-DSA-87 signers are priced at 38,400 CU), so the byte budget
+    /// does not need tightening for ML-DSA-87.
+    #[test]
+    fn test_block_tx_bytes_limit_mldsa_87_block() {
+        use {
+            crate::block_cost_limits::{MAX_BLOCK_TX_BYTES, MAX_BLOCK_UNITS},
+            x1_mldsa_account::builder::{MlDsaAccountKeypair, transfer},
+        };
+        let key = MlDsaAccountKeypair::from_seed_87(&[87u8; 32]);
+        let tx = runtime_tx(
+            transfer(&key, &Pubkey::new_unique(), 1, BLOCKHASH).unwrap(),
+            None,
+        );
+        let feature_set = feature_set();
+        let cost = CostModel::calculate_cost(&tx, &feature_set);
+        let size = cost.transaction_wire_size();
+        // v1 is charged an upper bound of the wire size (7,487 bytes)
+        assert!((7_487..=7_487 + 16).contains(&size), "{size}");
+        assert_eq!(
+            cost.signature_cost(),
+            SIGNATURE_COST + crate::block_cost_limits::MLDSA_87_VERIFY_COST
+        );
+
+        // Byte budget only.
+        let mut tracker = CostTracker::default();
+        tracker.set_limits(u64::MAX, u64::MAX, u64::MAX, u64::MAX);
+        tracker.set_block_tx_bytes_limit(Some(MAX_BLOCK_TX_BYTES));
+        let fit = MAX_BLOCK_TX_BYTES / size;
+        for _ in 0..fit {
+            tracker.try_add(&cost).unwrap();
+        }
+        assert_eq!(tracker.block_tx_bytes(), fit * size);
+        assert_eq!(
+            tracker.try_add(&cost).unwrap_err(),
+            CostTrackerError::WouldExceedBlockTxBytesLimit
+        );
+        assert_eq!(tracker.transaction_count(), fit);
+
+        // Default limits: the block cost limit is reached first.
+        let mut tracker = CostTracker::default();
+        tracker.set_limits(u64::MAX, MAX_BLOCK_UNITS, u64::MAX, u64::MAX);
+        tracker.set_block_tx_bytes_limit(Some(MAX_BLOCK_TX_BYTES));
+        let mut added = 0u64;
+        let err = loop {
+            match tracker.try_add(&cost) {
+                Ok(_) => added += 1,
+                Err(err) => break err,
+            }
+        };
+        assert_eq!(err, CostTrackerError::WouldExceedBlockMaxLimit);
+        // 1,410 transfers (about 10.6 MB) by compute units vs 2,237 by bytes.
+        assert_eq!(added, MAX_BLOCK_UNITS / cost.sum());
+        assert_eq!(added, 1_410);
+        assert_eq!(tracker.block_tx_bytes(), added * size);
+        assert_eq!(tracker.block_tx_bytes(), 10_573_590);
+        assert_eq!(fit, 2_237);
+        assert!(tracker.block_tx_bytes() < MAX_BLOCK_TX_BYTES);
+    }
+
     #[test]
     fn test_block_tx_bytes_limit_enforced() {
         let payer = Keypair::new();

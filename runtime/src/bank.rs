@@ -5053,6 +5053,17 @@ impl Bank {
         }
     }
 
+    /// X1: the native ML-DSA account gates of this bank
+    /// (`enable_mldsa_accounts`, `enable_mldsa_87`), as passed to
+    /// `x1_mldsa_account` signature verification.
+    pub fn mldsa_account_features(&self) -> x1_mldsa_account::AccountFeatures {
+        x1_mldsa_account::AccountFeatures::new(
+            self.feature_set
+                .is_active(&agave_feature_set::enable_mldsa_accounts::id()),
+            self.feature_set.snapshot().enable_mldsa_87,
+        )
+    }
+
     /// Verify the transaction signatures, hash and other metadata.
     pub fn verify_transaction(
         &self,
@@ -5114,16 +5125,15 @@ impl Bank {
                 return Err(solana_transaction_error::TransactionError::SanitizeFailure);
             }
 
-            // X1 native ML-DSA signers (`enable_mldsa_accounts`): rejected
-            // outright while the feature is inactive, in every verification
-            // mode. Replay validates with `HashOnly` here and verifies the
-            // signatures later in `UnverifiedSignatures::verify`, which also
-            // receives the gate; rejecting early fails the block before any
-            // signature work.
-            let mldsa_accounts_enabled = self
-                .feature_set
-                .is_active(&agave_feature_set::enable_mldsa_accounts::id());
-            if !mldsa_accounts_enabled && x1_mldsa_account::has_mldsa_slots(&tx.signatures) {
+            // X1 native ML-DSA signers (`enable_mldsa_accounts`, ML-DSA-87
+            // signers also `enable_mldsa_87`): rejected outright while a
+            // needed feature is inactive, in every verification mode. Replay
+            // validates with `HashOnly` here and verifies the signatures later
+            // in `UnverifiedSignatures::verify`, which also receives the
+            // gates; rejecting early fails the block before any signature
+            // work.
+            let mldsa_account_features = self.mldsa_account_features();
+            if mldsa_account_features.check_slots(&tx.signatures).is_err() {
                 return Err(TransactionError::SignatureFailure);
             }
 
@@ -5132,7 +5142,7 @@ impl Bank {
                     serialized_message,
                     &tx.signatures,
                     tx.message.static_account_keys(),
-                    mldsa_accounts_enabled,
+                    mldsa_account_features,
                 )
             {
                 return Err(TransactionError::SignatureFailure);

@@ -10,7 +10,13 @@
 //! * `0x00 Register`: `[0, parameter_set, public_key...]`.
 //!   Accounts: `[key_account (writable, signer, owned by this program)]`. The
 //!   account must have exactly `8 + public_key_len` bytes of data and must not
-//!   be registered yet (its version byte is 0). Requiring the key account's
+//!   be registered yet (its version byte is 0). A parameter set the cluster
+//!   does not accept yet (ML-DSA-87 while `enable_mldsa_87` is inactive) is
+//!   rejected with `Custom(1)` (`InvalidParameterSet`): for ML-DSA-87 only,
+//!   Register probes `sol_mldsa_verify` with an all-zero signature, which
+//!   returns `InvalidParameterSet` while the level is gated off and
+//!   `InvalidSignature` otherwise. ML-DSA-44 / ML-DSA-65 registration does not
+//!   call the syscall (unchanged cost). Requiring the key account's
 //!   signature means nobody else can register a key into an account created
 //!   in an earlier transaction (no front-running between create and register).
 //! * `0x01 Verify`: `[1, signature..., message...]` (signature length implied
@@ -34,8 +40,8 @@ use {
     x1_mldsa_program::{
         MlDsaParameterSet,
         syscall::{
-            REGISTERED_PUBLIC_KEY_HEADER_LEN, mldsa_verify, parse_registered_public_key,
-            registered_public_key_data,
+            MlDsaVerifyError, REGISTERED_PUBLIC_KEY_HEADER_LEN, mldsa_verify,
+            parse_registered_public_key, registered_public_key_data,
         },
     },
 };
@@ -80,6 +86,26 @@ fn process_instruction(
             }
             if data[0] != 0 {
                 return Err(ProgramError::AccountAlreadyInitialized);
+            }
+            // Level gate probe (see the module docs), ML-DSA-87 only: refuse
+            // when the syscall itself refuses the parameter set. ML-DSA-44 and
+            // ML-DSA-65 registration stays as it was (no syscall call).
+            if parameter_set == MlDsaParameterSet::MlDsa87
+                && matches!(
+                    mldsa_verify(
+                        parameter_set,
+                        &vec![0u8; parameter_set.signature_size()],
+                        public_key,
+                        &[],
+                        &[],
+                    ),
+                    Err(MlDsaVerifyError::InvalidParameterSet)
+                )
+            {
+                msg!("ML-DSA parameter set not enabled on this cluster");
+                return Err(ProgramError::Custom(
+                    MlDsaVerifyError::InvalidParameterSet as u32,
+                ));
             }
             let registered = registered_public_key_data(parameter_set, public_key)
                 .ok_or(ProgramError::InvalidInstructionData)?;

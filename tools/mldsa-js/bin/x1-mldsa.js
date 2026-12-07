@@ -1,15 +1,18 @@
 #!/usr/bin/env node
 // Minimal JS counterpart of `mldsa-cli` (same key file format, same txs).
-//   x1-mldsa keygen --out FILE [--param 44]
+//   x1-mldsa keygen --out FILE [--param 44|65|87]   (native accounts: 44 or 87; vault: 44)
 //   x1-mldsa addresses --key FILE
 //   x1-mldsa verify-send --url URL --key FILE --payer FILE [--msg-hex HEX] [--dry-run]
 //   x1-mldsa account-transfer --url URL --key FILE --to PUBKEY --lamports N [--dry-run]
+//     (an ML-DSA-87 key gives a 7487-byte tx: needs enable_mldsa_87 + enable_tx_v1_8k)
 //   x1-mldsa hybrid-send --url URL --key FILE --payer FILE --ed25519 FILE --msg-hex HEX [--dry-run]
 import { createHash } from 'node:crypto';
 import {
   MlDsaKeypair, readKeyFile, writeKeyFile, readSolanaKeypair, fromHex, bs58decode,
-  buildVerifyTx, buildHybridTx, buildNativeTransferTx, Rpc, toBase64,
+  buildVerifyTx, buildHybridTx, buildNativeTransferTx, Rpc, toBase64, needsTxV1_8k, MAX_V1_TX_SIZE,
 } from '../src/index.js';
+
+const NATIVE_PARAMETER_SETS = [44, 87];
 
 const [cmd, ...rest] = process.argv.slice(2);
 const args = {};
@@ -29,6 +32,9 @@ async function send(build) {
   const rpc = new Rpc(args.url ?? 'http://127.0.0.1:18899');
   const recentBlockhash = args.blockhash ?? (await rpc.latestBlockhash());
   const tx = build(recentBlockhash);
+  if (needsTxV1_8k(tx.size)) {
+    console.error(`note: ${tx.size} bytes is over the ${MAX_V1_TX_SIZE}-byte v1 limit; the cluster needs enable_tx_v1_8k (v1 up to 8192 bytes)`);
+  }
   if (args['dry-run']) {
     console.log(JSON.stringify({ signature: tx.signature, size: tx.size, base64: toBase64(tx.wire) }));
     return;
@@ -43,13 +49,15 @@ try {
       const kp = MlDsaKeypair.generate(Number(args.param ?? 44));
       await writeKeyFile(need('out'), kp, { force: !!args.force });
       const is44 = kp.parameterSet === 44;
-      console.log(JSON.stringify({ out: args.out, vault: is44 ? kp.vaultAddress().address : null, native: is44 ? kp.nativeAddress() : null }));
+      const native = NATIVE_PARAMETER_SETS.includes(kp.parameterSet) ? kp.nativeAddress() : null;
+      console.log(JSON.stringify({ out: args.out, vault: is44 ? kp.vaultAddress().address : null, native }));
       break;
     }
     case 'addresses': {
       const kp = await readKeyFile(need('key'));
       const v = kp.parameterSet === 44 ? kp.vaultAddress() : null;
-      console.log(JSON.stringify({ parameterSet: kp.parameterSet, vault: v?.address ?? null, bump: v?.bump ?? null, native: v ? kp.nativeAddress() : null }));
+      const native = NATIVE_PARAMETER_SETS.includes(kp.parameterSet) ? kp.nativeAddress() : null;
+      console.log(JSON.stringify({ parameterSet: kp.parameterSet, vault: v?.address ?? null, bump: v?.bump ?? null, native }));
       break;
     }
     case 'verify-send': {

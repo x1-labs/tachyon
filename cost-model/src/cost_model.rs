@@ -161,11 +161,27 @@ impl CostModel {
         feature_set.is_active(&agave_feature_set::enable_mldsa_precompile::id())
     }
 
+    /// Whether ML-DSA-87 signatures are priced at [`MLDSA_87_VERIFY_COST`]
+    /// (X1 `enable_mldsa_87`); before activation they cost what any ML-DSA
+    /// signature did before the gate existed.
+    pub fn mldsa_87_enabled(feature_set: &FeatureSet) -> bool {
+        feature_set.is_active(&agave_feature_set::enable_mldsa_87::id())
+    }
+
     /// Returns signature details and the total signature cost
     fn get_signature_cost(transaction: &impl TransactionMeta, feature_set: &FeatureSet) -> u64 {
         let signatures_count_detail = transaction.signature_details();
         let num_mldsa_signatures = if Self::mldsa_signature_cost_enabled(feature_set) {
             transaction.num_mldsa_instruction_signatures()
+        } else {
+            0
+        };
+        // X1 `enable_mldsa_87`: ML-DSA-87 records cost MLDSA_87_VERIFY_COST
+        // instead of MLDSA_VERIFY_COST (counted above at the base price).
+        let num_mldsa_87_signatures = if Self::mldsa_signature_cost_enabled(feature_set)
+            && Self::mldsa_87_enabled(feature_set)
+        {
+            transaction.num_mldsa_87_instruction_signatures()
         } else {
             0
         };
@@ -189,6 +205,7 @@ impl CostModel {
                     .saturating_mul(SECP256R1_VERIFY_COST),
             )
             .saturating_add(num_mldsa_signatures.saturating_mul(MLDSA_VERIFY_COST))
+            .saturating_add(num_mldsa_87_signatures.saturating_mul(MLDSA_87_EXTRA_COST))
     }
 
     /// Returns the total write-lock cost.
@@ -207,9 +224,15 @@ impl CostModel {
         feature_set: &FeatureSet,
     ) -> u64 {
         if feature_set.is_active(&agave_feature_set::enable_mldsa_accounts::id()) {
+            let num_mldsa_87 = if Self::mldsa_87_enabled(feature_set) {
+                transaction.num_mldsa_87_account_signatures()
+            } else {
+                0
+            };
             transaction
                 .num_mldsa_account_signatures()
                 .saturating_mul(MLDSA_VERIFY_COST)
+                .saturating_add(num_mldsa_87.saturating_mul(MLDSA_87_EXTRA_COST))
         } else {
             0
         }
@@ -914,7 +937,10 @@ mod tests {
         );
         assert_eq!(MLDSA_VERIFY_COST, 14_400);
         // The fee model (`enable_mldsa_fee_model`) charges the same amount.
-        assert_eq!(MLDSA_VERIFY_COST, x1_mldsa_program::MLDSA_VERIFY_COMPUTE_UNITS);
+        assert_eq!(
+            MLDSA_VERIFY_COST,
+            x1_mldsa_program::MLDSA_VERIFY_COMPUTE_UNITS
+        );
     }
 
     #[test]
@@ -1123,6 +1149,84 @@ mod tests {
         assert_eq!(auth_cost.sum(), unknown_cost.sum() + MLDSA_VERIFY_COST);
         // The precompile counter is unaffected.
         assert_eq!(auth_cost.num_mldsa_instruction_signatures(), 0);
+    }
+
+    /// X1 `enable_mldsa_87`: ML-DSA-87 signatures (precompile records with
+    /// parameter set 87, native ML-DSA-87 signers) cost MLDSA_87_VERIFY_COST
+    /// in the block cost once the gate is active, MLDSA_VERIFY_COST before.
+    #[test]
+    fn test_cost_model_mldsa_87_signature_cost() {
+        let (mint_keypair, start_hash) = test_setup();
+        let record = |level: u8| {
+            x1_mldsa_program::MlDsaSignatureOffsets {
+                parameter_set: level,
+                ..Default::default()
+            }
+            .to_bytes()
+        };
+        let mut precompile_data = vec![3u8, 0];
+        for level in [87, 44, 87] {
+            precompile_data.extend_from_slice(&record(level));
+        }
+        let tx_with = |instructions: Vec<Instruction>| {
+            RuntimeTransaction::from_transaction_for_tests(Transaction::new_signed_with_payer(
+                &instructions,
+                Some(&mint_keypair.pubkey()),
+                &[&mint_keypair],
+                start_hash,
+            ))
+        };
+        let precompile_tx = tx_with(vec![Instruction::new_with_bytes(
+            x1_mldsa_program::id(),
+            &precompile_data,
+            vec![],
+        )]);
+        let auth = |scheme: u8| {
+            Instruction::new_with_bytes(x1_mldsa_account::id(), &[1, 1, 0, scheme], vec![])
+        };
+        let auth87_tx = tx_with(vec![auth(x1_mldsa_account::SCHEME_MLDSA_87)]);
+        let auth44_tx = tx_with(vec![auth(x1_mldsa_account::SCHEME_MLDSA_44)]);
+        assert_eq!(precompile_tx.num_mldsa_instruction_signatures(), 3);
+        assert_eq!(precompile_tx.num_mldsa_87_instruction_signatures(), 2);
+        assert_eq!(auth87_tx.num_mldsa_account_signatures(), 1);
+        assert_eq!(auth87_tx.num_mldsa_87_account_signatures(), 1);
+        assert_eq!(auth44_tx.num_mldsa_87_account_signatures(), 0);
+        assert_eq!(MLDSA_87_VERIFY_COST, 38_400);
+        assert_eq!(MLDSA_87_EXTRA_COST, 24_000);
+        assert_eq!(
+            MLDSA_87_VERIFY_COST,
+            x1_mldsa_program::verify_compute_units(87, true)
+        );
+
+        let gate_on = FeatureSet::all_enabled();
+        let mut gate_off = FeatureSet::all_enabled();
+        gate_off.deactivate(&agave_feature_set::enable_mldsa_87::id());
+        assert!(CostModel::mldsa_87_enabled(&gate_on));
+        assert!(!CostModel::mldsa_87_enabled(&gate_off));
+        let sig = |tx, fs| CostModel::calculate_cost(tx, fs).signature_cost();
+        assert_eq!(
+            sig(&precompile_tx, &gate_on),
+            SIGNATURE_COST + 2 * MLDSA_87_VERIFY_COST + MLDSA_VERIFY_COST
+        );
+        assert_eq!(
+            sig(&precompile_tx, &gate_off),
+            SIGNATURE_COST + 3 * MLDSA_VERIFY_COST
+        );
+        assert_eq!(
+            sig(&auth87_tx, &gate_on),
+            SIGNATURE_COST + MLDSA_87_VERIFY_COST
+        );
+        assert_eq!(
+            sig(&auth87_tx, &gate_off),
+            SIGNATURE_COST + MLDSA_VERIFY_COST
+        );
+        for fs in [&gate_on, &gate_off] {
+            assert_eq!(sig(&auth44_tx, fs), SIGNATURE_COST + MLDSA_VERIFY_COST);
+        }
+        // precompile gate off: no ML-DSA cost at all, whatever the 87 gate
+        let mut precompile_off = FeatureSet::all_enabled();
+        precompile_off.deactivate(&agave_feature_set::enable_mldsa_precompile::id());
+        assert_eq!(sig(&precompile_tx, &precompile_off), SIGNATURE_COST);
     }
 
     /// Inherited review finding (round 2, F-2): with `enable_mldsa_precompile`

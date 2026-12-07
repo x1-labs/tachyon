@@ -1,8 +1,8 @@
 #![cfg(feature = "agave-unstable-api")]
 use {
     agave_feature_set::{
-        FeatureSet, V1_DEFAULT_MAX_TRANSACTION_SIZE, enable_mldsa_accounts, enable_mldsa_fee_model,
-        enable_mldsa_precompile, enable_secp256r1_precompile, enable_tx_v1, enable_tx_v1_8k,
+        FeatureSet, V1_DEFAULT_MAX_TRANSACTION_SIZE, enable_mldsa_87, enable_mldsa_accounts,
+        enable_mldsa_fee_model, enable_mldsa_precompile, enable_secp256r1_precompile, enable_tx_v1, enable_tx_v1_8k,
         enforce_minimum_transaction_fee, require_vote_submission_for_fee_exemption,
         validate_fee_vote_transaction_instructions,
     },
@@ -83,6 +83,11 @@ pub struct FeeFeatures {
     /// ordinary non-builtin. (The cost model charges ML-DSA signatures
     /// whenever this gate is active, independent of the fee.)
     pub enable_mldsa_precompile: bool,
+    /// X1 `enable_mldsa_87`: when active, an ML-DSA-87 signature (precompile
+    /// parameter set 87, native ML-DSA-87 signer) is priced at
+    /// `x1_mldsa_program::MLDSA_87_VERIFY_COMPUTE_UNITS` instead of
+    /// [`MLDSA_VERIFY_COMPUTE_UNITS`] (see `x1_mldsa_program::verify_compute_units`).
+    pub enable_mldsa_87: bool,
     /// X1 `enable_tx_v1_8k`: when active, v1 transactions may be up to 8192
     /// bytes and every v1 byte above 4096 is charged
     /// [`V1_LARGE_TRANSACTION_LAMPORTS_PER_BYTE`].
@@ -143,6 +148,7 @@ impl From<&FeatureSet> for FeeFeatures {
             enable_mldsa_accounts: feature_set.is_active(&enable_mldsa_accounts::ID),
             enable_mldsa_fee_model: feature_set.is_active(&enable_mldsa_fee_model::ID),
             enable_mldsa_precompile: feature_set.is_active(&enable_mldsa_precompile::ID),
+            enable_mldsa_87: feature_set.is_active(&enable_mldsa_87::ID),
             enable_tx_v1_8k: feature_set.is_active(&enable_tx_v1_8k::ID),
             enable_tx_v1: feature_set.is_active(&enable_tx_v1::ID),
         }
@@ -232,14 +238,25 @@ pub const MLDSA_VERIFY_COMPUTE_UNITS: u64 = x1_mldsa_program::MLDSA_VERIFY_COMPU
 
 /// Fee-model cost of one ML-DSA precompile instruction: the number of
 /// signatures it declares (its first data byte, as counted by the cost model)
-/// times [`MLDSA_VERIFY_COMPUTE_UNITS`].
+/// times [`MLDSA_VERIFY_COMPUTE_UNITS`], plus
+/// `x1_mldsa_program::MLDSA_87_EXTRA_COMPUTE_UNITS` per ML-DSA-87 record once
+/// `enable_mldsa_87` is active (the per-level price,
+/// `x1_mldsa_program::verify_compute_units`).
 ///
 /// An instruction with no data, or declaring zero signatures, is charged as
 /// one signature: the precompile rejects it, and it must never be cheaper
 /// than a valid one (or free).
-fn mldsa_instruction_cost(instruction: &SVMInstruction) -> u64 {
-    u64::from(instruction.data.first().copied().unwrap_or(0).max(1))
-        .saturating_mul(MLDSA_VERIFY_COMPUTE_UNITS)
+fn mldsa_instruction_cost(instruction: &SVMInstruction, enable_mldsa_87: bool) -> u64 {
+    let base = u64::from(instruction.data.first().copied().unwrap_or(0).max(1))
+        .saturating_mul(MLDSA_VERIFY_COMPUTE_UNITS);
+    if enable_mldsa_87 {
+        base.saturating_add(
+            x1_mldsa_program::num_mldsa_87_signatures(instruction.data)
+                .saturating_mul(x1_mldsa_program::MLDSA_87_EXTRA_COMPUTE_UNITS),
+        )
+    } else {
+        base
+    }
 }
 
 /// Look up the compute unit cost for a builtin program.
@@ -389,22 +406,24 @@ fn get_transaction_cost(
     let is_v1 = message.version() == TransactionVersion::Number(1);
     let price_mldsa = fee_features.price_mldsa_precompile(is_v1);
     // X1 native ML-DSA signers priced so far (capped per transaction).
-    let mut mldsa_account_signers = 0u64;
+    let mut mldsa_account_signers = x1_mldsa_account::AuthSignatureCount::default();
 
     for (program_id, instruction) in message.program_instructions_iter() {
         if fee_features.enable_mldsa_accounts && x1_mldsa_account::check_id(program_id) {
-            // X1 native ML-DSA signers: 14,400 CU per signer signature, at
+            // X1 native ML-DSA signers: 14,400 CU per ML-DSA-44 signer
+            // signature (38,400 per ML-DSA-87 one with `enable_mldsa_87`), at
             // most MAX_AUTH_ENTRIES signers per transaction.
-            let total =
-                x1_mldsa_account::add_auth_signatures(mldsa_account_signers, instruction.data);
+            let total = mldsa_account_signers.add_auth_data(instruction.data);
             let cost = total
-                .saturating_sub(mldsa_account_signers)
-                .saturating_mul(x1_mldsa_account::MLDSA_SIGNER_VERIFY_COMPUTE_UNITS);
+                .compute_units(fee_features.enable_mldsa_87)
+                .saturating_sub(
+                    mldsa_account_signers.compute_units(fee_features.enable_mldsa_87),
+                );
             mldsa_account_signers = total;
             builtin_costs = builtin_costs.saturating_add(cost);
             trace!("ML-DSA account auth {program_id:?}: {cost} CU (total: {builtin_costs})");
         } else if price_mldsa && x1_mldsa_program::check_id(program_id) {
-            let cost = mldsa_instruction_cost(&instruction);
+            let cost = mldsa_instruction_cost(&instruction, fee_features.enable_mldsa_87);
             builtin_costs = builtin_costs.saturating_add(cost);
             trace!("ML-DSA precompile {program_id:?}: {cost} CU (total: {builtin_costs})");
         } else if let Some(cost) = get_builtin_instruction_cost(program_id) {
@@ -767,6 +786,7 @@ mod tests {
             enable_mldsa_accounts: false,
             enable_mldsa_fee_model: false,
             enable_mldsa_precompile: false,
+            enable_mldsa_87: false,
             enable_tx_v1_8k: false,
             enable_tx_v1: false,
         }
@@ -1005,6 +1025,7 @@ mod tests {
             enable_mldsa_accounts: false,
             enable_mldsa_fee_model: false,
             enable_mldsa_precompile: false,
+            enable_mldsa_87: false,
             enable_tx_v1_8k: false,
             enable_tx_v1: false,
         }
@@ -2075,4 +2096,148 @@ mod tests {
             }
         }
     }
+
+    // ---- X1 `enable_mldsa_87`: per-level ML-DSA price -------------------
+
+    fn auth_ix(scheme: u8) -> solana_instruction::Instruction {
+        solana_instruction::Instruction::new_with_bytes(
+            x1_mldsa_account::id(),
+            &[1, 1, 0, scheme],
+            vec![],
+        )
+    }
+
+    // (enable_mldsa_87, scheme, expected CU besides the 150-CU transfer)
+    #[test_case(true, x1_mldsa_account::SCHEME_MLDSA_44, 14_400; "44_gate_on")]
+    #[test_case(false, x1_mldsa_account::SCHEME_MLDSA_44, 14_400; "44_gate_off")]
+    #[test_case(true, x1_mldsa_account::SCHEME_MLDSA_87, 38_400; "87_gate_on")]
+    #[test_case(false, x1_mldsa_account::SCHEME_MLDSA_87, 14_400; "87_gate_off")]
+    #[test_case(true, 2, 14_400; "65_reserved_gate_on")]
+    fn test_mldsa_87_account_auth_fee(enable_mldsa_87: bool, scheme: u8, cu: u64) {
+        let payer = Pubkey::new_unique();
+        let transfer = system_instruction::transfer(&payer, &Pubkey::new_unique(), 1);
+        let message = new_sanitized_message(Message::new(
+            &[transfer.clone(), auth_ix(scheme)],
+            Some(&payer),
+        ));
+        let features = FeeFeatures {
+            enable_mldsa_accounts: true,
+            enable_mldsa_87,
+            ..fee_features(true, true, true)
+        };
+        assert_eq!(
+            calculate_fee(&message, 5000, 0, features),
+            (150 + cu) * BASE_FEE_MULTIPLIER
+        );
+        // Only the first counted signer is priced (one signer per
+        // transaction), whatever the level of later auth instructions.
+        let message = new_sanitized_message(Message::new(
+            &[
+                transfer,
+                auth_ix(scheme),
+                auth_ix(x1_mldsa_account::SCHEME_MLDSA_87),
+            ],
+            Some(&payer),
+        ));
+        assert_eq!(
+            calculate_fee(&message, 5000, 0, features),
+            (150 + cu) * BASE_FEE_MULTIPLIER
+        );
+    }
+
+    fn mldsa_ix_levels(levels: &[u8]) -> solana_instruction::Instruction {
+        let mut data = vec![levels.len() as u8, 0];
+        for level in levels {
+            data.extend_from_slice(
+                &x1_mldsa_program::MlDsaSignatureOffsets {
+                    parameter_set: *level,
+                    ..Default::default()
+                }
+                .to_bytes(),
+            );
+        }
+        solana_instruction::Instruction::new_with_bytes(x1_mldsa_program::id(), &data, vec![])
+    }
+
+    #[test_case(&[44], false, 14_400; "44_off")]
+    #[test_case(&[44], true, 14_400; "44_on")]
+    #[test_case(&[65], true, 14_400; "65_on")]
+    #[test_case(&[87], false, 14_400; "87_off")]
+    #[test_case(&[87], true, 38_400; "87_on")]
+    #[test_case(&[87, 44, 87], true, 38_400 * 2 + 14_400; "mixed_on")]
+    #[test_case(&[87, 44, 87], false, 14_400 * 3; "mixed_off")]
+    fn test_mldsa_87_precompile_fee(levels: &[u8], enable_mldsa_87: bool, cu: u64) {
+        let payer = Pubkey::new_unique();
+        let message = new_sanitized_message(Message::new(&[mldsa_ix_levels(levels)], Some(&payer)));
+        let features = FeeFeatures {
+            enable_mldsa_87,
+            ..mldsa_fee_features(true)
+        };
+        assert_eq!(
+            calculate_fee(&message, 5000, 0, features),
+            cu * BASE_FEE_MULTIPLIER
+        );
+        // the constants come from one place
+        assert_eq!(
+            x1_mldsa_program::verify_compute_units(87, enable_mldsa_87),
+            if enable_mldsa_87 { 38_400 } else { 14_400 }
+        );
+    }
+
+    /// A native ML-DSA-87 transfer (7,487 bytes) pays the ML-DSA-87 signer
+    /// price plus the `enable_tx_v1_8k` size surcharge; ML-DSA-44 is
+    /// unchanged and pays no surcharge.
+    #[test]
+    fn test_native_transfer_fee_per_level() {
+        use x1_mldsa_account::builder::{MlDsaAccountKeypair, transfer};
+        let sanitize = |tx: &solana_transaction::versioned::VersionedTransaction| {
+            SanitizedMessage::try_new(
+                solana_message::SanitizedVersionedMessage::try_new(tx.message.clone()).unwrap(),
+                solana_message::SimpleAddressLoader::Disabled,
+                &ReservedAccountKeys::empty_key_set(),
+            )
+            .unwrap()
+        };
+        let features = FeeFeatures {
+            enable_mldsa_accounts: true,
+            enable_mldsa_87: true,
+            enable_tx_v1_8k: true,
+            enable_tx_v1: true,
+            ..fee_features(true, true, true)
+        };
+        let to = Pubkey::new_unique();
+        let tx44 = transfer(&MlDsaAccountKeypair::from_seed(&[1; 32]), &to, 1, Hash::default())
+            .unwrap();
+        let tx87 = transfer(
+            &MlDsaAccountKeypair::from_seed_87(&[1; 32]),
+            &to,
+            1,
+            Hash::default(),
+        )
+        .unwrap();
+        let size87 = wincode::serialized_size(&tx87).unwrap();
+        assert_eq!(size87, 7487);
+        let m44 = sanitize(&tx44);
+        let m87 = sanitize(&tx87);
+        assert_eq!(calculate_fee(&m44, 5000, 0, features), (150 + 14_400) * 10);
+        // billable size excludes the 8 config bytes (CU limit + loaded data)
+        let surcharge = (size87 - 8 - 4096) * V1_LARGE_TRANSACTION_LAMPORTS_PER_BYTE;
+        assert_eq!(large_transaction_size_fee(&m87, features), surcharge);
+        assert_eq!(
+            calculate_fee(&m87, 5000, 0, features),
+            (150 + 38_400) * 10 + surcharge
+        );
+        assert_eq!(surcharge, 33_830);
+        // enable_mldsa_87 off: priced as before the gate (the transaction is
+        // rejected at signature verification anyway)
+        let off = FeeFeatures {
+            enable_mldsa_87: false,
+            ..features
+        };
+        assert_eq!(
+            calculate_fee(&m87, 5000, 0, off),
+            (150 + 14_400) * 10 + surcharge
+        );
+    }
 }
+

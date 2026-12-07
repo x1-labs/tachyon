@@ -119,7 +119,8 @@ impl Bank {
     /// X1 native ML-DSA accounts (`enable_mldsa_accounts`), enforced per bank
     /// for every execution path (banking stage, replay, simulation):
     ///
-    /// * gate off: a transaction with an ML-DSA signer slot is rejected.
+    /// * gate off: a transaction with an ML-DSA signer slot is rejected (and
+    ///   with `enable_mldsa_87` off, one with an ML-DSA-87 signer slot).
     ///   TPU sigverify reads the gate from the working bank at packet arrival;
     ///   a buffered transaction may later be executed on a fork where the gate
     ///   is not active, and replay would reject such a block.
@@ -152,9 +153,7 @@ impl Bank {
         sanitized_txs: &[impl core::borrow::Borrow<Tx>],
         lock_results: &[TransactionResult<()>],
     ) -> Vec<TransactionResult<()>> {
-        let enabled = self
-            .feature_set
-            .is_active(&agave_feature_set::enable_mldsa_accounts::id());
+        let features = self.mldsa_account_features();
         sanitized_txs
             .iter()
             .zip(lock_results)
@@ -162,8 +161,11 @@ impl Bank {
                 lock_result.clone()?;
                 let tx = tx.borrow();
                 let has_mldsa_signer = x1_mldsa_account::has_mldsa_slots(tx.signatures());
-                let invalid = if enabled {
-                    !has_mldsa_signer
+                let invalid = if features.enable_mldsa_accounts {
+                    // `enable_mldsa_87` off: an ML-DSA-87 signer slot is
+                    // rejected like any signer slot with the accounts gate off.
+                    features.check_slots(tx.signatures()).is_err()
+                        || !has_mldsa_signer
                         && !tx.signatures().iter().any(|s| *s == Signature::default())
                         && tx
                             .program_instructions_iter()

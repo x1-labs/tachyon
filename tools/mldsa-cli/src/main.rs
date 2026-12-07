@@ -36,7 +36,9 @@ enum Cmd {
         /// Output key file.
         #[arg(long, default_value = "mldsa-key.json")]
         out: PathBuf,
-        /// Parameter set (44, 65 or 87). Only 44 fits in a transaction.
+        /// Parameter set (44, 65 or 87). Native accounts take 44 or 87 (87
+        /// needs enable_mldsa_87 and, at ~7.5 KB per tx, enable_tx_v1_8k); the
+        /// vault program takes 44 only.
         #[arg(long, default_value_t = 44)]
         param: u8,
         /// Overwrite an existing file.
@@ -71,7 +73,8 @@ enum Cmd {
         program_id: Pubkey,
     },
     /// Native ML-DSA account address (v2, off-curve): first bump in 255..0 with
-    /// sha256("x1-mldsa-account-v2" || 44 || pubkey || bump) not an Ed25519 point. ML-DSA-44 only.
+    /// sha256("x1-mldsa-account-v2" || p || pubkey || bump) not an Ed25519 point,
+    /// p = 44 or 87 (ML-DSA-44 / ML-DSA-87 keys; ML-DSA-65 is refused).
     NativeAddress {
         #[arg(long)]
         key: PathBuf,
@@ -136,6 +139,7 @@ enum Cmd {
         cmd: VaultCmd,
     },
     /// Native ML-DSA accounts (enable_mldsa_accounts), format from native-accounts/notes/native-wire.md.
+    /// ML-DSA-44 or ML-DSA-87 keys; -87 needs enable_mldsa_87 and enable_tx_v1_8k.
     Account {
         #[command(subcommand)]
         cmd: AccountCmd,
@@ -504,7 +508,9 @@ enum AccountCmd {
         lamports: u64,
     },
     /// Transfer from the native ML-DSA account; the ML-DSA key is the fee
-    /// payer and only signer (no Ed25519 payer). Needs enable_mldsa_accounts.
+    /// payer and only signer (no Ed25519 payer). Needs enable_mldsa_accounts;
+    /// an ML-DSA-87 key also needs enable_mldsa_87 and enable_tx_v1_8k (the
+    /// transfer is 7487 bytes, over the 4096-byte v1 limit).
     Transfer {
         #[arg(long, default_value = "http://127.0.0.1:48899")]
         url: String,
@@ -574,9 +580,17 @@ fn finish_send(
     txo: &TxArgs,
     label: &str,
 ) -> Result<()> {
+    let size = tx::check_size(tx)?;
+    if tx::needs_tx_v1_8k(size) {
+        eprintln!(
+            "note: {size} bytes is over the {}-byte v1 limit; the cluster needs enable_tx_v1_8k \
+             (v1 up to {} bytes)",
+            tx::MAX_V1_TX_SIZE,
+            tx::MAX_V1_TX_SIZE_8K
+        );
+    }
     if txo.dry_run {
         let wire = tx::wire_bytes(tx)?;
-        let size = tx::check_size(tx)?;
         use base64::Engine;
         let b64 = base64::engine::general_purpose::STANDARD.encode(&wire);
         if txo.json {
@@ -654,7 +668,9 @@ fn run(cli: Cli) -> Result<()> {
             }
             match native::address(&kp) {
                 Ok(a) => println!("native address: {a}"),
-                Err(_) => println!("native address: n/a (native accounts support ML-DSA-44 only)"),
+                Err(_) => println!(
+                    "native address: n/a (native accounts support ML-DSA-44 and ML-DSA-87 only)"
+                ),
             }
         }
         Cmd::Ed25519Keygen { out, force, show } => {
@@ -775,7 +791,7 @@ fn run(cli: Cli) -> Result<()> {
             AccountCmd::Airdrop { url, key, lamports } => {
                 let kp = MlDsaKeypair::read(&key)?;
                 // Same check as `account transfer`: never fund an address that
-                // no transaction can spend (non-44 keys).
+                // no transaction can spend (ML-DSA-65 keys).
                 let addr = native::address(&kp)?;
                 let client = rpc(&url);
                 let sig = client

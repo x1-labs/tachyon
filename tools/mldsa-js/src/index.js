@@ -18,6 +18,10 @@ export const ENABLE_MLDSA_ACCOUNTS_FEATURE = 'A27ygqEhsViuDE3TA6QzCsudfxawNsjTfo
 // Feature ids as declared in feature-set (#66 ff44cde rotated the ML-DSA fee-model and syscall keys;
 // the X1 dev team holds the keypairs).
 export const ENABLE_MLDSA_FEE_MODEL_FEATURE = 'AEWwXhYanpnSWyaiEREUVg8SwAKU8NKmUrKKg2KfUW8Q';
+/** Required for any ML-DSA-87 object (native -87 tx, precompile parameter set 87, syscall level 87). */
+export const ENABLE_MLDSA_87_FEATURE = 'CHeGhZ2gGUW8hM9LMbvpQ8nRrLpF7C9MVUBZ8DfTKQ6Q';
+/** Raises the v1 transaction cap from 4096 to 8192 bytes (every native ML-DSA-87 tx needs it). */
+export const ENABLE_TX_V1_8K_FEATURE = 'CE7PWvRGpgFB3gRrYsCz1JC7uUii5BUXrX9pYqZJS9Jg';
 
 export const VAULT_SEED_PREFIX = utf8('mldsa-vault');
 export const NATIVE_ADDRESS_DOMAIN = utf8('x1-mldsa-account-v2');
@@ -50,7 +54,10 @@ export const KNOWN_CLUSTERS = Object.freeze(['x1-localnet', 'x1-devnet', 'x1-tes
 export const KEY_FILE_KIND = 'x1-mldsa-key';
 
 export const V1_PREFIX = 0x81;
+/** v1 transaction size limit without `enable_tx_v1_8k`. */
 export const MAX_V1_TX_SIZE = 4096;
+/** v1 transaction size limit with `enable_tx_v1_8k` (the builders' cap). */
+export const MAX_V1_TX_SIZE_8K = 8192;
 export const CURRENT_INSTRUCTION_INDEX = 0xffff;
 
 /** Parameter sets: name byte -> sizes and noble implementation. */
@@ -270,9 +277,8 @@ export class MlDsaKeypair {
     return vaultPda(this.parameterSet, this.publicKey, programId);
   }
 
-  /** Native account address. Native accounts support ML-DSA-44 only. */
+  /** Native account address. Native accounts support ML-DSA-44 and ML-DSA-87. */
   nativeAddress() {
-    if (this.parameterSet !== 44) throw new Error('native ML-DSA accounts support ML-DSA-44 only');
     return nativeAddress(this.parameterSet, this.publicKey);
   }
 }
@@ -314,7 +320,16 @@ function checkPublicKey(parameterSet, mldsaPubkey) {
   }
 }
 
-/** Native accounts and the vault program accept ML-DSA-44 keys only. */
+/** Native accounts accept ML-DSA-44 (scheme 1) and ML-DSA-87 (scheme 3) keys; 65 (scheme 2) is reserved. */
+function checkNativeKey(parameterSet, mldsaPubkey) {
+  paramInfo(parameterSet);
+  if (parameterSet !== 44 && parameterSet !== 87) {
+    throw new Error(`native ML-DSA accounts support ML-DSA-44 and ML-DSA-87 keys only (got ML-DSA-${parameterSet})`);
+  }
+  checkPublicKey(parameterSet, mldsaPubkey);
+}
+
+/** The vault program accepts ML-DSA-44 keys only. */
 function check44(what, parameterSet, mldsaPubkey) {
   checkPublicKey(parameterSet, mldsaPubkey);
   if (parameterSet !== 44) throw new Error(`${what} support ML-DSA-44 keys only (got ML-DSA-${parameterSet})`);
@@ -366,17 +381,18 @@ export function isOnCurve(bytes32) {
 /**
  * Native ML-DSA account address v2 (off-curve grind): the first bump in
  * 255..0 for which sha256("x1-mldsa-account-v2" || p || pk || bump) is not an
- * Ed25519 point. Returns { address, bump }. `onCurve` is injectable for tests.
+ * Ed25519 point, p = 44 (1312-byte key) or 87 (2592-byte key). Returns
+ * { address, bump }. `onCurve` is injectable for tests.
  */
 export function nativeAddressWithBump(parameterSet, mldsaPubkey, onCurve = isOnCurve) {
-  check44('native ML-DSA accounts', parameterSet, mldsaPubkey);
+  checkNativeKey(parameterSet, mldsaPubkey);
   return nativeAddressGrindUnchecked(parameterSet, mldsaPubkey, onCurve);
 }
 
 /**
  * The raw v2 grind with NO input validation (any parameter-set byte, any key
  * length). For cross-implementation vectors and tests only: funds sent to an
- * address derived from a non-ML-DSA-44 key can never be spent.
+ * address derived from anything but an ML-DSA-44/87 key can never be spent.
  */
 export function nativeAddressGrindUnchecked(parameterSet, mldsaPubkey, onCurve = isOnCurve) {
   const prefix = concatBytes(NATIVE_ADDRESS_DOMAIN, u8(parameterSet, 'parameterSet'), mldsaPubkey);
@@ -387,7 +403,7 @@ export function nativeAddressGrindUnchecked(parameterSet, mldsaPubkey, onCurve =
   throw new Error('every native address candidate is on the Ed25519 curve; key unusable');
 }
 
-/** Native account address (v2, off-curve). ML-DSA-44 keys only. */
+/** Native account address (v2, off-curve). ML-DSA-44 or ML-DSA-87 keys. */
 export function nativeAddress(parameterSet, mldsaPubkey) {
   return nativeAddressWithBump(parameterSet, mldsaPubkey).address;
 }
@@ -731,11 +747,21 @@ export function buildHybridTx({ payer, keypair, ed25519Signer, message, context,
   return checkSize(signV1Transaction(msg, [payer]));
 }
 
-function checkSize(tx) {
-  if (tx.size > MAX_V1_TX_SIZE) {
-    throw new Error(`transaction is ${tx.size} bytes, over the ${MAX_V1_TX_SIZE}-byte v1 limit by ${tx.size - MAX_V1_TX_SIZE}`);
+/**
+ * Refuse a transaction over 8192 bytes (the v1 cap with `enable_tx_v1_8k`).
+ * Sizes 4097..=8192 are accepted but only land where `enable_tx_v1_8k` is
+ * active (see `needsTxV1_8k`).
+ */
+export function checkSize(tx) {
+  if (tx.size > MAX_V1_TX_SIZE_8K) {
+    throw new Error(`transaction is ${tx.size} bytes, over the ${MAX_V1_TX_SIZE_8K}-byte v1 limit (enable_tx_v1_8k) by ${tx.size - MAX_V1_TX_SIZE_8K}`);
   }
   return tx;
+}
+
+/** True if a v1 transaction of `size` bytes is over 4096 bytes and so needs `enable_tx_v1_8k`. */
+export function needsTxV1_8k(size) {
+  return size > MAX_V1_TX_SIZE;
 }
 
 // ---------------------------------------------------------------------- RPC
@@ -789,6 +815,19 @@ export class Rpc {
       await new Promise((r) => setTimeout(r, 500));
     }
     throw new Error(`transaction ${signature} not confirmed within ${timeoutMs} ms`);
+  }
+
+  /**
+   * Fee the cluster would charge for a transaction (`getFeeForMessage`), from
+   * its wire bytes (message || signatures) or a `{ wire }` object; null if the
+   * blockhash is unknown. Use this instead of hard-coding fees (ML-DSA-87
+   * fees are set by the cluster's fee model).
+   */
+  async feeForMessage(txOrWire) {
+    const wire = txOrWire instanceof Uint8Array ? txOrWire : txOrWire.wire;
+    const { messageBytes } = parseV1Transaction(wire);
+    const r = await this.call('getFeeForMessage', [toBase64(messageBytes), { commitment: 'confirmed' }]);
+    return r?.value == null ? null : BigInt(r.value);
   }
 
   async getAccountData(address) {
@@ -975,21 +1014,50 @@ export function buildVaultActionTx({ payer, keypair, cluster, vaultData, vault, 
 export const NATIVE_AUTH_PROGRAM_ID = 'MLDSAAccountAuth111111111111111111111111111';
 export const NATIVE_SIGNING_CONTEXT = utf8('x1-mldsa-account-v1');
 export const NATIVE_DEFAULT_CONFIG = Object.freeze({ computeUnitLimit: 1_000, loadedAccountsDataSizeLimit: 64 * 1024 });
-const AUTH_SIG_OFFSET = 2 + 2 + 1312; // header + signer_index/scheme + pubkey
+/** Native scheme tags: 1 = ML-DSA-44, 3 = ML-DSA-87 (2 is reserved for ML-DSA-65 and rejected). */
+export const NATIVE_SCHEME_MLDSA_44 = 1;
+export const NATIVE_SCHEME_MLDSA_65_RESERVED = 2;
+export const NATIVE_SCHEME_MLDSA_87 = 3;
+const NATIVE_SCHEMES = Object.freeze({ 44: NATIVE_SCHEME_MLDSA_44, 87: NATIVE_SCHEME_MLDSA_87 });
+const NATIVE_SCHEME_PARAMS = Object.freeze({ [NATIVE_SCHEME_MLDSA_44]: 44, [NATIVE_SCHEME_MLDSA_87]: 87 });
+
+/** Native scheme tag of a parameter set (1 for 44, 3 for 87); throws for 65. */
+export function nativeSchemeTag(parameterSet) {
+  const t = NATIVE_SCHEMES[parameterSet];
+  if (t === undefined) {
+    paramInfo(parameterSet);
+    throw new Error(`native ML-DSA accounts support ML-DSA-44 and ML-DSA-87 keys only (got ML-DSA-${parameterSet}; scheme tag 2 is reserved)`);
+  }
+  return t;
+}
+
+/** Parameter set of a native scheme tag (44 / 87), or null (2 = reserved ML-DSA-65, unknown tags). */
+export function nativeSchemeParameterSet(scheme) {
+  return NATIVE_SCHEME_PARAMS[scheme] ?? null;
+}
+
+/** Auth entry size `signer_index | scheme | pubkey | sig` for a scheme tag (3734 / 7221), or null. */
+export function nativeAuthEntrySize(scheme) {
+  const p = nativeSchemeParameterSet(scheme);
+  if (p === null) return null;
+  const { publicKeySize, signatureSize } = paramInfo(p);
+  return 2 + publicKeySize + signatureSize;
+}
 
 /** Last 7 bytes of an ML-DSA signer's signature slot. */
 export const NATIVE_SLOT_MAGIC = utf8('x1mldsa');
 
 /**
- * 64-byte slot: sha256(sig) || sha256(0x01 || sig)[0..24] || scheme 1 || b"x1mldsa".
+ * 64-byte slot: sha256(sig) || sha256(0x01 || sig)[0..24] || scheme || b"x1mldsa"
+ * (scheme 1 = ML-DSA-44, the default; 3 = ML-DSA-87).
  * The magic is at the end so no 20-byte window of the tx id is constant
  * (the status cache indexes signatures by a random 20-byte slice).
  */
-export function nativeSignatureSlot(mldsaSignature) {
+export function nativeSignatureSlot(mldsaSignature, scheme = NATIVE_SCHEME_MLDSA_44) {
   const slot = new Uint8Array(64);
   slot.set(sha256(mldsaSignature), 0);
   slot.set(sha256(concatBytes(new Uint8Array([1]), mldsaSignature)).subarray(0, 24), 32);
-  slot[56] = 1;
+  slot[56] = u8(scheme, 'scheme');
   slot.set(NATIVE_SLOT_MAGIC, 57);
   return slot;
 }
@@ -1000,27 +1068,32 @@ export function nativeSlotScheme(slot) {
   return slot[56];
 }
 
+/** Auth instruction data with one entry and a zeroed signature (3736 bytes for -44, 7223 for -87). */
+export function nativeAuthData(parameterSet, publicKey, signerIndex = 0) {
+  const scheme = nativeSchemeTag(parameterSet);
+  checkPublicKey(parameterSet, publicKey);
+  return concatBytes(new Uint8Array([1, 1, u8(signerIndex, 'signerIndex'), scheme]), publicKey, new Uint8Array(paramInfo(parameterSet).signatureSize));
+}
+
 /**
  * Build a v1 tx whose fee payer is the native ML-DSA account of `keypair`
- * (ML-DSA-44). `ed25519Signers`: extra co-signer seeds/keypairs.
+ * (ML-DSA-44 or ML-DSA-87). `ed25519Signers`: extra co-signer seeds/keypairs.
+ * ML-DSA-87 txs are over 4096 bytes and need `enable_mldsa_87` and
+ * `enable_tx_v1_8k`.
  */
 export function buildNativeTx({ keypair, instructions, recentBlockhash, config = NATIVE_DEFAULT_CONFIG, ed25519Signers = [] }) {
-  if (keypair.parameterSet !== 44) throw new Error('native ML-DSA accounts support ML-DSA-44 only');
+  const scheme = nativeSchemeTag(keypair.parameterSet);
   const payer = keypair.nativeAddress();
-  const auth = {
-    programId: NATIVE_AUTH_PROGRAM_ID,
-    accounts: [],
-    data: concatBytes(new Uint8Array([1, 1, 0, 1]), keypair.publicKey, new Uint8Array(2420)),
-  };
+  const auth = { programId: NATIVE_AUTH_PROGRAM_ID, accounts: [], data: nativeAuthData(keypair.parameterSet, keypair.publicKey) };
   const msg = compileV1Message(payer, [...instructions, auth], recentBlockhash, config);
   if (msg.accountKeys[0] !== payer) throw new Error('ML-DSA address is not the fee payer');
   // Locate the auth instruction data in the serialized message: it is the
   // last instruction, so its data is the last bytes.
-  const sigStart = msg.bytes.length - auth.data.length + AUTH_SIG_OFFSET;
+  const sigStart = msg.bytes.length - auth.data.length + 4 + keypair.publicKey.length;
   const sig = keypair.sign(msg.bytes, NATIVE_SIGNING_CONTEXT); // signature bytes are still zero
   const bytes = Uint8Array.from(msg.bytes);
   bytes.set(sig, sigStart);
-  const slots = [nativeSignatureSlot(sig)];
+  const slots = [nativeSignatureSlot(sig, scheme)];
   for (const k of msg.accountKeys.slice(1, msg.numSigners)) {
     const s = ed25519Signers.find((e) => bs58encode(ed25519.getPublicKey(e.slice(0, 32))) === k);
     if (!s) throw new Error(`missing Ed25519 signer ${k}`);
@@ -1030,7 +1103,85 @@ export function buildNativeTx({ keypair, instructions, recentBlockhash, config =
   return checkSize({ wire, signature: bs58encode(slots[0]), size: wire.length });
 }
 
-/** System transfer from the native ML-DSA account of `keypair` (4000 bytes). */
+/**
+ * Parse v1 wire bytes (message || signatures), as built by `compileV1Message`
+ * + signing. Returns { messageBytes, numSigners, accountKeys (base58),
+ * instructions: [{ programIdIndex, accounts, data, dataOffset }], signatures }.
+ * `dataOffset` is the offset of the instruction data inside `messageBytes`.
+ */
+export function parseV1Transaction(wire) {
+  let o = 0;
+  const need = (n) => {
+    if (o + n > wire.length) throw new Error('truncated v1 transaction');
+    const at = o;
+    o += n;
+    return at;
+  };
+  if (wire[need(1)] !== V1_PREFIX) throw new Error('not a v1 transaction');
+  const h = need(3);
+  const numSigners = wire[h];
+  const mask = new DataView(wire.buffer, wire.byteOffset + need(4), 4).getUint32(0, true);
+  if (mask & ~0b11111 || (mask & 0b11) === 0b01 || (mask & 0b11) === 0b10) throw new Error(`unsupported v1 config mask ${mask}`);
+  need(32); // blockhash
+  const n = need(2);
+  const [numIx, numKeys] = [wire[n], wire[n + 1]];
+  const accountKeys = [];
+  for (let i = 0; i < numKeys; i++) accountKeys.push(bs58encode(wire.subarray(need(32), o)));
+  if (mask & 0b11) need(8);
+  for (const bit of [0b100, 0b1000, 0b10000]) if (mask & bit) need(4);
+  const headers = [];
+  for (let i = 0; i < numIx; i++) {
+    const at = need(4);
+    headers.push({ programIdIndex: wire[at], numAccounts: wire[at + 1], dataLen: wire[at + 2] | (wire[at + 3] << 8) });
+  }
+  const instructions = headers.map(({ programIdIndex, numAccounts, dataLen }) => {
+    const accounts = Array.from(wire.subarray(need(numAccounts), o));
+    const dataOffset = need(dataLen);
+    return { programIdIndex, accounts, data: wire.subarray(dataOffset, o), dataOffset };
+  });
+  const messageBytes = wire.subarray(0, o);
+  if (wire.length - o !== 64 * numSigners) throw new Error(`${(wire.length - o) / 64} signatures for ${numSigners} required signers`);
+  const signatures = [];
+  for (let i = 0; i < numSigners; i++) signatures.push(wire.subarray(need(64), o));
+  return { messageBytes, numSigners, accountKeys, instructions, signatures };
+}
+
+/**
+ * Client-side check mirroring the validator's native ML-DSA signer
+ * verification (one auth entry): auth layout and scheme (1 = ML-DSA-44,
+ * 3 = ML-DSA-87; 2 is reserved), slot, address, ML-DSA signature over the
+ * message with the signature bytes zeroed, and every Ed25519 co-signer over
+ * the final message. Throws on the first failure; returns
+ * { parameterSet, signerIndex } on success.
+ */
+export function verifyNativeTx(wire) {
+  const tx = parseV1Transaction(wire);
+  const auth = tx.instructions.filter((ix) => tx.accountKeys[ix.programIdIndex] === NATIVE_AUTH_PROGRAM_ID);
+  if (auth.length !== 1) throw new Error('need exactly one auth instruction');
+  if (auth[0].accounts.length !== 0) throw new Error('auth instruction must have no accounts');
+  const d = auth[0].data;
+  if (d.length <= 4 || d[0] !== 1 || d[1] !== 1) throw new Error('bad auth data');
+  const [idx, scheme] = [d[2], d[3]];
+  if (scheme === NATIVE_SCHEME_MLDSA_65_RESERVED) throw new Error('bad scheme 2 (reserved for ML-DSA-65; native accounts support ML-DSA-44 and ML-DSA-87)');
+  const parameterSet = nativeSchemeParameterSet(scheme);
+  if (parameterSet === null) throw new Error(`bad scheme ${scheme}`);
+  if (d.length !== 2 + nativeAuthEntrySize(scheme)) throw new Error(`bad auth data length ${d.length} for scheme ${scheme}`);
+  const pkLen = paramInfo(parameterSet).publicKeySize;
+  const pk = d.subarray(4, 4 + pkLen);
+  const sig = d.subarray(4 + pkLen);
+  if (idx >= tx.numSigners || compareBytes(tx.signatures[idx], nativeSignatureSlot(sig, scheme)) !== 0) throw new Error('slot mismatch');
+  if (tx.accountKeys[idx] !== nativeAddress(parameterSet, pk)) throw new Error('address mismatch');
+  const payload = Uint8Array.from(tx.messageBytes);
+  payload.fill(0, auth[0].dataOffset + 4 + pkLen, auth[0].dataOffset + d.length);
+  if (!verify(parameterSet, pk, payload, NATIVE_SIGNING_CONTEXT, sig)) throw new Error('ML-DSA signature does not verify');
+  for (let i = 0; i < tx.numSigners; i++) {
+    if (i === idx) continue;
+    if (!ed25519.verify(tx.signatures[i], tx.messageBytes, bs58decode(tx.accountKeys[i]))) throw new Error(`Ed25519 signature ${i} invalid`);
+  }
+  return { parameterSet, signerIndex: idx };
+}
+
+/** System transfer from the native ML-DSA account of `keypair` (4000 bytes for ML-DSA-44, 7487 for ML-DSA-87). */
 export function buildNativeTransferTx({ keypair, to, lamports, recentBlockhash, config }) {
   const ix = {
     programId: SYSTEM_PROGRAM_ID,

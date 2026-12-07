@@ -11,11 +11,18 @@ use {
 const SEED: [u8; 32] = [42u8; 32];
 
 fn check(tx: &VersionedTransaction, enabled: bool) -> Result<(), SignerVerifyError> {
+    check_with(tx, AccountFeatures::new(enabled, true))
+}
+
+fn check_with(
+    tx: &VersionedTransaction,
+    features: AccountFeatures,
+) -> Result<(), SignerVerifyError> {
     check_transaction_signatures(
         &tx.message.serialize(),
         &tx.signatures,
         tx.message.static_account_keys(),
-        enabled,
+        features,
     )
 }
 
@@ -467,7 +474,12 @@ fn test_structural_errors() {
     // more signatures than keys
     let (_, tx) = transfer_tx();
     assert_eq!(
-        check_transaction_signatures(&tx.message.serialize(), &tx.signatures, &[], true),
+        check_transaction_signatures(
+            &tx.message.serialize(),
+            &tx.signatures,
+            &[],
+            AccountFeatures::all()
+        ),
         Err(SignerVerifyError::MissingSignerKey)
     );
 }
@@ -509,7 +521,7 @@ fn test_duplicate_auth_instruction_rejected() {
             &bytes,
             &[signature_slot(SCHEME_MLDSA_44, &[])],
             &[key.address()],
-            true
+            AccountFeatures::all()
         ),
         Err(SignerVerifyError::AuthInstructionCount)
     );
@@ -619,4 +631,374 @@ fn test_slot_windows_are_high_entropy() {
     }
     assert_eq!(slot_scheme(&a), Some(SCHEME_MLDSA_44));
     assert_eq!(slot_scheme(&Signature::from([0x61u8; 64])), None);
+}
+
+// ---------------------------------------------------------------------------
+// ML-DSA-87 (`enable_mldsa_87`)
+// ---------------------------------------------------------------------------
+
+const SEED_87: [u8; 32] = [87u8; 32];
+
+fn transfer_tx_87() -> (MlDsaAccountKeypair, VersionedTransaction) {
+    let key = MlDsaAccountKeypair::from_seed_87(&SEED_87);
+    let tx = transfer(&key, &Pubkey::new_unique(), 1_000, bh()).unwrap();
+    (key, tx)
+}
+
+fn auth_signature(tx: &VersionedTransaction) -> Vec<u8> {
+    let auth = tx
+        .message
+        .instructions()
+        .iter()
+        .find(|ix| tx.message.static_account_keys()[ix.program_id_index as usize] == id())
+        .unwrap();
+    parse_auth_data(&auth.data).unwrap()[0].signature.to_vec()
+}
+
+fn wire_size(tx: &VersionedTransaction) -> usize {
+    wincode::serialized_size(tx).unwrap() as usize
+}
+
+#[test]
+fn test_constants_87() {
+    assert_eq!(AUTH_ENTRY_SIZE_87, 7221);
+    assert_eq!(AUTH_ENTRY_SIGNATURE_OFFSET_87, 2594);
+    assert_eq!(auth_entry_size(SCHEME_MLDSA_44), Some(AUTH_ENTRY_SIZE));
+    assert_eq!(auth_entry_size(SCHEME_MLDSA_87), Some(AUTH_ENTRY_SIZE_87));
+    assert_eq!(auth_entry_size(SCHEME_MLDSA_65_RESERVED), None);
+    assert_eq!(auth_entry_size(0), None);
+    assert_eq!(scheme_parameter_set(SCHEME_MLDSA_87), Some(87));
+    assert_eq!(parameter_set_scheme(87), Some(SCHEME_MLDSA_87));
+    assert_eq!(parameter_set_scheme(65), None);
+    assert_eq!(MLDSA_SIGNER_VERIFY_COMPUTE_UNITS, 14_400);
+    assert_eq!(MLDSA_87_SIGNER_VERIFY_COMPUTE_UNITS, 38_400);
+    assert!(MlDsaAccountKeypair::from_seed_with_parameter_set(65, &SEED).is_none());
+    let k = MlDsaAccountKeypair::from_seed_with_parameter_set(87, &SEED).unwrap();
+    assert_eq!(k.public_key().len(), MLDSA_87_PUBLIC_KEY_SIZE);
+    assert_eq!((k.parameter_set(), k.scheme()), (87, SCHEME_MLDSA_87));
+}
+
+/// The -87 vectors shared with the CLI / JS (same seeds as the -44 ones),
+/// and per-level domain separation.
+#[test]
+fn test_address_v2_vectors_87() {
+    let doc: serde_json::Value =
+        serde_json::from_str(include_str!("../tests/native-address-v2-vectors.json")).unwrap();
+    assert_eq!(doc["parameter_set"], 44);
+    assert_eq!(doc["parameter_set_87"], 87);
+    let v44 = doc["vectors"].as_array().unwrap();
+    let v87 = doc["vectors_87"].as_array().unwrap();
+    assert_eq!(v44.len(), v87.len());
+    for (a, v) in v44.iter().zip(v87) {
+        let seed_hex = v["seed_hex"].as_str().unwrap();
+        assert_eq!(seed_hex, a["seed_hex"].as_str().unwrap());
+        let seed: [u8; 32] = (0..32)
+            .map(|i| u8::from_str_radix(&seed_hex[2 * i..2 * i + 2], 16).unwrap())
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        let key = MlDsaAccountKeypair::from_seed_87(&seed);
+        let pk_sha256: String = solana_sha256_hasher::hash(key.public_key())
+            .to_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(v["pk_sha256"].as_str().unwrap(), pk_sha256);
+        let (address, bump) = derive_address(87, key.public_key()).unwrap();
+        assert_eq!(key.address_and_bump(), Some((address, bump)));
+        assert_eq!(v["bump"].as_u64().unwrap(), u64::from(bump));
+        assert_eq!(v["address"].as_str().unwrap(), address.to_string());
+        assert!(!address.is_on_curve());
+        // same seed, different level: different address
+        assert_ne!(v["address"], a["address"]);
+        assert_eq!(
+            MlDsaAccountKeypair::from_seed(&seed).address().to_string(),
+            a["address"].as_str().unwrap()
+        );
+        // the parameter byte alone separates the domains
+        assert_ne!(
+            derive_address_only(44, key.public_key()),
+            Some(address),
+            "level byte must domain-separate"
+        );
+    }
+}
+
+#[test]
+fn test_transfer_87_verifies_and_fits_8k() {
+    let (key, tx) = transfer_tx_87();
+    assert_eq!(tx.message.static_account_keys()[0], key.address());
+    assert_eq!(slot_scheme(&tx.signatures[0]), Some(SCHEME_MLDSA_87));
+    let size = wire_size(&tx);
+    assert!(size > 4096 && size <= 8192, "{size}");
+    assert_eq!(size, 7487);
+    check(&tx, true).unwrap();
+    // ML-DSA-44 is unchanged: 4000 bytes
+    assert_eq!(wire_size(&transfer_tx().1), 4000);
+}
+
+#[test]
+fn test_gates_87() {
+    let (_, tx87) = transfer_tx_87();
+    let (_, tx44) = transfer_tx();
+    for (accounts, mldsa_87) in [(false, false), (false, true), (true, false), (true, true)] {
+        let features = AccountFeatures::new(accounts, mldsa_87);
+        let expected87 = match (accounts, mldsa_87) {
+            (false, _) => Err(SignerVerifyError::MlDsaAccountsDisabled),
+            (true, false) => Err(SignerVerifyError::MlDsa87Disabled),
+            (true, true) => Ok(()),
+        };
+        assert_eq!(check_with(&tx87, features), expected87);
+        assert_eq!(features.check_slots(&tx87.signatures), expected87);
+        // -44 does not depend on enable_mldsa_87
+        let expected44 = if accounts {
+            Ok(())
+        } else {
+            Err(SignerVerifyError::MlDsaAccountsDisabled)
+        };
+        assert_eq!(check_with(&tx44, features), expected44);
+        assert_eq!(features.check_slots(&tx44.signatures), expected44);
+    }
+    assert!(
+        SignerVerifyError::MlDsa87Disabled
+            .to_string()
+            .contains("enable_mldsa_87")
+    );
+}
+
+#[test]
+fn test_tampered_87_rejected() {
+    // tampered message
+    let (_, mut tx) = transfer_tx_87();
+    if let VersionedMessage::V1(message) = &mut tx.message {
+        message.instructions[0].data[4] ^= 1;
+    }
+    assert_eq!(check(&tx, true), Err(SignerVerifyError::MlDsaFailure(0)));
+
+    // tampered signature, slot kept consistent
+    let (_, mut tx) = transfer_tx_87();
+    let data = auth_data_mut(&mut tx);
+    let last = data.len() - 10;
+    data[last] ^= 1;
+    let sig = auth_signature(&tx);
+    tx.signatures[0] = signature_slot(SCHEME_MLDSA_87, &sig);
+    assert_eq!(check(&tx, true), Err(SignerVerifyError::MlDsaFailure(0)));
+
+    // tampered signature, stale slot
+    let (_, mut tx) = transfer_tx_87();
+    let data = auth_data_mut(&mut tx);
+    let last = data.len() - 10;
+    data[last] ^= 1;
+    assert_eq!(
+        check(&tx, true),
+        Err(SignerVerifyError::SlotHashMismatch(0))
+    );
+
+    // all-zero signature (slot consistent)
+    let (_, mut tx) = transfer_tx_87();
+    let data = auth_data_mut(&mut tx);
+    let start = AUTH_HEADER_SIZE + AUTH_ENTRY_SIGNATURE_OFFSET_87;
+    data[start..].fill(0);
+    tx.signatures[0] = signature_slot(SCHEME_MLDSA_87, &[0u8; MLDSA_87_SIGNATURE_SIZE]);
+    assert_eq!(check(&tx, true), Err(SignerVerifyError::MlDsaFailure(0)));
+}
+
+#[test]
+fn test_wrong_key_87_rejected() {
+    // public key of another -87 key in the entry: address mismatch
+    let (_, mut tx) = transfer_tx_87();
+    let other = MlDsaAccountKeypair::from_seed_87(&[1u8; 32]);
+    let data = auth_data_mut(&mut tx);
+    data[AUTH_HEADER_SIZE + 2..AUTH_HEADER_SIZE + AUTH_ENTRY_SIGNATURE_OFFSET_87]
+        .copy_from_slice(other.public_key());
+    assert_eq!(check(&tx, true), Err(SignerVerifyError::AddressMismatch(0)));
+
+    // signed by another -87 key over the right payload, for our address
+    let key = MlDsaAccountKeypair::from_seed_87(&SEED_87);
+    let tx =
+        build_v1_transaction_for_address(&other, key.address(), &[], &[], bh(), default_config())
+            .unwrap();
+    assert_eq!(check(&tx, true), Err(SignerVerifyError::AddressMismatch(0)));
+}
+
+/// A key of one level can never authorize an account of the other level.
+#[test]
+fn test_wrong_level_rejected() {
+    let k44 = MlDsaAccountKeypair::from_seed(&SEED);
+    let k87 = MlDsaAccountKeypair::from_seed_87(&SEED);
+    assert_ne!(k44.address(), k87.address());
+    // -87 key signing for the -44 account (and vice versa)
+    for (signer, account) in [(&k87, k44.address()), (&k44, k87.address())] {
+        let tx =
+            build_v1_transaction_for_address(signer, account, &[], &[], bh(), default_config())
+                .unwrap();
+        assert_eq!(check(&tx, true), Err(SignerVerifyError::AddressMismatch(0)));
+    }
+    // -87 public key derived at level 44 is not the -87 address either
+    assert_ne!(
+        derive_address_only(44, k87.public_key()),
+        Some(k87.address())
+    );
+
+    // slot says 87, entry says 44 (and vice versa)
+    let (_, mut tx) = transfer_tx();
+    let sig = auth_signature(&tx);
+    tx.signatures[0] = signature_slot(SCHEME_MLDSA_87, &sig);
+    assert_eq!(
+        check(&tx, true),
+        Err(SignerVerifyError::UnsupportedScheme(0))
+    );
+    let (_, mut tx) = transfer_tx_87();
+    let sig = auth_signature(&tx);
+    tx.signatures[0] = signature_slot(SCHEME_MLDSA_44, &sig);
+    assert_eq!(
+        check(&tx, true),
+        Err(SignerVerifyError::UnsupportedScheme(0))
+    );
+
+    // entry re-tagged to the other level: the sizes no longer match
+    let (_, mut tx) = transfer_tx_87();
+    auth_data_mut(&mut tx)[3] = SCHEME_MLDSA_44;
+    assert_eq!(check(&tx, true), Err(SignerVerifyError::MalformedAuthData));
+    let (_, mut tx) = transfer_tx();
+    auth_data_mut(&mut tx)[3] = SCHEME_MLDSA_87;
+    assert_eq!(check(&tx, true), Err(SignerVerifyError::MalformedAuthData));
+
+    // a -44 signature (right size for -44 only) cannot verify under a -87 key
+    let payload = b"payload";
+    let sig44 = k44.sign(payload);
+    assert!(verify_mldsa_44(k44.public_key(), payload, &sig44));
+    assert!(!verify_mldsa_87(k87.public_key(), payload, &sig44));
+    let sig87 = k87.sign(payload);
+    assert!(verify_mldsa_87(k87.public_key(), payload, &sig87));
+    assert!(!verify_mldsa_44(k44.public_key(), payload, &sig87));
+    assert!(!verify_mldsa(
+        SCHEME_MLDSA_65_RESERVED,
+        k87.public_key(),
+        payload,
+        &sig87
+    ));
+}
+
+#[test]
+fn test_wrong_length_and_scheme_87() {
+    let (_, tx) = transfer_tx_87();
+    for (mutate, expected) in [
+        (
+            Box::new(|d: &mut Vec<u8>| {
+                d.pop();
+            }) as Box<dyn Fn(&mut Vec<u8>)>,
+            SignerVerifyError::MalformedAuthData,
+        ),
+        (
+            Box::new(|d: &mut Vec<u8>| d.push(0)),
+            SignerVerifyError::MalformedAuthData,
+        ),
+        (
+            Box::new(|d: &mut Vec<u8>| d[3] = SCHEME_MLDSA_65_RESERVED),
+            SignerVerifyError::UnsupportedScheme(0),
+        ),
+        (
+            Box::new(|d: &mut Vec<u8>| d[3] = 4),
+            SignerVerifyError::UnsupportedScheme(0),
+        ),
+    ] {
+        let mut t = tx.clone();
+        mutate(auth_data_mut(&mut t));
+        let data = auth_data_mut(&mut t).clone();
+        assert_eq!(parse_auth_data(&data).unwrap_err(), expected);
+        assert!(check(&t, true).is_err());
+    }
+    let mut good = tx.clone();
+    let data = auth_data_mut(&mut good).clone();
+    assert_eq!(data.len(), AUTH_HEADER_SIZE + AUTH_ENTRY_SIZE_87);
+    let entries = parse_auth_data(&data).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].scheme, SCHEME_MLDSA_87);
+    assert_eq!(entries[0].public_key.len(), MLDSA_87_PUBLIC_KEY_SIZE);
+    assert_eq!(entries[0].signature.len(), MLDSA_87_SIGNATURE_SIZE);
+}
+
+#[test]
+fn test_signing_payload_87_zeroes_signature() {
+    let (key, tx) = transfer_tx_87();
+    let message = tx.message.serialize();
+    let payload = signing_payload(&message).unwrap();
+    assert_eq!(payload.len(), message.len());
+    let sig = auth_signature(&tx);
+    // the signature is the only difference, and the payload verifies
+    let diff: Vec<usize> = (0..message.len())
+        .filter(|&i| message[i] != payload[i])
+        .collect();
+    assert!(!diff.is_empty());
+    assert!(diff.len() <= MLDSA_87_SIGNATURE_SIZE);
+    let sig_start = message.len() - MLDSA_87_SIGNATURE_SIZE;
+    assert!(diff.iter().all(|&i| i >= sig_start));
+    assert!(payload[sig_start..].iter().all(|&b| b == 0));
+    assert!(verify_mldsa_87(key.public_key(), &payload, &sig));
+}
+
+#[test]
+fn test_mldsa_87_payer_with_ed25519_cosigner() {
+    let key = MlDsaAccountKeypair::from_seed_87(&SEED_87);
+    let cosigner = Keypair::new();
+    let ix = Instruction::new_with_bytes(
+        Pubkey::new_unique(),
+        &[1, 2, 3],
+        vec![AccountMeta::new_readonly(cosigner.pubkey(), true)],
+    );
+    let tx = build_v1_transaction(&key, &[ix], &[&cosigner], bh(), default_config()).unwrap();
+    assert!(wire_size(&tx) <= 8192, "{}", wire_size(&tx));
+    check(&tx, true).unwrap();
+    let mut bad = tx.clone();
+    bad.signatures[1] = Signature::from([7u8; 64]);
+    assert_eq!(check(&bad, true), Err(SignerVerifyError::Ed25519Failure(1)));
+    assert_eq!(
+        check_with(&tx, AccountFeatures::new(true, false)),
+        Err(SignerVerifyError::MlDsa87Disabled)
+    );
+}
+
+#[test]
+fn test_auth_signature_count_per_level() {
+    let (_, tx44) = transfer_tx();
+    let (_, tx87) = transfer_tx_87();
+    let auth = |tx: &VersionedTransaction| {
+        let mut t = tx.clone();
+        auth_data_mut(&mut t).clone()
+    };
+    let (a44, a87) = (auth(&tx44), auth(&tx87));
+    assert_eq!(num_mldsa_87_signatures_in_auth_data(&a44), 0);
+    assert_eq!(num_mldsa_87_signatures_in_auth_data(&a87), 1);
+    assert_eq!(num_mldsa_87_signatures_in_auth_data(&[]), 0);
+    assert_eq!(num_mldsa_87_signatures_in_auth_data(&[0, 1, 0, 3]), 0);
+    assert_eq!(num_mldsa_87_signatures_in_auth_data(&[1, 1, 0, 3]), 1);
+
+    let c44 = AuthSignatureCount::default().add_auth_data(&a44);
+    let c87 = AuthSignatureCount::default().add_auth_data(&a87);
+    assert_eq!(
+        c44,
+        AuthSignatureCount {
+            total: 1,
+            mldsa_87: 0
+        }
+    );
+    assert_eq!(
+        c87,
+        AuthSignatureCount {
+            total: 1,
+            mldsa_87: 1
+        }
+    );
+    for gate in [false, true] {
+        assert_eq!(c44.compute_units(gate), 14_400);
+    }
+    assert_eq!(c87.compute_units(true), 38_400);
+    // gate off: priced like any entry (as before the gate existed)
+    assert_eq!(c87.compute_units(false), 14_400);
+    // the per-transaction cap of one signer: a second auth instruction adds
+    // nothing, whatever its level
+    assert_eq!(c44.add_auth_data(&a87), c44);
+    assert_eq!(c87.add_auth_data(&a44), c87);
+    assert_eq!(c87.add_auth_data(&a87), c87);
 }

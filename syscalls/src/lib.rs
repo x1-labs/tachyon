@@ -1044,6 +1044,17 @@ declare_builtin_function!(
             Ok(parameter_set) => parameter_set,
             Err(error) => return Ok(error.into()),
         };
+        // X1 `enable_mldsa_87`: ML-DSA-87 is an unknown parameter set until
+        // the gate is active; once it is, it costs the extra ML-DSA-87 price
+        // (charged before the verification, whatever the outcome).
+        if parameter_set == MlDsaParameterSet::MlDsa87 {
+            if !invoke_context.get_feature_set().enable_mldsa_87 {
+                return Ok(MlDsaVerifyError::InvalidParameterSet.into());
+            }
+            invoke_context.compute_meter.consume_checked(
+                x1_mldsa_program::syscall::MLDSA_VERIFY_SYSCALL_87_EXTRA_COST,
+            )?;
+        }
 
         let memory_mapping = invoke_context.memory_contexts.memory_mapping()?;
         let signature = translate_slice::<u8>(
@@ -3514,8 +3525,34 @@ mod tests {
         context: &[u8],
         compute_budget: u64,
     ) -> (Result<u64, Box<dyn std::error::Error>>, u64) {
+        run_mldsa_verify_with_gate(
+            params,
+            signature,
+            public_key,
+            message,
+            context,
+            compute_budget,
+            true,
+        )
+    }
+
+    /// [`run_mldsa_verify`] with `enable_mldsa_87` in the given state.
+    fn run_mldsa_verify_with_gate(
+        params: x1_mldsa_program::syscall::SolMlDsaVerifyParams,
+        signature: &[u8],
+        public_key: &[u8],
+        message: &[u8],
+        context: &[u8],
+        compute_budget: u64,
+        enable_mldsa_87: bool,
+    ) -> (Result<u64, Box<dyn std::error::Error>>, u64) {
         let config = Config::default();
-        prepare_mockup!(invoke_context, program_id, bpf_loader::id());
+        let feature_set = SVMFeatureSet {
+            enable_mldsa_87,
+            ..SVMFeatureSet::default()
+        };
+        let feature_set = &feature_set;
+        prepare_mock_with_feature_set!(invoke_context, program_id, bpf_loader::id(), feature_set);
         let params = [params];
         let memory_mapping = unsafe {
             MemoryMapping::new(
@@ -3581,7 +3618,11 @@ mod tests {
                 let expected_cost = x1_mldsa_program::syscall::mldsa_verify_syscall_cost(
                     message.len() as u64,
                     context.len() as u64,
-                );
+                ) + if parameter_set == MlDsaParameterSet::MlDsa87 {
+                    x1_mldsa_program::syscall::MLDSA_VERIFY_SYSCALL_87_EXTRA_COST
+                } else {
+                    0
+                };
                 // Valid.
                 let (result, consumed) =
                     run_mldsa_verify(params, &signature, &public_key, &message, context, 100_000);
@@ -3743,6 +3784,57 @@ mod tests {
             run_mldsa_verify(params, &signature, &public_key, &message, b"", 14_416);
         assert_eq!(result.unwrap(), 0);
         assert_eq!(consumed, 14_416);
+    }
+
+    /// X1 `enable_mldsa_87`: level 87 returns `InvalidParameterSet` (after
+    /// the base and variable cost only) until the gate is active; then it
+    /// verifies and costs 38,400 + variable CU. 44 / 65 are not gated.
+    #[test]
+    fn test_syscall_mldsa_verify_87_gate() {
+        use x1_mldsa_program::{MlDsaParameterSet, syscall::MlDsaVerifyError};
+        let message = [0x5a; 32];
+        let variable = message.len() as u64 / 2;
+        for parameter_set in MlDsaParameterSet::ALL {
+            let (public_key, signature) = mldsa_sign(parameter_set, &message, b"");
+            let params = mldsa_params(
+                parameter_set as u64,
+                signature.len(),
+                public_key.len(),
+                message.len(),
+                0,
+            );
+            for gate in [false, true] {
+                let (result, consumed) = run_mldsa_verify_with_gate(
+                    params, &signature, &public_key, &message, b"", 100_000, gate,
+                );
+                let is_87 = parameter_set == MlDsaParameterSet::MlDsa87;
+                if is_87 && !gate {
+                    assert_eq!(
+                        result.unwrap(),
+                        MlDsaVerifyError::InvalidParameterSet as u64
+                    );
+                    assert_eq!(consumed, 14_400 + variable);
+                } else {
+                    assert_eq!(result.unwrap(), 0, "{parameter_set:?} gate {gate}");
+                    let base = if is_87 { 38_400 } else { 14_400 };
+                    assert_eq!(consumed, base + variable);
+                }
+            }
+        }
+        // Not enough compute units for the ML-DSA-87 extra: the program
+        // aborts, nothing is verified.
+        let (public_key, signature) = mldsa_sign(MlDsaParameterSet::MlDsa87, &message, b"");
+        let params = mldsa_params(87, signature.len(), public_key.len(), message.len(), 0);
+        let (result, _) = run_mldsa_verify_with_gate(
+            params,
+            &signature,
+            &public_key,
+            &message,
+            b"",
+            14_400 + variable + 23_999,
+            true,
+        );
+        assert!(result.is_err());
     }
 
     #[test]

@@ -41,6 +41,10 @@ pub trait TransactionMeta {
     /// `MLDSAAccountAuth` instructions. Not feature-gated here; consumers
     /// (cost model) must only price it while `enable_mldsa_accounts` is active.
     fn num_mldsa_account_signatures(&self) -> u64;
+    /// The ML-DSA-87 signatures among [`Self::num_mldsa_instruction_signatures`].
+    fn num_mldsa_87_instruction_signatures(&self) -> u64;
+    /// The ML-DSA-87 signers among [`Self::num_mldsa_account_signatures`].
+    fn num_mldsa_87_account_signatures(&self) -> u64;
 }
 
 #[cfg_attr(feature = "dev-context-only-utils", derive(Clone))]
@@ -53,6 +57,8 @@ pub(crate) struct CachedTransactionMeta {
     pub(crate) instruction_data_len: u16,
     pub(crate) num_mldsa_instruction_signatures: u64,
     pub(crate) num_mldsa_account_signatures: u64,
+    pub(crate) num_mldsa_87_instruction_signatures: u64,
+    pub(crate) num_mldsa_87_account_signatures: u64,
 }
 
 #[cfg_attr(feature = "dev-context-only-utils", derive(Clone))]

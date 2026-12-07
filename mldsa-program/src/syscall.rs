@@ -36,7 +36,7 @@
 //! 40      message_len
 //! 48      context_addr     ignored when context_len == 0
 //! 56      context_len      0..=255
-//! 64      parameter_set    44, 65 or 87
+//! 64      parameter_set    44, 65 or 87 (87 needs enable_mldsa_87)
 //! ```
 //!
 //! The algorithm is the one the precompile uses: pure ML-DSA (FIPS 204
@@ -55,7 +55,19 @@
 //! [`MLDSA_VERIFY_SYSCALL_BASE_COST`] (= the precompile's per-signature
 //! `MLDSA_VERIFY_COMPUTE_UNITS`, 14,400 CU) plus one CU per
 //! [`MLDSA_VERIFY_SYSCALL_BYTES_PER_UNIT`] bytes of message + context, charged
-//! before any verification work, whatever the outcome.
+//! before any verification work, whatever the outcome. An ML-DSA-87 call
+//! (with `enable_mldsa_87` active) additionally costs
+//! [`MLDSA_VERIFY_SYSCALL_87_EXTRA_COST`] (24,000 CU, so 38,400 CU in total
+//! like the precompile, `crate::verify_compute_units`), charged once the
+//! lengths are checked and before the verification.
+//!
+//! # ML-DSA-87 gate
+//!
+//! `parameter_set = 87` is accepted only while the `enable_mldsa_87` feature
+//! is active. Before that the syscall returns
+//! [`MlDsaVerifyError::InvalidParameterSet`] (after the base and variable
+//! cost), as for an unknown parameter set. ML-DSA-44 and ML-DSA-65 are not
+//! affected by the gate.
 //!
 //! # Registered public-key account layout
 //!
@@ -83,6 +95,11 @@ pub const SUCCESS: u64 = 0;
 
 /// Fixed compute-unit cost of one `sol_mldsa_verify` call.
 pub const MLDSA_VERIFY_SYSCALL_BASE_COST: u64 = MLDSA_VERIFY_COMPUTE_UNITS;
+
+/// Extra compute units of an ML-DSA-87 verification over the base cost
+/// (`enable_mldsa_87`), so that the total matches the precompile's
+/// ML-DSA-87 price.
+pub const MLDSA_VERIFY_SYSCALL_87_EXTRA_COST: u64 = crate::MLDSA_87_EXTRA_COMPUTE_UNITS;
 
 /// The variable part of the cost: one CU per this many bytes of message plus
 /// context (the same rate as `sol_sha256`).
