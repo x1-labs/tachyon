@@ -159,7 +159,9 @@ const BUILTIN_COSTS: &[(&Pubkey, u64)] = &[
 ];
 
 /// Compute units charged per ML-DSA signature verified by the ML-DSA precompile
-/// once `enable_mldsa_fee_model` is active. Same value as the cost model's
+/// once `enable_mldsa_precompile` is active, for v1 messages under the v1 fee
+/// rules and for every message with `enable_mldsa_fee_model` (see
+/// [`FeeFeatures::v1_fee_rules`]). Same value as the cost model's
 /// `MLDSA_VERIFY_COST` (480 us x 30 CU/us, sized for ML-DSA-87).
 pub const MLDSA_VERIFY_COMPUTE_UNITS: u64 = x1_mldsa_program::MLDSA_VERIFY_COMPUTE_UNITS;
 
@@ -305,7 +307,7 @@ fn is_set_compute_unit_limit(program_id: &Pubkey, data: &[u8]) -> bool {
 ///
 /// `v1_compute_unit_limit` is the transaction's configured compute-unit limit
 /// (`TransactionConfiguration::compute_unit_limit`); it is used only for v1
-/// messages and only with `enable_mldsa_fee_model` active.
+/// messages under the v1 fee rules ([`FeeFeatures::v1_fee_rules`]).
 fn get_transaction_cost(
     message: &impl SVMStaticMessage,
     v1_compute_unit_limit: Option<u32>,
@@ -408,8 +410,9 @@ pub fn calculate_fee(
 /// [`calculate_fee`] with the transaction's configured compute-unit limit.
 ///
 /// `compute_unit_limit` is `TransactionConfiguration::compute_unit_limit`. It
-/// only affects v1 transactions, and only while `enable_mldsa_fee_model` is
-/// active; callers that have the transaction configuration should prefer this.
+/// only affects v1 transactions, and only under the v1 fee rules
+/// ([`FeeFeatures::v1_fee_rules`]: `enable_tx_v1` or either ML-DSA fee gate);
+/// callers that have the transaction configuration should prefer this.
 pub fn calculate_fee_with_compute_unit_limit(
     message: &impl SVMStaticMessage,
     lamports_per_signature: u64,
@@ -479,9 +482,11 @@ pub fn calculate_fee_details_with_compute_unit_limit(
     let mut base_fee = compute_units.saturating_mul(BASE_FEE_MULTIPLIER);
     if fee_features.minimum_base_fee(message.version() == TransactionVersion::Number(1)) {
         // Apply the minimum base fee so a transaction computing zero compute
-        // units is still charged. `enable_mldsa_fee_model` implies it: with
-        // that gate a v1 transaction with an unset or zero compute-unit limit
-        // prices its non-builtin instructions at 0 CU.
+        // units is still charged. `enable_mldsa_fee_model` implies it for
+        // every message, and the v1 fee rules (`enable_tx_v1` or either
+        // ML-DSA gate) imply it for v1 messages: under them a v1 transaction
+        // with an unset or zero compute-unit limit prices its non-builtin
+        // instructions at 0 CU.
         base_fee = base_fee.max(MINIMUM_BASE_FEE);
     }
     let fee_details = FeeDetails::new(base_fee, prioritization_fee);
@@ -1386,7 +1391,7 @@ mod tests {
     }
     /// v1 fee rules (Fable r2 F-2, r3 F-1/F-4): a `SetComputeUnitLimit`
     /// instruction inside a v1 message only sets the fee while `enable_tx_v1`
-    /// and both ML-DSA gates are off (today's clusters, where v1 transactions
+    /// and both ML-DSA gates are off (a cluster where v1 transactions
     /// cannot execute). Under `enable_tx_v1` alone the v1 rules apply.
     #[test]
     fn test_v1_fee_rules_gates() {

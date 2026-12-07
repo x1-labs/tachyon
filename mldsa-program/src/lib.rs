@@ -122,9 +122,10 @@
 //! # Activation and release
 //!
 //! The fee rules are tied to the gates in code, so no activation order opens a
-//! cheap window. The precompile (#62), v1 transactions (#63) and these fee and
-//! cost rules (#66) must ship in the same release: see
-//! `docs/mldsa/rollout.md`.
+//! cheap window. Binaries without these fee and cost rules price v1 and
+//! ML-DSA transactions differently, so `enable_tx_v1` and
+//! `enable_mldsa_precompile` must stay inactive until every validator runs a
+//! release that has them: see `docs/mldsa/rollout.md`.
 //!
 //! [FIPS 204]: https://csrc.nist.gov/pubs/fips/204/final
 

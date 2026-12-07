@@ -1701,6 +1701,13 @@ pub mod relax_post_exec_min_balance_check {
 }
 
 pub mod enable_tx_v1 {
+    //! SIMD-0385 v1 transactions. X1 (with the ML-DSA fee changes): while
+    //! active, v1 messages are priced under the v1 fee rules
+    //! (`solana_fee::FeeFeatures::v1_fee_rules`: configured compute-unit
+    //! limit, compute-budget instructions ignored, minimum base fee). Binaries
+    //! without those rules price v1 differently, so this gate must not be
+    //! activated until every validator runs a release that has them: see
+    //! `docs/mldsa/rollout.md`.
     solana_pubkey::declare_id!("4uvXM3get2DpA9KpNCXuLWvE5GAu87YYdR12mwQMQYHv");
     // solana txv1hPU76QFBVeq3942jJ65e9Em2xbdbCJrzX8sM4U4
 }
@@ -1766,14 +1773,18 @@ pub mod enable_mldsa_fee_model {
     //! the minimum base fee, and v1 messages follow the v1 fee rules (which
     //! `enable_tx_v1` already switches on for them; see
     //! `solana_fee::FeeFeatures::v1_fee_rules`).
-    solana_pubkey::declare_id!("6tdHgfQSqJRzetPr9VscMEWq5Ca7JV7Phfjr8QJJeNg1");
+    //!
+    //! Feature key held by the X1 dev team (keypair kept off-repo).
+    solana_pubkey::declare_id!("AEWwXhYanpnSWyaiEREUVg8SwAKU8NKmUrKKg2KfUW8Q");
 }
 
 pub mod enable_mldsa_verify_syscall {
     //! X1: register the `sol_mldsa_verify` syscall, which lets an on-chain
     //! program verify an ML-DSA (FIPS 204) signature against a public key it
     //! reads from account data (see `x1-mldsa-program::syscall`).
-    solana_pubkey::declare_id!("87ggcN6zBF9U9kBedtn31dkn5sdpn77fQHGbUTE8k4K4");
+    //!
+    //! Feature key held by the X1 dev team (keypair kept off-repo).
+    solana_pubkey::declare_id!("5co3FDpRTR5MPsakzHoy3Gi1XcTAXHqZEJHiBiyPKgy4");
 }
 
 pub static FEATURE_NAMES: LazyLock<AHashMap<Pubkey, &'static str>> = LazyLock::new(|| {
