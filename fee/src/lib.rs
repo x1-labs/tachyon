@@ -1,9 +1,9 @@
 #![cfg(feature = "agave-unstable-api")]
 use {
     agave_feature_set::{
-        FeatureSet, V1_DEFAULT_MAX_TRANSACTION_SIZE, enable_secp256r1_precompile, enable_tx_v1_8k,
-        enforce_minimum_transaction_fee, require_vote_submission_for_fee_exemption,
-        validate_fee_vote_transaction_instructions,
+        FeatureSet, V1_DEFAULT_MAX_TRANSACTION_SIZE, enable_secp256r1_precompile, enable_tx_v1,
+        enable_tx_v1_8k, enforce_minimum_transaction_fee,
+        require_vote_submission_for_fee_exemption, validate_fee_vote_transaction_instructions,
     },
     log::{debug, trace},
     solana_bincode::limited_deserialize,
@@ -62,6 +62,41 @@ pub struct FeeFeatures {
     /// When active, v1 transactions may be up to 8192 bytes and every v1 byte
     /// above 4096 is charged [`V1_LARGE_TRANSACTION_LAMPORTS_PER_BYTE`].
     pub enable_tx_v1_8k: bool,
+    /// SIMD-0385 `enable_tx_v1`: when active, a v1 transaction is priced from
+    /// its `TransactionConfig` (the limits it executes with), see
+    /// [`FeeFeatures::honor_v1_transaction_config`].
+    pub enable_tx_v1: bool,
+}
+
+impl FeeFeatures {
+    /// Whether a v1 transaction's `TransactionConfig.compute_unit_limit`
+    /// replaces the assumed 200,000 CU per non-builtin instruction (exactly as
+    /// a `SetComputeUnitLimit` instruction does for legacy / v0).
+    ///
+    /// A v1 (SIMD-0385) transaction executes with the compute-unit limit from
+    /// its `TransactionConfig`; compute-budget instructions in it do not set
+    /// its limits. Pricing it from its instructions let it run up to
+    /// 1,400,000 CU while paying for 150 (with a `SetComputeUnitLimit(0)`
+    /// instruction), or pay for 200,000 CU per instruction regardless of a
+    /// small configured limit. Gated on `enable_tx_v1` itself: before that gate
+    /// no v1 transaction is accepted, so legacy / v0 fees are unchanged.
+    pub fn honor_v1_transaction_config(&self) -> bool {
+        self.enable_tx_v1
+    }
+
+    /// Whether compute-budget instructions in a v1 message are ignored for
+    /// the fee (they do not set a v1 transaction's limits).
+    pub fn ignore_v1_compute_budget_instructions(&self) -> bool {
+        self.enable_tx_v1
+    }
+
+    /// Whether the [`MINIMUM_BASE_FEE`] floor applies. For v1 transactions it
+    /// applies whenever their configured limit is honored: a v1 transaction
+    /// with a zero (or unset) compute-unit limit prices its non-builtin
+    /// instructions at 0 CU. Legacy / v0 keep `enforce_minimum_transaction_fee`.
+    fn minimum_base_fee(&self, is_v1: bool) -> bool {
+        self.enforce_minimum_transaction_fee || (is_v1 && self.honor_v1_transaction_config())
+    }
 }
 
 impl From<&FeatureSet> for FeeFeatures {
@@ -75,6 +110,7 @@ impl From<&FeatureSet> for FeeFeatures {
             require_vote_submission_for_fee_exemption: feature_set
                 .is_active(&require_vote_submission_for_fee_exemption::ID),
             enable_tx_v1_8k: feature_set.is_active(&enable_tx_v1_8k::ID),
+            enable_tx_v1: feature_set.is_active(&enable_tx_v1::ID),
         }
     }
 }
@@ -282,7 +318,15 @@ fn is_set_compute_unit_limit(program_id: &Pubkey, data: &[u8]) -> bool {
 }
 
 /// Calculate the total compute units for a transaction.
-fn get_transaction_cost(message: &impl SVMStaticMessage) -> u64 {
+///
+/// `v1_compute_unit_limit` is the transaction's configured compute-unit limit
+/// (`TransactionConfiguration::compute_unit_limit`); it is used only for v1
+/// messages and only with `enable_tx_v1` active.
+fn get_transaction_cost(
+    message: &impl SVMStaticMessage,
+    v1_compute_unit_limit: Option<u32>,
+    fee_features: FeeFeatures,
+) -> u64 {
     // Use all features enabled for compute budget processing
     let feature_set = FeatureSet::all_enabled();
 
@@ -306,9 +350,23 @@ fn get_transaction_cost(message: &impl SVMStaticMessage) -> u64 {
         }
     }
 
-    // Override BPF costs if a custom compute unit limit was set
+    // SIMD-0385 v1: the compute-unit limit lives in the message header
+    // (`TransactionConfig`). Honor it the same way a `SetComputeUnitLimit`
+    // instruction is honored below: it replaces the assumed per-instruction
+    // cost of the non-builtin instructions. A v1 message's compute-budget
+    // instructions are not executed as budget requests, so they never override
+    // the default either (`FeeFeatures::ignore_v1_compute_budget_instructions`).
+    let is_v1 = message.version() == TransactionVersion::Number(1);
     if bpf_costs > 0
+        && fee_features.honor_v1_transaction_config()
+        && is_v1
+        && let Some(limit) = v1_compute_unit_limit
+    {
+        bpf_costs = u64::from(limit).min(MAX_COMPUTE_UNIT_LIMIT.into());
+        trace!("v1 compute unit limit: {bpf_costs} CU");
+    } else if bpf_costs > 0
         && has_custom_compute_limit
+        && !(is_v1 && fee_features.ignore_v1_compute_budget_instructions())
         && let Ok(limits) =
             process_compute_budget_instructions(message.program_instructions_iter(), &feature_set)
     {
@@ -343,6 +401,28 @@ pub fn calculate_fee(
     .total_fee()
 }
 
+/// [`calculate_fee`] with the transaction's configured compute-unit limit.
+///
+/// `compute_unit_limit` is `TransactionConfiguration::compute_unit_limit`. It
+/// only affects v1 transactions, and only while `enable_tx_v1` is active;
+/// callers that have the transaction configuration should prefer this.
+pub fn calculate_fee_with_compute_unit_limit(
+    message: &impl SVMStaticMessage,
+    lamports_per_signature: u64,
+    prioritization_fee: u64,
+    compute_unit_limit: Option<u32>,
+    fee_features: FeeFeatures,
+) -> u64 {
+    calculate_fee_details_with_compute_unit_limit(
+        message,
+        lamports_per_signature,
+        prioritization_fee,
+        compute_unit_limit,
+        fee_features,
+    )
+    .total_fee()
+}
+
 /// Calculate detailed fee breakdown for a transaction message.
 ///
 /// Returns `FeeDetails` containing the base fee and prioritization fee.
@@ -353,6 +433,24 @@ pub fn calculate_fee_details(
     message: &impl SVMStaticMessage,
     lamports_per_signature: u64,
     prioritization_fee: u64,
+    fee_features: FeeFeatures,
+) -> FeeDetails {
+    calculate_fee_details_with_compute_unit_limit(
+        message,
+        lamports_per_signature,
+        prioritization_fee,
+        None,
+        fee_features,
+    )
+}
+
+/// [`calculate_fee_details`] with the transaction's configured compute-unit
+/// limit (see [`calculate_fee_with_compute_unit_limit`]).
+pub fn calculate_fee_details_with_compute_unit_limit(
+    message: &impl SVMStaticMessage,
+    lamports_per_signature: u64,
+    prioritization_fee: u64,
+    compute_unit_limit: Option<u32>,
     fee_features: FeeFeatures,
 ) -> FeeDetails {
     // A zero fee rate means a fee-less bank. Upstream used to signal this via a
@@ -384,9 +482,10 @@ pub fn calculate_fee_details(
         return FeeDetails::new(size_fee, 0);
     }
 
-    let compute_units = get_transaction_cost(message);
+    let compute_units = get_transaction_cost(message, compute_unit_limit, fee_features);
     let mut base_fee = compute_units.saturating_mul(BASE_FEE_MULTIPLIER);
-    if fee_features.enforce_minimum_transaction_fee {
+    let is_v1 = message.version() == TransactionVersion::Number(1);
+    if fee_features.minimum_base_fee(is_v1) {
         // Apply the minimum base fee so a transaction computing zero compute
         // units is still charged.
         base_fee = base_fee.max(MINIMUM_BASE_FEE);
@@ -588,6 +687,7 @@ mod tests {
             enforce_minimum_transaction_fee: false,
             require_vote_submission_for_fee_exemption: false,
             enable_tx_v1_8k: false,
+            enable_tx_v1: false,
         }
     }
 
@@ -785,6 +885,7 @@ mod tests {
             enforce_minimum_transaction_fee: minimum_fee,
             require_vote_submission_for_fee_exemption: require_submission,
             enable_tx_v1_8k: false,
+            enable_tx_v1: false,
         }
     }
 
@@ -1312,5 +1413,173 @@ mod tests {
         );
         // Fee-less banks stay fee-less.
         assert_eq!(calculate_fee(&vote_8k, 0, 0, fee_features_8k(true)), 0);
+    }
+
+    // ---- SIMD-0385 `enable_tx_v1`: v1 fee follows `TransactionConfig` -------
+
+    fn fee_features_v1(enable_tx_v1: bool) -> FeeFeatures {
+        FeeFeatures {
+            enable_tx_v1,
+            ..fee_features(true, false, false)
+        }
+    }
+
+    fn non_builtin_ix() -> solana_instruction::Instruction {
+        solana_instruction::Instruction::new_with_bytes(Pubkey::new_unique(), &[7; 8], vec![])
+    }
+
+    fn v1_message_with_limit(
+        payer: &Keypair,
+        instructions: &[solana_instruction::Instruction],
+        compute_unit_limit: Option<u32>,
+    ) -> SanitizedMessage {
+        let config = solana_message::v1::TransactionConfig {
+            compute_unit_limit,
+            ..solana_message::v1::TransactionConfig::default()
+        };
+        signed_v1(instructions, &[payer], config).0
+    }
+
+    #[test]
+    fn test_v1_fee_gate_off_keeps_instruction_pricing() {
+        // Gate off: historical behaviour. The v1 limit is ignored and a
+        // SetComputeUnitLimit instruction overrides the non-builtin default.
+        let payer = Keypair::new();
+        let features = fee_features_v1(false);
+        for limit in [None, Some(0), Some(1_000_000)] {
+            let message = v1_message_with_limit(&payer, &[non_builtin_ix()], limit);
+            assert_eq!(
+                calculate_fee_with_compute_unit_limit(&message, 5000, 0, limit, features),
+                2_000_000
+            );
+        }
+        let message = v1_message_with_limit(
+            &payer,
+            &[
+                ComputeBudgetInstruction::set_compute_unit_limit(0),
+                non_builtin_ix(),
+            ],
+            Some(1_400_000),
+        );
+        assert_eq!(
+            calculate_fee_with_compute_unit_limit(&message, 5000, 0, Some(1_400_000), features),
+            1_500
+        );
+    }
+
+    #[test]
+    fn test_v1_fee_gate_on_honors_config_compute_unit_limit() {
+        let payer = Keypair::new();
+        let features = fee_features_v1(true);
+        let fee = |ixs: &[solana_instruction::Instruction], limit: Option<u32>| {
+            let message = v1_message_with_limit(&payer, ixs, limit);
+            calculate_fee_with_compute_unit_limit(&message, 5000, 0, limit, features)
+        };
+        // The configured limit replaces the 200,000-CU default ...
+        assert_eq!(fee(&[non_builtin_ix()], Some(1_000_000)), 10_000_000);
+        assert_eq!(fee(&[non_builtin_ix()], Some(5_000)), 50_000);
+        assert_eq!(
+            fee(&[non_builtin_ix(), non_builtin_ix()], Some(300_000)),
+            3_000_000
+        );
+        // ... clamped to MAX_COMPUTE_UNIT_LIMIT ...
+        assert_eq!(fee(&[non_builtin_ix()], Some(u32::MAX)), 14_000_000);
+        // ... a zero limit still pays the minimum base fee ...
+        assert_eq!(fee(&[non_builtin_ix()], Some(0)), MINIMUM_BASE_FEE);
+        // ... and builtins keep their fixed cost on top.
+        assert_eq!(
+            fee(
+                &[
+                    system_instruction::transfer(&payer.pubkey(), &Pubkey::new_unique(), 1),
+                    non_builtin_ix()
+                ],
+                Some(10_000)
+            ),
+            101_500
+        );
+        // A SetComputeUnitLimit instruction is ignored: it does not set a v1
+        // transaction's limit (only its own 150 CU builtin cost counts).
+        assert_eq!(
+            fee(
+                &[
+                    ComputeBudgetInstruction::set_compute_unit_limit(0),
+                    non_builtin_ix()
+                ],
+                Some(1_400_000)
+            ),
+            14_001_500
+        );
+        // Without the configured limit (callers of plain `calculate_fee`) the
+        // instruction is still ignored and the default stands.
+        let message = v1_message_with_limit(
+            &payer,
+            &[
+                ComputeBudgetInstruction::set_compute_unit_limit(0),
+                non_builtin_ix(),
+            ],
+            Some(1_400_000),
+        );
+        assert_eq!(calculate_fee(&message, 5000, 0, features), 2_001_500);
+        // Priority fee is added on top; a fee-less bank stays fee-less.
+        let message = v1_message_with_limit(&payer, &[non_builtin_ix()], Some(1_000));
+        assert_eq!(
+            calculate_fee_with_compute_unit_limit(&message, 5000, 777, Some(1_000), features),
+            10_777
+        );
+        assert_eq!(
+            calculate_fee_with_compute_unit_limit(&message, 0, 777, Some(1_000), features),
+            0
+        );
+    }
+
+    #[test]
+    fn test_v1_fee_gate_does_not_change_legacy_or_v0() {
+        let payer = Keypair::new();
+        let cases = [
+            vec![non_builtin_ix()],
+            vec![
+                ComputeBudgetInstruction::set_compute_unit_limit(0),
+                non_builtin_ix(),
+            ],
+            vec![
+                ComputeBudgetInstruction::set_compute_unit_limit(10_000),
+                non_builtin_ix(),
+            ],
+            vec![],
+        ];
+        for ixs in cases {
+            let legacy = new_sanitized_message(Message::new(&ixs, Some(&payer.pubkey())));
+            let v0 = SanitizedMessage::try_new(
+                solana_message::SanitizedVersionedMessage::try_new(
+                    solana_message::VersionedMessage::V0(
+                        solana_message::v0::Message::try_compile(
+                            &payer.pubkey(),
+                            &ixs,
+                            &[],
+                            Hash::default(),
+                        )
+                        .unwrap(),
+                    ),
+                )
+                .unwrap(),
+                solana_message::SimpleAddressLoader::Enabled(Default::default()),
+                &ReservedAccountKeys::empty_key_set(),
+            )
+            .unwrap();
+            for message in [&legacy, &v0] {
+                for limit in [None, Some(0), Some(1_000_000)] {
+                    assert_eq!(
+                        calculate_fee_with_compute_unit_limit(
+                            message,
+                            5000,
+                            3,
+                            limit,
+                            fee_features_v1(true)
+                        ),
+                        calculate_fee(message, 5000, 3, fee_features_v1(false)),
+                    );
+                }
+            }
+        }
     }
 }
