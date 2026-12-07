@@ -220,6 +220,62 @@ fn client_window_ok(current_slot: u64, valid_until_slot: u64) -> bool {
     valid_until_slot >= current_slot && valid_until_slot - current_slot <= vix::MAX_VALIDITY_SLOTS
 }
 
+/// The message to sign for an action, or an error if `valid_until_slot` is
+/// outside the client window relative to `current_slot`. Every signing path of
+/// the driver goes through [`checked_message`] (the only exception is the e2e
+/// step that deliberately plays a buggy client to show the program's check).
+/// Note: `current_slot` comes from the same RPC as everything else, so this is
+/// a guard against client bugs, not against a lying RPC.
+fn try_checked_message(
+    current_slot: u64,
+    cluster: &[u8; 32],
+    vault: &Pubkey,
+    nonce: u64,
+    valid_until_slot: u64,
+    tag: u8,
+    payload: &[u8],
+) -> Result<Vec<u8>, String> {
+    if !client_window_ok(current_slot, valid_until_slot) {
+        return Err(format!(
+            "valid_until_slot {valid_until_slot} outside [{current_slot}, {current_slot} + {}]",
+            vix::MAX_VALIDITY_SLOTS
+        ));
+    }
+    Ok(vix::signed_message(
+        cluster,
+        vault,
+        nonce,
+        valid_until_slot,
+        tag,
+        payload,
+    ))
+}
+
+/// [`try_checked_message`]; refuses to sign (exit 1) on a bad window.
+fn checked_message(
+    current_slot: u64,
+    cluster: &[u8; 32],
+    vault: &Pubkey,
+    nonce: u64,
+    valid_until_slot: u64,
+    tag: u8,
+    payload: &[u8],
+) -> Vec<u8> {
+    try_checked_message(
+        current_slot,
+        cluster,
+        vault,
+        nonce,
+        valid_until_slot,
+        tag,
+        payload,
+    )
+    .unwrap_or_else(|e| {
+        println!("refusing to sign: {e}");
+        std::process::exit(1)
+    })
+}
+
 impl Ctx {
     /// Build, sign and send a v1 transaction; record the outcome.
     fn send(
@@ -389,9 +445,9 @@ impl Ctx {
     /// Fresh `valid_until_slot` (current slot + [`VALID_SLOTS`]); also kept
     /// in `self.vu` for the instruction data.
     fn until(&mut self) -> u64 {
-        let slot = self.slot();
-        self.vu = slot + VALID_SLOTS;
-        assert!(client_window_ok(slot, self.vu));
+        // Within the cap by construction (compile-time check on
+        // VALID_SLOTS); `checked_message` enforces it on every signing path.
+        self.vu = self.slot() + VALID_SLOTS;
         self.vu
     }
 
@@ -420,11 +476,8 @@ fn signed_transfer(
     lamports: u64,
     valid_until_slot: u64,
 ) -> Instruction {
-    assert!(
-        client_window_ok(cx.slot(), valid_until_slot),
-        "refusing to sign: valid_until_slot outside the allowed window"
-    );
-    let msg = vix::signed_message(
+    let msg = checked_message(
+        cx.slot(),
         cluster,
         vault,
         cx.vault_nonce(vault),
@@ -449,7 +502,8 @@ fn signed_transfer(
 /// A Cancel signed by `key` at the vault's current nonce.
 fn signed_cancel(cx: &mut Ctx, cluster: &[u8; 32], vault: &Pubkey, key: &MlDsaKey) -> Instruction {
     let vu = cx.until();
-    let msg = vix::signed_message(
+    let msg = checked_message(
+        cx.slot(),
         cluster,
         vault,
         cx.vault_nonce(vault),
@@ -617,7 +671,8 @@ fn main() {
     let dest = Keypair::new().pubkey();
     let amount = LAMPORTS_PER_XNT;
     let n = cx.vault_nonce(&vault);
-    let msg = vix::signed_message(
+    let msg = checked_message(
+        cx.slot(),
         &cluster,
         &vault,
         n,
@@ -653,7 +708,8 @@ fn main() {
 
     // ---- 3. bad signature ----
     let n = cx.vault_nonce(&vault);
-    let msg = vix::signed_message(
+    let msg = checked_message(
+        cx.slot(),
         &cluster,
         &vault,
         n,
@@ -721,7 +777,8 @@ fn main() {
 
     // Signed for another cluster (same vault address, nonce and action):
     // what a signature observed on testnet would look like here.
-    let testnet_msg = vix::signed_message(
+    let testnet_msg = checked_message(
+        cx.slot(),
         &vix::cluster_id("x1-testnet"),
         &vault,
         n,
@@ -779,7 +836,8 @@ fn main() {
 
     // A legitimate transfer paid by the relayer (fee payer holds no vault funds).
     let n = cx.vault_nonce(&vault);
-    let msg = vix::signed_message(
+    let msg = checked_message(
+        cx.slot(),
         &cluster,
         &vault,
         n,
@@ -899,7 +957,8 @@ fn main() {
     // ---- 5. rotate ----
     let key_b = MlDsaKey::random();
     let n = cx.vault_nonce(&vault);
-    let msg = vix::signed_message(
+    let msg = checked_message(
+        cx.slot(),
         &cluster,
         &vault,
         n,
@@ -948,7 +1007,8 @@ fn main() {
         state::read_u64(&d, state::OFF_NONCE)
     );
     let n = cx.vault_nonce(&vault);
-    let msg = vix::signed_message(
+    let msg = checked_message(
+        cx.slot(),
         &cluster,
         &vault,
         n,
@@ -1007,7 +1067,8 @@ fn main() {
     // ---- 6. hybrid ----
     let hybrid = Keypair::new();
     let n = cx.vault_nonce(&vault);
-    let msg = vix::signed_message(
+    let msg = checked_message(
+        cx.slot(),
         &cluster,
         &vault,
         n,
@@ -1033,7 +1094,8 @@ fn main() {
         &[&hybrid],
     );
     let n = cx.vault_nonce(&vault);
-    let msg = vix::signed_message(
+    let msg = checked_message(
+        cx.slot(),
         &cluster,
         &vault,
         n,
@@ -1077,7 +1139,8 @@ fn main() {
         &[&hybrid],
     );
     let n = cx.vault_nonce(&vault);
-    let msg = vix::signed_message(
+    let msg = checked_message(
+        cx.slot(),
         &cluster,
         &vault,
         n,
@@ -1180,7 +1243,8 @@ fn main() {
             &dest_token.pubkey(),
             amount,
         );
-        let msg = vix::signed_message(
+        let msg = checked_message(
+            cx.slot(),
             &cluster,
             &vault,
             n,
@@ -1260,7 +1324,8 @@ fn main() {
         format!("destination balance {bal}"),
     );
     let n = cx.vault_nonce(&vault);
-    let msg = vix::signed_message(
+    let msg = checked_message(
+        cx.slot(),
         &cluster,
         &vault,
         n,
@@ -1308,7 +1373,8 @@ fn main() {
     let mut corrupted = key_d.pk.clone();
     corrupted[100] ^= 0x40;
     let n = cx.vault_nonce(&vault_c);
-    let msg = vix::signed_message(
+    let msg = checked_message(
+        cx.slot(),
         &cluster_c,
         &vault_c,
         n,
@@ -1484,7 +1550,8 @@ fn rollback_check(cx: &mut Ctx, phase: &str, out_dir: &str) {
             let dest = Keypair::new().pubkey();
             let transfer = |cx: &mut Ctx| {
                 let n = cx.vault_nonce(&vault);
-                let msg = vix::signed_message(
+                let msg = checked_message(
+                    cx.slot(),
                     &cluster,
                     &vault,
                     n,
@@ -1563,6 +1630,32 @@ mod tests {
         assert!(!client_window_ok(100, 101 + vix::MAX_VALIDITY_SLOTS));
         assert!(!client_window_ok(100, 99));
         assert!(!client_window_ok(100, u64::MAX));
+    }
+
+    #[test]
+    fn every_signing_path_checks_the_window() {
+        let (c, v) = ([1u8; 32], Pubkey::new_from_array([2; 32]));
+        for tag in [
+            vix::TAG_TRANSFER,
+            vix::TAG_TRANSFER_TOKEN,
+            vix::TAG_ROTATE_KEY,
+            vix::TAG_SET_POLICY,
+            vix::TAG_CANCEL,
+        ] {
+            let ok = try_checked_message(100, &c, &v, 0, 700, tag, &[]).unwrap();
+            assert_eq!(ok, vix::signed_message(&c, &v, 0, 700, tag, &[]));
+            assert!(try_checked_message(100, &c, &v, 0, u64::MAX, tag, &[]).is_err());
+            assert!(try_checked_message(100, &c, &v, 0, 99, tag, &[]).is_err());
+            assert!(
+                try_checked_message(100, &c, &v, 0, 101 + vix::MAX_VALIDITY_SLOTS, tag, &[])
+                    .is_err()
+            );
+        }
+        // Source check: outside the helpers, `vix::signed_message(` appears
+        // only in the deliberate buggy-client e2e step.
+        let src = include_str!("main.rs");
+        let body = &src[..src.find("#[cfg(test)]").unwrap()];
+        assert_eq!(body.matches(concat!("vix::signed_", "message(")).count(), 2);
     }
 
     #[test]

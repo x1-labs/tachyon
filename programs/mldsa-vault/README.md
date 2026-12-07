@@ -31,9 +31,9 @@ effort; maintainers must deploy under a key they control).
   `valid_until_slot` more than 216,000 slots (`MAX_VALIDITY_SLOTS`, ~24 h) after the current slot fails with
   `ValidityTooLong` (Custom 19), so even a client bug or an RPC lying about the current slot cannot produce a
   signature that stays usable longer than about a day. The cap bounds the *length* of the usable window, not its
-*start*: a signature for a far-future slot X is refused now but becomes usable during the ~day before X. So
-clients must also sanity-check the current slot they sign against (e.g. compare several RPC nodes, or the
-slot implied by the cluster's age) and refuse to sign a window longer than the cap.
+  *start*: a signature for a far-future slot X is refused now but becomes usable during the ~day before X. So
+  clients must also sanity-check the current slot they sign against (e.g. compare several RPC nodes, or the
+  slot implied by the cluster's age) and refuse to sign a window longer than the cap.
 * **Cluster binding:** `cluster_id = sha256(b"x1-mldsa-vault-cluster" || cluster_name)` is fixed when the
   program is built (`X1_MLDSA_VAULT_CLUSTER`, e.g. `x1-mainnet`, `x1-testnet`, `x1-localnet`), written into
   the vault by `Create`, and part of every signed message. The same program id and the same ML-DSA key
