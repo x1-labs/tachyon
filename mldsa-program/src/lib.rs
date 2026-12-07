@@ -101,13 +101,22 @@
 //!   instruction) is 2861 bytes, ~1.2 KB under the limit.
 //! * JSON-RPC `sendTransaction` / `simulateTransaction` accept v1
 //!   transactions up to 4096 bytes (as do the TPU QUIC endpoints).
+//! * With `enable_tx_v1_8k` v1 transactions may be up to 8192 bytes: a
+//!   self-contained ML-DSA-87 instruction (7,219 bytes of key and signature)
+//!   then fits, and so do ML-DSA-65.
+//! * ML-DSA-87 (parameter set 87) is accepted only while `enable_mldsa_87` is
+//!   active; before that the precompile rejects it with `InvalidDataOffsets`
+//!   (like an unknown parameter set) and `sol_mldsa_verify` returns
+//!   `InvalidParameterSet`. ML-DSA-65 is unchanged (no extra gate).
 //!
 //! # Fees
 //!
 //! A v1 message is priced under the *v1 fee rules* whenever `enable_tx_v1`
 //! (or either ML-DSA gate) is active: each ML-DSA signature costs
 //! [`MLDSA_VERIFY_COMPUTE_UNITS`] (14,400 CU = 144,000 lamports) once
-//! `enable_mldsa_precompile` is active, the configured
+//! `enable_mldsa_precompile` is active (an ML-DSA-87 signature
+//! [`MLDSA_87_VERIFY_COMPUTE_UNITS`], 38,400 CU = 384,000 lamports, once
+//! `enable_mldsa_87` is active too; see [`verify_compute_units`]), the configured
 //! `TransactionConfig.compute_unit_limit` prices its non-builtin
 //! instructions, compute-budget instructions inside it are ignored, and the
 //! minimum base fee (1,500 lamports) applies. `enable_mldsa_fee_model` applies
@@ -115,9 +124,9 @@
 //! Before the precompile is active, [`id()`] is an ordinary (missing)
 //! non-builtin program.
 //!
-//! Block cost (cost model) charges [`MLDSA_VERIFY_COMPUTE_UNITS`] per
-//! signature whenever `enable_mldsa_precompile` is active, independent of the
-//! fee gates.
+//! Block cost (cost model) charges the same per-signature amount
+//! ([`verify_compute_units`]) whenever `enable_mldsa_precompile` is active,
+//! independent of the fee gates.
 //!
 //! # Activation and release
 //!
@@ -135,11 +144,66 @@ pub mod syscall;
 
 solana_pubkey::declare_id!("MLDSASigVerify11111111111111111111111111111");
 
-/// Compute units charged per ML-DSA signature verified by the precompile
-/// (480 us x 30 CU/us, sized for ML-DSA-87). The cost model's
-/// `MLDSA_VERIFY_COST` and, once `enable_mldsa_fee_model` is active, the fee
-/// model both use this value.
+/// Compute units charged per ML-DSA-44 (and ML-DSA-65) signature verified by
+/// the precompile, the `sol_mldsa_verify` syscall or a native ML-DSA-44
+/// account signer (480 us x 30 CU/us; originally sized for ML-DSA-87 on the
+/// RustCrypto backend). The cost model's `MLDSA_VERIFY_COST` and, once
+/// `enable_mldsa_fee_model` is active, the fee model both use this value.
+/// ML-DSA-87 is priced separately, see [`MLDSA_87_VERIFY_COMPUTE_UNITS`].
 pub const MLDSA_VERIFY_COMPUTE_UNITS: u64 = 14_400;
+
+/// Compute units charged per ML-DSA-87 signature once `enable_mldsa_87` is
+/// active: `MLDSA_VERIFY_COMPUTE_UNITS * 8 / 3` = 38,400 CU (384,000 lamports
+/// at the fee model's 10 lamports/CU).
+///
+/// Method (docs/mldsa/mldsa-87.md): ML-DSA-87 verify time measured against
+/// ML-DSA-44 with `precompiles/examples/mldsa_verify_bench.rs` on the shipped
+/// AWS-LC backend is 2.4x-2.66x (precompile path, 32-byte message), 2.24x on
+/// RustCrypto (the non-x86_64 backend). The ML-DSA-44 price is kept
+/// unchanged and the ML-DSA-87 price is that price times the largest measured
+/// ratio, rounded up to 8/3 (2.67x).
+///
+/// This module is the single place the per-level prices are defined: the fee
+/// model, the cost model, `getFeeForMessage` and the syscall all use
+/// [`verify_compute_units`] or these constants.
+pub const MLDSA_87_VERIFY_COMPUTE_UNITS: u64 = MLDSA_VERIFY_COMPUTE_UNITS * 8 / 3;
+
+/// Extra compute units of an ML-DSA-87 signature over the ML-DSA-44 price
+/// (24,000 CU). Callers that count all ML-DSA signatures at
+/// [`MLDSA_VERIFY_COMPUTE_UNITS`] add this once per ML-DSA-87 signature.
+pub const MLDSA_87_EXTRA_COMPUTE_UNITS: u64 =
+    MLDSA_87_VERIFY_COMPUTE_UNITS - MLDSA_VERIFY_COMPUTE_UNITS;
+
+/// Compute units of one ML-DSA signature of `parameter_set` (the raw
+/// parameter byte). ML-DSA-87 costs [`MLDSA_87_VERIFY_COMPUTE_UNITS`] only
+/// while `enable_mldsa_87` is active; before that (when validators without
+/// it reject ML-DSA-87 anyway) every parameter byte, including unknown ones,
+/// costs [`MLDSA_VERIFY_COMPUTE_UNITS`], exactly as before the gate existed.
+pub const fn verify_compute_units(parameter_set: u8, enable_mldsa_87: bool) -> u64 {
+    if enable_mldsa_87 && parameter_set == MlDsaParameterSet::MlDsa87 as u8 {
+        MLDSA_87_VERIFY_COMPUTE_UNITS
+    } else {
+        MLDSA_VERIFY_COMPUTE_UNITS
+    }
+}
+
+/// Number of ML-DSA-87 offsets records in ML-DSA precompile instruction
+/// `data`: records among the first `num_signatures` (first data byte) whose
+/// parameter-set byte is 87 and that lie inside `data`. Used by the fee and
+/// cost models, together with the declared signature count, to price an
+/// instruction per level; structure is not validated here (the precompile
+/// rejects malformed instructions).
+pub fn num_mldsa_87_signatures(data: &[u8]) -> u64 {
+    let num_signatures = usize::from(data.first().copied().unwrap_or(0));
+    (0..num_signatures)
+        .filter(|i| {
+            let offset = i
+                .saturating_mul(SIGNATURE_OFFSETS_SERIALIZED_SIZE)
+                .saturating_add(SIGNATURE_OFFSETS_START);
+            data.get(offset) == Some(&(MlDsaParameterSet::MlDsa87 as u8))
+        })
+        .count() as u64
+}
 
 /// Size of the instruction header (`num_signatures` + padding byte).
 pub const SIGNATURE_OFFSETS_START: usize = 2;
@@ -551,5 +615,47 @@ mod tests {
             offsets.signature_instruction_index,
             CURRENT_INSTRUCTION_INDEX
         );
+    }
+
+    #[test]
+    fn test_per_level_prices() {
+        assert_eq!(MLDSA_VERIFY_COMPUTE_UNITS, 14_400);
+        assert_eq!(MLDSA_87_VERIFY_COMPUTE_UNITS, 38_400);
+        assert_eq!(MLDSA_87_EXTRA_COMPUTE_UNITS, 24_000);
+        for gate in [false, true] {
+            assert_eq!(verify_compute_units(44, gate), 14_400);
+            assert_eq!(verify_compute_units(65, gate), 14_400);
+            assert_eq!(verify_compute_units(0, gate), 14_400);
+            assert_eq!(verify_compute_units(255, gate), 14_400);
+        }
+        assert_eq!(verify_compute_units(87, false), 14_400);
+        assert_eq!(verify_compute_units(87, true), 38_400);
+    }
+
+    #[test]
+    fn test_num_mldsa_87_signatures() {
+        let record = |parameter_set: u8| {
+            MlDsaSignatureOffsets {
+                parameter_set,
+                ..Default::default()
+            }
+            .to_bytes()
+        };
+        let data = |levels: &[u8], declared: u8| {
+            let mut d = vec![declared, 0];
+            for l in levels {
+                d.extend_from_slice(&record(*l));
+            }
+            d
+        };
+        assert_eq!(num_mldsa_87_signatures(&[]), 0);
+        assert_eq!(num_mldsa_87_signatures(&data(&[44], 1)), 0);
+        assert_eq!(num_mldsa_87_signatures(&data(&[87], 1)), 1);
+        assert_eq!(num_mldsa_87_signatures(&data(&[87, 44, 87, 65], 4)), 2);
+        // only declared records count
+        assert_eq!(num_mldsa_87_signatures(&data(&[44, 87], 1)), 0);
+        // declared but missing records do not count
+        assert_eq!(num_mldsa_87_signatures(&data(&[87], 3)), 1);
+        assert_eq!(num_mldsa_87_signatures(&data(&[87], 0)), 0);
     }
 }
