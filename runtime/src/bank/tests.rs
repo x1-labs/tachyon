@@ -13508,3 +13508,56 @@ fn unsigned_native_tx(
     tx.signatures[0] = Signature::default();
     tx
 }
+
+/// Integration of #63 (`enable_tx_v1_8k`) and #67 (native ML-DSA accounts): a
+/// native ML-DSA-44 transfer verifies, is priced identically (it is under
+/// 4096 bytes, so no size surcharge) and executes with `enable_tx_v1_8k` on
+/// and off.
+#[test_case(false; "tx_v1_8k_off")]
+#[test_case(true; "tx_v1_8k_on")]
+fn test_mldsa_native_account_transfer_with_tx_v1_8k_gate(enable_tx_v1_8k: bool) {
+    use x1_mldsa_account::builder::{MlDsaAccountKeypair, transfer};
+
+    let gate = feature_set::enable_mldsa_accounts::id();
+    let GenesisConfigInfo {
+        mut genesis_config, ..
+    } = create_genesis_config_with_leader(1_000_000_000_000, &solana_pubkey::new_rand(), 42);
+    genesis_config.fee_rate_governor = FeeRateGovernor::new(5000, 0);
+    let mut inactive = vec![gate];
+    if !enable_tx_v1_8k {
+        inactive.push(feature_set::enable_tx_v1_8k::id());
+    }
+    crate::genesis_utils::deactivate_features(&mut genesis_config, &inactive);
+    let mut bank = Bank::new_for_tests(&genesis_config);
+    bank.activate_feature(&feature_set::enable_tx_v1::id());
+    // Activate the accounts gate the way a cluster would (creates the
+    // precompile account).
+    bank.store_account(&gate, &feature::create_account(&Feature::default(), 42));
+    bank.compute_and_apply_new_feature_activations();
+    let (bank, bank_forks) = bank.wrap_with_bank_forks_for_tests();
+    let bank = new_from_parent_with_fork_next_slot(bank, bank_forks.as_ref());
+    assert!(bank.feature_set.is_active(&gate));
+    assert_eq!(bank.feature_set.snapshot().enable_tx_v1_8k, enable_tx_v1_8k);
+
+    let key = MlDsaAccountKeypair::from_seed(&[12u8; 32]);
+    let address = key.address();
+    let destination = Pubkey::new_unique();
+    bank.store_account(
+        &address,
+        &AccountSharedData::new(10_000_000, 0, &system_program::id()),
+    );
+    let tx = transfer(&key, &destination, 1_000_000, bank.last_blockhash()).unwrap();
+    assert!(wincode::serialized_size(&tx).unwrap() as usize <= v1::MAX_TRANSACTION_SIZE);
+
+    let verified = bank
+        .verify_transaction(tx.clone(), TransactionVerificationMode::FullVerification)
+        .unwrap();
+    let fee = bank.get_fee_for_message(verified.message()).unwrap();
+    assert_eq!(fee, (150 + 14_400) * 10);
+    assert_eq!(
+        bank.try_process_entry_transactions(vec![tx]).unwrap(),
+        vec![Ok(())]
+    );
+    assert_eq!(bank.get_balance(&destination), 1_000_000);
+    assert_eq!(bank.get_balance(&address), 10_000_000 - 1_000_000 - fee);
+}
