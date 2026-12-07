@@ -16,15 +16,15 @@ sign and pay fees with no Ed25519 key anywhere in the transaction.
 | | |
 |---|---|
 | Address | v2, off-curve: first `sha256("x1-mldsa-account-v2" \|\| 44 \|\| ml_dsa_44_public_key \|\| [bump])` for bump 255, 254, ... that is **not** a valid Ed25519 point |
-| Algorithm | ML-DSA-44 (FIPS 204), pure, context `"x1-mldsa-account-v1"` (unchanged; only the address domain moved to `-v2`) |
+| Algorithm | ML-DSA-44 (FIPS 204), pure, context `"x1-mldsa-account-v1"` (unchanged; only the address domain moved to `-v2`); ML-DSA-87 with the same context behind `enable_mldsa_87`, see [mldsa-87.md](mldsa-87.md) |
 | Transaction | v1 (SIMD-0385, 4096 bytes) only; layout unchanged |
 | Scheme tag | in the signer's 64-byte signature slot (`commitment(sig) \|\| tag \|\| "x1mldsa"`) |
 | Key + signature | one auth instruction to `MLDSAAccountAuth111111111111111111111111111` |
 | Signed bytes | serialized v1 message with the auth signature bytes zeroed |
 | Verification | CPU, in sigverify / replay / bank / RPC, before fees are charged |
-| Cost model | `MLDSA_VERIFY_COST` = 14,400 CU per ML-DSA signer |
+| Cost model | `MLDSA_VERIFY_COST` = 14,400 CU per ML-DSA-44 signer; `MLDSA_87_VERIFY_COST` = 38,400 CU per ML-DSA-87 signer (`enable_mldsa_87`) |
 | Fee (X1 model) | auth instruction = 14,400 CU per signer (builtin pricing) |
-| Size | native transfer = 4,000 bytes (96 bytes headroom); one ML-DSA signer per tx |
+| Size | ML-DSA-44 native transfer = 4,000 bytes (96 bytes headroom); ML-DSA-87 = 7,487 bytes (needs `enable_tx_v1_8k`); one ML-DSA signer per tx |
 
 Code: `mldsa-account` crate (`x1-mldsa-account`): address derivation, layout,
 verifier and (feature `builder`) a transaction builder; example
@@ -62,7 +62,7 @@ Signature slot of an ML-DSA signer:
 
 ```
 0   56  sha256(sig) || sha256(0x01 || sig)[..24]
-56  1   scheme tag (1 = ML-DSA-44; Ed25519 = any slot without the magic)
+56  1   scheme tag (1 = ML-DSA-44, 3 = ML-DSA-87, 2 reserved; Ed25519 = any slot without the magic)
 57  7   "x1mldsa"
 ```
 
@@ -77,7 +77,8 @@ Auth instruction data (no accounts; exactly one entry, see Risks):
 ```
 0   1     num_entries
 1   1     version = 1
-2   3734n entries: signer_index u8 | scheme u8 | public key (1312) | signature (2420)
+2   ...   one entry: signer_index u8 | scheme u8 | public key | signature
+          ML-DSA-44: 1312 + 2420 (3734 bytes); ML-DSA-87: 2592 + 4627 (7221 bytes)
 ```
 
 The ML-DSA signature covers `VersionedMessage::serialize()` with the
