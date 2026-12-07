@@ -1,7 +1,9 @@
 //! X1 native ML-DSA accounts (prototype, feature `enable_mldsa_accounts`).
 //!
 //! A native ML-DSA account is an ordinary 32-byte address whose authority is
-//! an ML-DSA-44 ([FIPS 204]) public key instead of an Ed25519 key:
+//! an ML-DSA-44 or ML-DSA-87 ([FIPS 204]) public key instead of an Ed25519
+//! key (ML-DSA-87 needs the `enable_mldsa_87` feature as well; ML-DSA-65 is
+//! not supported for accounts):
 //!
 //! ```text
 //! for bump in 255..=0:
@@ -9,7 +11,9 @@
 //!     if h is not a valid Ed25519 point: address = h; stop
 //! ```
 //!
-//! with `parameter_set = 44` (see [`derive_address`]). The address is forced
+//! with `parameter_set = 44` or `87` (see [`derive_address`]). The
+//! parameter byte domain-separates the levels: the same seed gives
+//! different keys and, even for equal key bytes, different addresses. The address is forced
 //! **off** the Ed25519 curve, like a PDA, so no Ed25519 private key exists
 //! for it: a quantum attacker who breaks Ed25519 still cannot sign for it
 //! through the ordinary Ed25519 signature path. The address fits the existing accounts DB, can
@@ -28,8 +32,9 @@
 //!
 //!    ```text
 //!    0   56  commitment  = sha256(sig) || sha256(0x01 || sig)[..24]
-//!    56  1   scheme tag  (1 = ML-DSA-44; 0 = Ed25519 is implicit: any slot
-//!                         without the magic is an Ed25519 signature)
+//!    56  1   scheme tag  (1 = ML-DSA-44, 3 = ML-DSA-87; 2 is reserved for
+//!                         ML-DSA-65 and rejected; 0 = Ed25519 is implicit:
+//!                         any slot without the magic is an Ed25519 signature)
 //!    57  7   SLOT_MAGIC  = b"x1mldsa"
 //!    ```
 //!
@@ -52,12 +57,16 @@
 //!    offset  size   field
 //!    0       1      num_entries (must be 1 = MAX_AUTH_ENTRIES, see below)
 //!    1       1      version = 1
-//!    2       3734*n entries, each:
+//!    2       n entries, each (size set by its scheme tag):
 //!                     0     1     signer_index (index of the signer's slot / key)
-//!                     1     1     scheme       (1 = ML-DSA-44)
-//!                     2     1312  ML-DSA-44 public key
-//!                     1314  2420  ML-DSA-44 signature
+//!                     1     1     scheme       (1 = ML-DSA-44, 3 = ML-DSA-87)
+//!                     2     pk    public key   (1312 / 2592 bytes)
+//!                     2+pk  sig   signature    (2420 / 4627 bytes)
 //!    ```
+//!
+//!    An ML-DSA-44 entry is 3734 bytes (auth data 3736), an ML-DSA-87 entry
+//!    7221 bytes (auth data 7223): an ML-DSA-87 transaction is larger than
+//!    4096 bytes and needs `enable_tx_v1_8k` (8192-byte v1 transactions).
 //!
 //!    `num_entries` is the first byte so the runtime can count the entries
 //!    cheaply (`num_mldsa_account_signatures`, priced by the cost model and
@@ -79,19 +88,24 @@
 //!    dedup key first (future work).
 //!
 //! 3. **Signed bytes.** Each ML-DSA signature is a pure ML-DSA signature
-//!    (FIPS 204 Alg. 2/3) with context string [`SIGNING_CONTEXT`] over the
-//!    serialized v1 message (`VersionedMessage::serialize()`, version byte
-//!    included) in which the 2420 signature bytes of **every** auth entry are
-//!    replaced by zeros. Everything else (fee payer, header, blockhash, all
+//!    (FIPS 204 Alg. 2/3) with context string [`SIGNING_CONTEXT`] (the same
+//!    for both levels) over the serialized v1 message
+//!    (`VersionedMessage::serialize()`, version byte included) in which the
+//!    signature bytes of **every** auth entry are replaced by zeros. The
+//!    entry's scheme tag and public key stay in the signed bytes, so a
+//!    signature is bound to its level; a signature of one level can never
+//!    verify under a key of the other (different sizes, different address
+//!    domain byte). Everything else (fee payer, header, blockhash, all
 //!    other instructions, the entry's index / scheme / public key) is covered.
 //!
 //! Verification of a signer `i` whose slot carries the magic:
 //! the feature must be active, the message must be v1 with exactly one auth
 //! instruction, it must contain exactly one entry with `signer_index == i`,
-//! the entry scheme must equal the slot tag, the slot's first 56 bytes must
-//! equal the commitment to the entry's signature, `derive_address(44,
-//! public_key)` (off-curve) must equal account key `i`, and the ML-DSA
-//! signature must verify. Every entry must point at such a slot. All other
+//! the entry scheme must equal the slot tag (an ML-DSA-87 tag additionally
+//! needs `enable_mldsa_87`), the slot's first 56 bytes must equal the
+//! commitment to the entry's signature, `derive_address(level, public_key)`
+//! (off-curve; level 44 for tag 1, 87 for tag 3) must equal account key `i`,
+//! and the ML-DSA signature must verify at that level. Every entry must point at such a slot. All other
 //! slots are verified as Ed25519 signatures as before.
 //!
 //! Naming: the address domain is `x1-mldsa-account-v2` (off-curve address
@@ -113,11 +127,17 @@ pub const ADDRESS_DOMAIN: &[u8] = b"x1-mldsa-account-v2";
 pub const SIGNING_CONTEXT: &[u8] = b"x1-mldsa-account-v1";
 /// Parameter-set byte for ML-DSA-44 (same naming as the ML-DSA precompile).
 pub const PARAMETER_SET_MLDSA_44: u8 = 44;
+/// Parameter-set byte for ML-DSA-87 (same naming as the ML-DSA precompile).
+pub const PARAMETER_SET_MLDSA_87: u8 = 87;
 
 /// Scheme tag for an Ed25519 signer (implicit: a slot without [`SLOT_MAGIC`]).
 pub const SCHEME_ED25519: u8 = 0;
 /// Scheme tag for an ML-DSA-44 signer.
 pub const SCHEME_MLDSA_44: u8 = 1;
+/// Scheme tag reserved for ML-DSA-65 (not supported for accounts: rejected).
+pub const SCHEME_MLDSA_65_RESERVED: u8 = 2;
+/// Scheme tag for an ML-DSA-87 signer (needs `enable_mldsa_87`).
+pub const SCHEME_MLDSA_87: u8 = 3;
 
 /// Last 7 bytes of an ML-DSA signer's signature slot.
 pub const SLOT_MAGIC: [u8; 7] = *b"x1mldsa";
@@ -132,18 +152,110 @@ pub const AUTH_VERSION: u8 = 1;
 pub const AUTH_HEADER_SIZE: usize = 2;
 pub const MLDSA_44_PUBLIC_KEY_SIZE: usize = 1312;
 pub const MLDSA_44_SIGNATURE_SIZE: usize = 2420;
-/// Size of one auth entry.
+pub const MLDSA_87_PUBLIC_KEY_SIZE: usize = 2592;
+pub const MLDSA_87_SIGNATURE_SIZE: usize = 4627;
+/// Size of one ML-DSA-44 auth entry.
 pub const AUTH_ENTRY_SIZE: usize = 2 + MLDSA_44_PUBLIC_KEY_SIZE + MLDSA_44_SIGNATURE_SIZE;
-/// Offset of the signature inside an auth entry.
+/// Offset of the signature inside an ML-DSA-44 auth entry.
 pub const AUTH_ENTRY_SIGNATURE_OFFSET: usize = 2 + MLDSA_44_PUBLIC_KEY_SIZE;
+/// Size of one ML-DSA-87 auth entry.
+pub const AUTH_ENTRY_SIZE_87: usize = 2 + MLDSA_87_PUBLIC_KEY_SIZE + MLDSA_87_SIGNATURE_SIZE;
+/// Offset of the signature inside an ML-DSA-87 auth entry.
+pub const AUTH_ENTRY_SIGNATURE_OFFSET_87: usize = 2 + MLDSA_87_PUBLIC_KEY_SIZE;
+
+/// Parameter set (44 or 87) of a supported scheme tag.
+pub const fn scheme_parameter_set(scheme: u8) -> Option<u8> {
+    match scheme {
+        SCHEME_MLDSA_44 => Some(PARAMETER_SET_MLDSA_44),
+        SCHEME_MLDSA_87 => Some(PARAMETER_SET_MLDSA_87),
+        _ => None,
+    }
+}
+
+/// Scheme tag of a supported parameter set (44 or 87).
+pub const fn parameter_set_scheme(parameter_set: u8) -> Option<u8> {
+    match parameter_set {
+        PARAMETER_SET_MLDSA_44 => Some(SCHEME_MLDSA_44),
+        PARAMETER_SET_MLDSA_87 => Some(SCHEME_MLDSA_87),
+        _ => None,
+    }
+}
+
+/// `(public key size, signature size)` of a supported scheme tag.
+pub const fn scheme_key_sizes(scheme: u8) -> Option<(usize, usize)> {
+    match scheme {
+        SCHEME_MLDSA_44 => Some((MLDSA_44_PUBLIC_KEY_SIZE, MLDSA_44_SIGNATURE_SIZE)),
+        SCHEME_MLDSA_87 => Some((MLDSA_87_PUBLIC_KEY_SIZE, MLDSA_87_SIGNATURE_SIZE)),
+        _ => None,
+    }
+}
+
+/// Size of one auth entry of a supported scheme tag.
+pub const fn auth_entry_size(scheme: u8) -> Option<usize> {
+    match scheme_key_sizes(scheme) {
+        Some((public_key, signature)) => {
+            Some(2usize.saturating_add(public_key).saturating_add(signature))
+        }
+        None => None,
+    }
+}
 /// Number of auth entries allowed per transaction: exactly one ML-DSA signer
 /// (see the module docs: with two, a co-signer could re-sign and replay).
 pub const MAX_AUTH_ENTRIES: u8 = 1;
 
-/// Compute units charged per ML-DSA signer signature (cost model and, with
+/// Compute units charged per ML-DSA-44 signer signature (cost model and, with
 /// the feature active, the X1 fee model). Equal to the cost model's
-/// `MLDSA_VERIFY_COST` (480 us x 30 CU/us).
-pub const MLDSA_SIGNER_VERIFY_COMPUTE_UNITS: u64 = 14_400;
+/// `MLDSA_VERIFY_COST` (480 us x 30 CU/us) and the precompile's per-signature
+/// price, `x1_mldsa_program::MLDSA_VERIFY_COMPUTE_UNITS`.
+pub const MLDSA_SIGNER_VERIFY_COMPUTE_UNITS: u64 = x1_mldsa_program::MLDSA_VERIFY_COMPUTE_UNITS;
+/// Compute units charged per ML-DSA-87 signer signature once
+/// `enable_mldsa_87` is active (`x1_mldsa_program::MLDSA_87_VERIFY_COMPUTE_UNITS`).
+pub const MLDSA_87_SIGNER_VERIFY_COMPUTE_UNITS: u64 =
+    x1_mldsa_program::MLDSA_87_VERIFY_COMPUTE_UNITS;
+
+/// Feature gates that change which native ML-DSA signers verify.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AccountFeatures {
+    /// `enable_mldsa_accounts`: native ML-DSA signers at all.
+    pub enable_mldsa_accounts: bool,
+    /// `enable_mldsa_87`: ML-DSA-87 signers (scheme tag 3).
+    pub enable_mldsa_87: bool,
+}
+
+impl AccountFeatures {
+    pub const fn new(enable_mldsa_accounts: bool, enable_mldsa_87: bool) -> Self {
+        Self {
+            enable_mldsa_accounts,
+            enable_mldsa_87,
+        }
+    }
+
+    /// Both gates active.
+    pub const fn all() -> Self {
+        Self::new(true, true)
+    }
+
+    /// Reject the signature slots up front if a gate they need is inactive:
+    /// any ML-DSA marker slot needs `enable_mldsa_accounts`, an ML-DSA-87 slot
+    /// (tag 3) also `enable_mldsa_87`. Cheap (no parsing); used by the bank,
+    /// RPC and [`check_transaction_signatures`] so that a gated-off
+    /// transaction fails the same way everywhere.
+    pub fn check_slots(&self, signatures: &[Signature]) -> Result<(), SignerVerifyError> {
+        let mut has_mldsa = false;
+        let mut has_mldsa_87 = false;
+        for scheme in signatures.iter().filter_map(slot_scheme) {
+            has_mldsa = true;
+            has_mldsa_87 |= scheme == SCHEME_MLDSA_87;
+        }
+        if has_mldsa && !self.enable_mldsa_accounts {
+            return Err(SignerVerifyError::MlDsaAccountsDisabled);
+        }
+        if has_mldsa_87 && !self.enable_mldsa_87 {
+            return Err(SignerVerifyError::MlDsa87Disabled);
+        }
+        Ok(())
+    }
+}
 
 /// Derive the native account address of an ML-DSA public key and its bump.
 ///
@@ -206,6 +318,9 @@ pub enum SignerVerifyError {
     /// The transaction has an ML-DSA signer but `enable_mldsa_accounts` is
     /// not active.
     MlDsaAccountsDisabled,
+    /// The transaction has an ML-DSA-87 signer but `enable_mldsa_87` is not
+    /// active.
+    MlDsa87Disabled,
     /// More signatures than account keys.
     MissingSignerKey,
     /// Ed25519 signature `i` did not verify.
@@ -237,6 +352,11 @@ impl fmt::Display for SignerVerifyError {
                 f,
                 "transaction has a native ML-DSA signer but feature enable_mldsa_accounts \
                  (A27ygqEhsViuDE3TA6QzCsudfxawNsjTfoRuJpn8Pjmo) is not active"
+            ),
+            Self::MlDsa87Disabled => write!(
+                f,
+                "transaction has a native ML-DSA-87 signer but feature enable_mldsa_87 \
+                 (CHeGhZ2gGUW8hM9LMbvpQ8nRrLpF7C9MVUBZ8DfTKQ6Q) is not active"
             ),
             Self::MissingSignerKey => write!(f, "more signatures than account keys"),
             Self::Ed25519Failure(i) => write!(f, "Ed25519 signature {i} failed to verify"),
@@ -342,35 +462,46 @@ pub struct AuthEntry<'a> {
     pub signature: &'a [u8],
 }
 
-/// Parse auth instruction data (structure only; no cryptography).
+/// Parse auth instruction data (structure only; no cryptography, no feature
+/// gates). Each entry's size follows from its scheme tag (ML-DSA-44 or
+/// ML-DSA-87); any other tag is [`SignerVerifyError::UnsupportedScheme`].
 pub fn parse_auth_data(data: &[u8]) -> Result<Vec<AuthEntry<'_>>, SignerVerifyError> {
     let (&num_entries, rest) = data
         .split_first()
         .ok_or(SignerVerifyError::MalformedAuthData)?;
-    let (&version, entries) = rest
+    let (&version, mut entries) = rest
         .split_first()
         .ok_or(SignerVerifyError::MalformedAuthData)?;
     if version != AUTH_VERSION || num_entries == 0 || num_entries > MAX_AUTH_ENTRIES {
         return Err(SignerVerifyError::MalformedAuthData);
     }
-    if entries.len() != usize::from(num_entries) * AUTH_ENTRY_SIZE {
+    let mut parsed = Vec::with_capacity(usize::from(num_entries));
+    for _ in 0..num_entries {
+        let &[signer_index, scheme, ..] = entries else {
+            return Err(SignerVerifyError::MalformedAuthData);
+        };
+        let (public_key_size, signature_size) =
+            scheme_key_sizes(scheme).ok_or(SignerVerifyError::UnsupportedScheme(signer_index))?;
+        let (entry, rest) = entries
+            .split_at_checked(
+                2usize
+                    .saturating_add(public_key_size)
+                    .saturating_add(signature_size),
+            )
+            .ok_or(SignerVerifyError::MalformedAuthData)?;
+        let (public_key, signature) = entry[2..].split_at(public_key_size);
+        parsed.push(AuthEntry {
+            signer_index,
+            scheme,
+            public_key,
+            signature,
+        });
+        entries = rest;
+    }
+    if !entries.is_empty() {
         return Err(SignerVerifyError::MalformedAuthData);
     }
-    entries
-        .chunks_exact(AUTH_ENTRY_SIZE)
-        .map(|entry| {
-            let scheme = entry[1];
-            if scheme != SCHEME_MLDSA_44 {
-                return Err(SignerVerifyError::UnsupportedScheme(entry[0]));
-            }
-            Ok(AuthEntry {
-                signer_index: entry[0],
-                scheme,
-                public_key: &entry[2..AUTH_ENTRY_SIGNATURE_OFFSET],
-                signature: &entry[AUTH_ENTRY_SIGNATURE_OFFSET..],
-            })
-        })
-        .collect()
+    Ok(parsed)
 }
 
 /// Locate the single auth instruction in a serialized v1 message. The auth
@@ -395,22 +526,47 @@ fn find_auth_instruction(message: &[u8]) -> Result<V1Instruction<'_>, SignerVeri
 pub fn signing_payload(message: &[u8]) -> Result<Vec<u8>, SignerVerifyError> {
     let auth = find_auth_instruction(message)?;
     let entries = parse_auth_data(auth.data)?;
-    Ok(signing_payload_parsed(message, &auth, entries.len()))
+    Ok(signing_payload_parsed(message, &auth, &entries))
 }
 
 /// [`signing_payload`] for an already located and parsed auth instruction.
-fn signing_payload_parsed(message: &[u8], auth: &V1Instruction<'_>, num_entries: usize) -> Vec<u8> {
-    // `auth.data` was parsed by `parse_auth_data`: it holds exactly
-    // `num_entries` entries, so every range below lies inside the message.
+fn signing_payload_parsed(
+    message: &[u8],
+    auth: &V1Instruction<'_>,
+    entries: &[AuthEntry<'_>],
+) -> Vec<u8> {
+    // `auth.data` was parsed by `parse_auth_data` into `entries`, laid out
+    // back to back after the header, so every range below lies inside the
+    // message.
     let mut payload = message.to_vec();
-    let entries_offset = auth.data_offset.saturating_add(AUTH_HEADER_SIZE);
-    for entry in payload[entries_offset..]
-        .chunks_exact_mut(AUTH_ENTRY_SIZE)
-        .take(num_entries)
-    {
-        entry[AUTH_ENTRY_SIGNATURE_OFFSET..].fill(0);
+    let mut offset = auth.data_offset.saturating_add(AUTH_HEADER_SIZE);
+    for entry in entries {
+        let signature_start = offset
+            .saturating_add(2)
+            .saturating_add(entry.public_key.len());
+        let end = signature_start.saturating_add(entry.signature.len());
+        payload[signature_start..end].fill(0);
+        offset = end;
     }
     payload
+}
+
+/// Verify one ML-DSA signature of the scheme tag's level with the
+/// native-account context (`false` for an unsupported tag).
+#[cfg(feature = "verify")]
+pub fn verify_mldsa(scheme: u8, public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {
+    let level = match scheme {
+        SCHEME_MLDSA_44 => x1_mldsa_verify::Level::MlDsa44,
+        SCHEME_MLDSA_87 => x1_mldsa_verify::Level::MlDsa87,
+        _ => return false,
+    };
+    x1_mldsa_verify::verify(level, public_key, message, SIGNING_CONTEXT, signature).is_ok()
+}
+
+/// Verify one ML-DSA-87 signature with the native-account context.
+#[cfg(feature = "verify")]
+pub fn verify_mldsa_87(public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {
+    verify_mldsa(SCHEME_MLDSA_87, public_key, message, signature)
 }
 
 /// Verify one ML-DSA-44 signature with the native-account context.
@@ -435,13 +591,14 @@ pub fn verify_mldsa_44(public_key: &[u8], message: &[u8], signature: &[u8]) -> b
 /// `message` is the serialized message (`VersionedMessage::serialize()`),
 /// `signatures` the transaction's signature slots and `account_keys` its
 /// static account keys (signers first). Transactions without ML-DSA marker
-/// slots take the unchanged Ed25519 path.
+/// slots take the unchanged Ed25519 path. `features` are the native-account
+/// gates of the bank the transaction is verified for.
 #[cfg(feature = "verify")]
 pub fn check_transaction_signatures(
     message: &[u8],
     signatures: &[Signature],
     account_keys: &[Pubkey],
-    mldsa_accounts_enabled: bool,
+    features: AccountFeatures,
 ) -> Result<(), SignerVerifyError> {
     if signatures.len() > account_keys.len() {
         return Err(SignerVerifyError::MissingSignerKey);
@@ -459,9 +616,7 @@ pub fn check_transaction_signatures(
                 }
             });
     }
-    if !mldsa_accounts_enabled {
-        return Err(SignerVerifyError::MlDsaAccountsDisabled);
-    }
+    features.check_slots(signatures)?;
 
     let auth = find_auth_instruction(message)?;
     let entries = parse_auth_data(auth.data)?;
@@ -497,7 +652,11 @@ pub fn check_transaction_signatures(
                 if *signature != signature_slot(entry.scheme, entry.signature) {
                     return Err(SignerVerifyError::SlotHashMismatch(index));
                 }
-                if derive_address_only(PARAMETER_SET_MLDSA_44, entry.public_key) != Some(*key) {
+                // Entry and slot tags are equal and supported (pass 1 /
+                // `parse_auth_data`), so the level is known.
+                let parameter_set = scheme_parameter_set(entry.scheme)
+                    .ok_or(SignerVerifyError::UnsupportedScheme(index))?;
+                if derive_address_only(parameter_set, entry.public_key) != Some(*key) {
                     return Err(SignerVerifyError::AddressMismatch(index));
                 }
             }
@@ -519,11 +678,11 @@ pub fn check_transaction_signatures(
 
     // Pass 3: ML-DSA signatures, over the payload built from the auth
     // instruction already located above (no second parse).
-    let payload = signing_payload_parsed(message, &auth, entries.len());
+    let payload = signing_payload_parsed(message, &auth, &entries);
     for (i, entry_index) in entry_for_slot.iter().enumerate() {
         if let Some(entry_index) = entry_index {
             let entry = &entries[*entry_index];
-            if !verify_mldsa_44(entry.public_key, &payload, entry.signature) {
+            if !verify_mldsa(entry.scheme, entry.public_key, &payload, entry.signature) {
                 return Err(SignerVerifyError::MlDsaFailure(i as u8));
             }
         }
@@ -537,9 +696,9 @@ pub fn verify_transaction_signatures(
     message: &[u8],
     signatures: &[Signature],
     account_keys: &[Pubkey],
-    mldsa_accounts_enabled: bool,
+    features: AccountFeatures,
 ) -> bool {
-    check_transaction_signatures(message, signatures, account_keys, mldsa_accounts_enabled).is_ok()
+    check_transaction_signatures(message, signatures, account_keys, features).is_ok()
 }
 
 /// Number of ML-DSA signer signatures an auth instruction is priced for by
@@ -562,6 +721,61 @@ pub fn add_auth_signatures(total: u64, data: &[u8]) -> u64 {
     total
         .saturating_add(num_signatures_in_auth_data(data))
         .min(u64::from(MAX_AUTH_ENTRIES))
+}
+
+/// Number of ML-DSA-87 signer signatures among those
+/// [`num_signatures_in_auth_data`] counts: the first entry's scheme tag (at
+/// most [`MAX_AUTH_ENTRIES`] = 1 entry is counted) is
+/// [`SCHEME_MLDSA_87`].
+pub fn num_mldsa_87_signatures_in_auth_data(data: &[u8]) -> u64 {
+    // data = num_entries | version | signer_index | scheme | ...
+    if num_signatures_in_auth_data(data) > 0 && data.get(3) == Some(&SCHEME_MLDSA_87) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Per-transaction running count of native ML-DSA signer signatures priced
+/// by the fee and cost models ([`add_auth_signatures`] semantics: at most
+/// [`MAX_AUTH_ENTRIES`] in total), and how many of them are ML-DSA-87.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AuthSignatureCount {
+    /// All counted signer signatures (ML-DSA-44 and ML-DSA-87).
+    pub total: u64,
+    /// The ML-DSA-87 ones among them.
+    pub mldsa_87: u64,
+}
+
+impl AuthSignatureCount {
+    /// Add one auth instruction's data.
+    pub fn add_auth_data(self, data: &[u8]) -> Self {
+        let total = add_auth_signatures(self.total, data);
+        let added = total.saturating_sub(self.total);
+        let mldsa_87 = if added > 0 {
+            self.mldsa_87
+                .saturating_add(num_mldsa_87_signatures_in_auth_data(data).min(added))
+        } else {
+            self.mldsa_87
+        };
+        Self { total, mldsa_87 }
+    }
+
+    /// Compute units of the counted signatures: [`MLDSA_SIGNER_VERIFY_COMPUTE_UNITS`]
+    /// each, plus `x1_mldsa_program::MLDSA_87_EXTRA_COMPUTE_UNITS` per
+    /// ML-DSA-87 signature while `enable_mldsa_87` is active (before that an
+    /// ML-DSA-87 signer cannot verify and is priced like any other entry).
+    pub fn compute_units(&self, enable_mldsa_87: bool) -> u64 {
+        let extra = if enable_mldsa_87 {
+            self.mldsa_87
+                .saturating_mul(x1_mldsa_program::MLDSA_87_EXTRA_COMPUTE_UNITS)
+        } else {
+            0
+        };
+        self.total
+            .saturating_mul(MLDSA_SIGNER_VERIFY_COMPUTE_UNITS)
+            .saturating_add(extra)
+    }
 }
 
 #[cfg(test)]
