@@ -1002,6 +1002,11 @@ pub fn execute(
     let tpu_max_connections_per_ipaddr_per_minute: u64 =
         value_t_or_exit!(matches, "tpu_max_connections_per_ipaddr_per_minute", u64);
     let max_streams_per_ms = value_t_or_exit!(matches, "tpu_max_streams_per_ms", u64);
+    let tpu_max_large_transactions_in_flight_per_connection = value_t_or_exit!(
+        matches,
+        "tpu_max_large_transactions_in_flight_per_connection",
+        usize
+    );
 
     let cluster_entrypoints = entrypoint_addrs
         .iter()
@@ -1091,8 +1096,15 @@ pub fn execute(
         quic_streamer_config: QuicStreamerConfig {
             max_connections_per_ipaddr_per_min: tpu_max_connections_per_ipaddr_per_minute,
             num_threads: tpu_transaction_receive_threads,
-            stream_receive_window_size: solana_message::v1::MAX_TRANSACTION_SIZE as u32,
-            max_stream_data_bytes: solana_message::v1::MAX_TRANSACTION_SIZE as u32,
+            // Sized for the largest transaction any feature set accepts
+            // (8192-byte v1 transactions once `enable_tx_v1_8k` is active);
+            // the streamer cannot see the feature set, so sigverify / banking
+            // enforce the active limit (4096 bytes for v1 until then).
+            stream_receive_window_size: agave_feature_set::enable_tx_v1_8k::MAX_TRANSACTION_SIZE
+                as u32,
+            max_stream_data_bytes: agave_feature_set::enable_tx_v1_8k::MAX_TRANSACTION_SIZE as u32,
+            max_large_transactions_in_flight_per_connection:
+                tpu_max_large_transactions_in_flight_per_connection,
             ..Default::default()
         },
         qos_config: SwQosConfig {
@@ -1112,8 +1124,15 @@ pub fn execute(
         quic_streamer_config: QuicStreamerConfig {
             max_connections_per_ipaddr_per_min: tpu_max_connections_per_ipaddr_per_minute,
             num_threads: tpu_transaction_forward_receive_threads,
-            stream_receive_window_size: solana_message::v1::MAX_TRANSACTION_SIZE as u32,
-            max_stream_data_bytes: solana_message::v1::MAX_TRANSACTION_SIZE as u32,
+            // Sized for the largest transaction any feature set accepts
+            // (8192-byte v1 transactions once `enable_tx_v1_8k` is active);
+            // the streamer cannot see the feature set, so sigverify / banking
+            // enforce the active limit (4096 bytes for v1 until then).
+            stream_receive_window_size: agave_feature_set::enable_tx_v1_8k::MAX_TRANSACTION_SIZE
+                as u32,
+            max_stream_data_bytes: agave_feature_set::enable_tx_v1_8k::MAX_TRANSACTION_SIZE as u32,
+            max_large_transactions_in_flight_per_connection:
+                tpu_max_large_transactions_in_flight_per_connection,
             ..Default::default()
         },
         qos_config: SwQosConfig {

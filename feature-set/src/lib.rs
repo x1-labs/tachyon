@@ -87,6 +87,7 @@ pub struct FeatureSnapshot {
     pub enable_sha512_syscall: bool,
     pub relax_post_exec_min_balance_check: bool,
     pub enable_tx_v1: bool,
+    pub enable_tx_v1_8k: bool,
     pub define_ltds_fee_only_semantics: bool,
     pub validate_chained_block_id_2: bool,
     pub loaderv3_programdata_size_floor: bool,
@@ -206,6 +207,7 @@ impl From<&AHashMap<Pubkey, u64>> for FeatureSnapshot {
             enable_sha512_syscall: is_active(&enable_sha512_syscall::ID),
             relax_post_exec_min_balance_check: is_active(&relax_post_exec_min_balance_check::ID),
             enable_tx_v1: is_active(&enable_tx_v1::ID),
+            enable_tx_v1_8k: is_active(&enable_tx_v1_8k::ID),
             define_ltds_fee_only_semantics: is_active(&define_ltds_fee_only_semantics::ID),
             validate_chained_block_id_2: is_active(&validate_chained_block_id_2::ID),
             loaderv3_programdata_size_floor: is_active(&loaderv3_programdata_size_floor::ID),
@@ -1712,6 +1714,57 @@ pub mod enable_tx_v1 {
     // solana txv1hPU76QFBVeq3942jJ65e9Em2xbdbCJrzX8sM4U4
 }
 
+/// X1: raise the maximum serialized size of a v1 (SIMD-0385) transaction from
+/// `solana_message::v1::MAX_TRANSACTION_SIZE` (4096 bytes) to
+/// [`enable_tx_v1_8k::MAX_TRANSACTION_SIZE`] (8192 bytes). Legacy and v0
+/// transactions keep `PACKET_DATA_SIZE` (1232 bytes). Only meaningful while
+/// `enable_tx_v1` is active as well.
+///
+/// Feature key held by the X1 dev team (keypair kept off-repo). This is dev
+/// code: the team may rotate the key before a public release.
+pub mod enable_tx_v1_8k {
+    solana_pubkey::declare_id!("CE7PWvRGpgFB3gRrYsCz1JC7uUii5BUXrX9pYqZJS9Jg");
+
+    /// Maximum serialized size of a v1 transaction once this feature is active.
+    ///
+    /// This is also the size every network-facing buffer on the transaction
+    /// path (TPU QUIC streams, RPC decode) is sized for unconditionally, since
+    /// those layers cannot see the feature set; acceptance of anything above
+    /// `solana_message::v1::MAX_TRANSACTION_SIZE` is gated by this feature in
+    /// sigverify, banking, the bank and RPC (see [`super::max_transaction_size`]).
+    pub const MAX_TRANSACTION_SIZE: usize = 8192;
+}
+
+/// Maximum serialized size of a transaction of the given kind.
+///
+/// * legacy / v0: `PACKET_DATA_SIZE` (1232 bytes)
+/// * v1 with `enable_tx_v1_8k` inactive: 4096 bytes
+///   (`solana_message::v1::MAX_TRANSACTION_SIZE`)
+/// * v1 with `enable_tx_v1_8k` active: [`enable_tx_v1_8k::MAX_TRANSACTION_SIZE`]
+///   (8192 bytes)
+///
+/// Whether v1 is accepted at all (`enable_tx_v1`) is checked separately by the
+/// callers; this only answers the size question.
+pub const fn max_transaction_size(is_v1: bool, enable_tx_v1_8k: bool) -> usize {
+    if !is_v1 {
+        LEGACY_MAX_TRANSACTION_SIZE
+    } else if enable_tx_v1_8k {
+        enable_tx_v1_8k::MAX_TRANSACTION_SIZE
+    } else {
+        V1_DEFAULT_MAX_TRANSACTION_SIZE
+    }
+}
+
+/// `solana_packet::PACKET_DATA_SIZE`: the size cap of legacy and v0
+/// transactions (checked against the SDK constant in the tests below).
+pub const LEGACY_MAX_TRANSACTION_SIZE: usize = 1232;
+
+/// `solana_message::v1::MAX_TRANSACTION_SIZE`: the v1 size cap while
+/// `enable_tx_v1_8k` is inactive (checked against the SDK constant in the
+/// tests below). v1 bytes above this size are subject to the size fee
+/// surcharge in `solana_fee` once `enable_tx_v1_8k` is active.
+pub const V1_DEFAULT_MAX_TRANSACTION_SIZE: usize = 4096;
+
 pub mod define_ltds_fee_only_semantics {
     solana_pubkey::declare_id!("4SXsTS1DG3tLHjvNnXeyFBaHmczku6yHT1HD5R9Gc5r8");
     // solana LTDSzjZKFJMKHYpNycG1FrWwGGTaFFwqEFjB5GGLNVD
@@ -2842,6 +2895,10 @@ pub static FEATURE_NAMES: LazyLock<AHashMap<Pubkey, &'static str>> = LazyLock::n
         ),
         (enable_tx_v1::id(), "SIMD-0385: Transaction V1"),
         (
+            enable_tx_v1_8k::id(),
+            "X1: raise the v1 transaction size cap to 8192 bytes",
+        ),
+        (
             define_ltds_fee_only_semantics::id(),
             "SIMD-0186 Amendment: Define fee-only semantics",
         ),
@@ -2938,6 +2995,31 @@ pub static FULL_INFLATION_FEATURE_PAIRS: LazyLock<AHashSet<FullInflationFeatureP
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn test_max_transaction_size() {
+        assert_eq!(LEGACY_MAX_TRANSACTION_SIZE, solana_packet::PACKET_DATA_SIZE);
+        assert_eq!(
+            V1_DEFAULT_MAX_TRANSACTION_SIZE,
+            solana_message::v1::MAX_TRANSACTION_SIZE
+        );
+        assert_eq!(enable_tx_v1_8k::MAX_TRANSACTION_SIZE, 8192);
+        // legacy / v0 are unaffected by the gate
+        assert_eq!(max_transaction_size(false, false), 1232);
+        assert_eq!(max_transaction_size(false, true), 1232);
+        // v1: 4096 with the gate off, 8192 with it on
+        assert_eq!(max_transaction_size(true, false), 4096);
+        assert_eq!(max_transaction_size(true, true), 8192);
+    }
+
+    #[test]
+    fn test_enable_tx_v1_8k_snapshot() {
+        let mut feature_set = FeatureSet::default();
+        assert!(!feature_set.snapshot().enable_tx_v1_8k);
+        feature_set.activate(&enable_tx_v1_8k::id(), 0);
+        assert!(feature_set.snapshot().enable_tx_v1_8k);
+        assert!(FEATURE_NAMES.contains_key(&enable_tx_v1_8k::id()));
+    }
 
     #[test]
     fn test_full_inflation_features_enabled_devnet_and_testnet() {

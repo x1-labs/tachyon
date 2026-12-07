@@ -22,7 +22,6 @@ dev-context-only-utils = [
     "dep:solana-hash",
     "dep:solana-message",
     "dep:solana-signature",
-    "dep:solana-transaction",
     "solana-compute-budget-interface/dev-context-only-utils",
 ]
 frozen-abi = [
@@ -57,11 +56,12 @@ solana-sdk-ids = { workspace = true }
 solana-signature = { workspace = true, optional = true }
 solana-svm-transaction = { workspace = true }
 solana-system-interface = { workspace = true }
-solana-transaction = { workspace = true, optional = true }
+solana-transaction = { workspace = true }
 solana-transaction-error = { workspace = true }
 solana-vote-program = { workspace = true }
 
 [dev-dependencies]
+agave-transaction-view = { path = "../transaction-view", features = ["agave-unstable-api"] }
 agave-logger = { path = "../logger", features = ["agave-unstable-api"] }
 agave-reserved-account-keys = { path = "../reserved-account-keys", features = ["agave-unstable-api"] }
 itertools = { workspace = true }
@@ -81,9 +81,11 @@ solana-system-program = { path = "../programs/system", features = ["agave-unstab
 x1-mldsa-account = { workspace = true }
 x1-mldsa-program = { workspace = true }
 solana-system-transaction = { workspace = true }
+solana-transaction = { workspace = true, features = ["wincode"] }
 solana-vote = { path = "../vote", features = ["agave-unstable-api"] }
 static_assertions = { workspace = true }
 test-case = { workspace = true }
+wincode = { workspace = true }
 
 [[bench]]
 name = "cost_tracker"

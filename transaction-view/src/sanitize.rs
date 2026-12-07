@@ -12,8 +12,9 @@ use {
 pub(crate) fn sanitize(
     view: &UnsanitizedTransactionView<impl TransactionData>,
     enable_instruction_accounts_limit: bool,
+    max_v1_transaction_size: usize,
 ) -> Result<()> {
-    sanitize_transaction_size(view)?;
+    sanitize_transaction_size(view, max_v1_transaction_size)?;
     sanitize_message_header(view)?;
     sanitize_config(view)?;
     sanitize_signatures(view)?;
@@ -23,13 +24,16 @@ pub(crate) fn sanitize(
 }
 
 /// Transaction constraints:
-/// * size <= 4096 bytes
+/// * legacy / v0: size <= `PACKET_DATA_SIZE` (1232 bytes)
+/// * v1: size <= `max_v1_transaction_size` (4096 bytes, or 8192 bytes once
+///   `enable_tx_v1_8k` is active; chosen by the caller)
 fn sanitize_transaction_size(
     view: &UnsanitizedTransactionView<impl TransactionData>,
+    max_v1_transaction_size: usize,
 ) -> Result<()> {
     let max_transaction_size = match view.version() {
         TransactionVersion::Legacy | TransactionVersion::V0 => solana_packet::PACKET_DATA_SIZE,
-        TransactionVersion::V1 => solana_message::v1::MAX_TRANSACTION_SIZE,
+        TransactionVersion::V1 => max_v1_transaction_size,
     };
 
     if view.data().len() > max_transaction_size {
@@ -311,10 +315,116 @@ mod tests {
         let data = wincode::serialize(&transaction).unwrap();
         let view = TransactionView::try_new_unsanitized(data.as_ref()).unwrap();
         assert_eq!(
-            sanitize_transaction_size(&view),
+            sanitize_transaction_size(&view, solana_message::v1::MAX_TRANSACTION_SIZE),
+            Err(TransactionViewError::SanitizeError)
+        );
+        // A larger v1 limit never relaxes the legacy limit.
+        assert_eq!(
+            sanitize_transaction_size(&view, 8192),
             Err(TransactionViewError::SanitizeError)
         );
     }
+
+    /// Serialized transaction of exactly `size` bytes: one signer and one
+    /// instruction whose data is padded to reach `size`.
+    fn transaction_of_size(v1: bool, size: usize) -> Vec<u8> {
+        let build = |data_len: usize| {
+            let account_keys = vec![Pubkey::new_unique(), Pubkey::new_unique()];
+            let header = MessageHeader {
+                num_required_signatures: 1,
+                num_readonly_signed_accounts: 0,
+                num_readonly_unsigned_accounts: 1,
+            };
+            let instructions = vec![CompiledInstruction {
+                program_id_index: 1,
+                accounts: vec![0],
+                data: vec![7; data_len],
+            }];
+            let transaction = if v1 {
+                create_v1_transaction(
+                    1,
+                    header,
+                    account_keys,
+                    instructions,
+                    TransactionConfig::default(),
+                )
+            } else {
+                create_legacy_transaction(1, header, account_keys, instructions)
+            };
+            wincode::serialize(&transaction).unwrap()
+        };
+        let overhead = build(512).len() - 512;
+        let data = build(size - overhead);
+        assert_eq!(data.len(), size);
+        data
+    }
+
+    #[test]
+    fn test_sanitize_transaction_size_limits() {
+        const V1_4K: usize = solana_message::v1::MAX_TRANSACTION_SIZE;
+        const V1_8K: usize = 8192;
+        let sanitize_size = |data: &[u8], max_v1| {
+            let view = TransactionView::try_new_unsanitized(data).unwrap();
+            sanitize_transaction_size(&view, max_v1)
+        };
+
+        // legacy: PACKET_DATA_SIZE, whatever the v1 limit
+        for max_v1 in [V1_4K, V1_8K] {
+            let at = transaction_of_size(false, PACKET_DATA_SIZE_FOR_TESTS);
+            assert_eq!(sanitize_size(&at, max_v1), Ok(()));
+            let over = transaction_of_size(false, PACKET_DATA_SIZE_FOR_TESTS + 1);
+            assert_eq!(
+                sanitize_size(&over, max_v1),
+                Err(TransactionViewError::SanitizeError)
+            );
+        }
+
+        // v1 with the default (gate off) limit: 4096
+        assert_eq!(
+            sanitize_size(&transaction_of_size(true, V1_4K), V1_4K),
+            Ok(())
+        );
+        assert_eq!(
+            sanitize_size(&transaction_of_size(true, V1_4K + 1), V1_4K),
+            Err(TransactionViewError::SanitizeError)
+        );
+
+        // v1 with enable_tx_v1_8k: 8192 accepted, 8193 rejected
+        assert_eq!(
+            sanitize_size(&transaction_of_size(true, V1_4K + 1), V1_8K),
+            Ok(())
+        );
+        assert_eq!(
+            sanitize_size(&transaction_of_size(true, V1_8K), V1_8K),
+            Ok(())
+        );
+        assert_eq!(
+            sanitize_size(&transaction_of_size(true, V1_8K + 1), V1_8K),
+            Err(TransactionViewError::SanitizeError)
+        );
+    }
+
+    #[test]
+    fn test_try_new_sanitized_with_max_v1_size() {
+        let at_8k = transaction_of_size(true, 8192);
+        // The default entry point keeps the 4096-byte v1 limit.
+        assert!(TransactionView::try_new_sanitized(at_8k.as_slice(), true).is_err());
+        assert!(
+            TransactionView::try_new_sanitized_with_max_v1_size(at_8k.as_slice(), true, 4096)
+                .is_err()
+        );
+        let view =
+            TransactionView::try_new_sanitized_with_max_v1_size(at_8k.as_slice(), true, 8192)
+                .unwrap();
+        assert_eq!(view.data().len(), 8192);
+        let over = transaction_of_size(true, 8193);
+        assert!(
+            TransactionView::try_new_sanitized_with_max_v1_size(over.as_slice(), true, 8192)
+                .is_err()
+        );
+    }
+
+    const PACKET_DATA_SIZE_FOR_TESTS: usize = solana_packet::PACKET_DATA_SIZE;
 
     #[test]
     fn test_sanitize_signatures() {

@@ -109,7 +109,10 @@ use {
     solana_cluster_type::ClusterType,
     solana_compute_budget::compute_budget::ComputeBudget,
     solana_compute_budget_instruction::instructions_processor::process_compute_budget_instructions,
-    solana_cost_model::{block_cost_limits::simd_0286_block_limit, cost_tracker::CostTracker},
+    solana_cost_model::{
+        block_cost_limits::{MAX_BLOCK_TX_BYTES, simd_0286_block_limit},
+        cost_tracker::CostTracker,
+    },
     solana_epoch_info::EpochInfo,
     solana_epoch_schedule::EpochSchedule,
     solana_feature_gate_interface as feature,
@@ -126,7 +129,6 @@ use {
     solana_message::{
         AccountKeys, SanitizedMessage, VersionedMessage, inner_instruction::InnerInstructions,
     },
-    solana_packet::PACKET_DATA_SIZE,
     solana_precompile_error::PrecompileError,
     solana_program_runtime::{
         invoke_context::BuiltinFunctionRegisterer,
@@ -2977,7 +2979,9 @@ impl Bank {
             );
         }
         let prioritization_fee = process_compute_budget_instructions(
-            solana_svm_transaction::svm_message::SVMStaticMessage::program_instructions_iter(message),
+            solana_svm_transaction::svm_message::SVMStaticMessage::program_instructions_iter(
+                message,
+            ),
             &self.feature_set,
         )
         .unwrap_or_default()
@@ -4483,6 +4487,12 @@ impl Bank {
             vote_cost_limit,
             allocated_data_size_limit,
         );
+        // enable_tx_v1_8k: bound the summed wire size of a block's
+        // transactions so 8 KiB v1 transactions cannot overflow the slot's
+        // data shreds. Gate off: no byte budget (unchanged behaviour).
+        if self.feature_set.snapshot().enable_tx_v1_8k {
+            cost_tracker.set_block_tx_bytes_limit(Some(MAX_BLOCK_TX_BYTES));
+        }
     }
 
     fn apply_simd_0339_invoke_cost_changes(&mut self) {
@@ -5077,12 +5087,13 @@ impl Bank {
         if !enable_tx_v1 && tx.version() == TransactionVersion::Number(1) {
             return Err(TransactionError::UnsupportedVersion);
         }
-        let max_transaction_size = match tx.version() {
-            TransactionVersion::Number(1) if enable_tx_v1 => {
-                solana_message::v1::MAX_TRANSACTION_SIZE
-            }
-            _ => PACKET_DATA_SIZE,
-        } as u64;
+        // legacy / v0: PACKET_DATA_SIZE; v1: 4096, or 8192 once
+        // `enable_tx_v1_8k` is active (v1 with `enable_tx_v1` inactive was
+        // rejected above).
+        let max_transaction_size = agave_feature_set::max_transaction_size(
+            tx.version() == TransactionVersion::Number(1),
+            self.feature_set.snapshot().enable_tx_v1_8k,
+        ) as u64;
 
         let enable_instruction_account_limit =
             self.feature_set.snapshot().limit_instruction_accounts;
@@ -5762,7 +5773,9 @@ impl Bank {
         }
 
         self.apply_new_builtin_program_feature_transitions(&new_feature_activations);
-        if new_feature_activations.contains(&feature_set::raise_block_limits_to_100m::id()) {
+        if new_feature_activations.contains(&feature_set::raise_block_limits_to_100m::id())
+            || new_feature_activations.contains(&feature_set::enable_tx_v1_8k::id())
+        {
             self.apply_cost_tracker_limits_for_active_features();
         }
 

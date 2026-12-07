@@ -18,8 +18,28 @@ pub const VERIFY_PACKET_CHUNK_SIZE: usize = 128;
 pub struct SigverifyFeatures {
     /// `enable_tx_v1`
     pub enable_tx_v1: bool,
+    /// X1 `enable_tx_v1_8k`: v1 transactions up to 8192 bytes (instead of
+    /// 4096). Only meaningful while `enable_tx_v1` is active.
+    pub enable_tx_v1_8k: bool,
     /// X1 `enable_mldsa_accounts`: native ML-DSA signers (CPU only).
     pub enable_mldsa_accounts: bool,
+}
+
+/// `agave_feature_set::enable_tx_v1_8k::MAX_TRANSACTION_SIZE` (perf does not
+/// depend on the feature-set crate; checked against it in core's tests).
+pub const TX_V1_8K_MAX_TRANSACTION_SIZE: usize = 8192;
+
+impl SigverifyFeatures {
+    /// Largest v1 transaction sigverify accepts, or `None` while v1
+    /// transactions are disabled (`enable_tx_v1` inactive): 4096 bytes, or
+    /// 8192 bytes once `enable_tx_v1_8k` is active.
+    pub fn max_v1_transaction_size(&self) -> Option<usize> {
+        self.enable_tx_v1.then_some(if self.enable_tx_v1_8k {
+            TX_V1_8K_MAX_TRANSACTION_SIZE
+        } else {
+            solana_message::v1::MAX_TRANSACTION_SIZE
+        })
+    }
 }
 
 /// Returns true if the signature on the packet verifies.
@@ -30,10 +50,8 @@ fn verify_packet(
     reject_non_vote: bool,
     features: SigverifyFeatures,
 ) -> bool {
-    let SigverifyFeatures {
-        enable_tx_v1,
-        enable_mldsa_accounts,
-    } = features;
+    let max_v1_transaction_size = features.max_v1_transaction_size();
+    let enable_mldsa_accounts = features.enable_mldsa_accounts;
     // If this packet was already marked as discard, drop it
     if packet.meta().discard() {
         return false;
@@ -44,11 +62,17 @@ fn verify_packet(
     };
 
     let (is_simple_vote_tx, verified) = {
-        let Ok(view) = SanitizedTransactionView::try_new_sanitized(data, true) else {
+        // v1 transactions are sanitized against the largest size the current
+        // features allow; with v1 disabled they are dropped right after parsing.
+        let Ok(view) = SanitizedTransactionView::try_new_sanitized_with_max_v1_size(
+            data,
+            true,
+            max_v1_transaction_size.unwrap_or(solana_message::v1::MAX_TRANSACTION_SIZE),
+        ) else {
             return false;
         };
 
-        if !enable_tx_v1 && matches!(view.version(), TransactionVersion::V1) {
+        if max_v1_transaction_size.is_none() && matches!(view.version(), TransactionVersion::V1) {
             return false;
         }
 
@@ -751,11 +775,103 @@ mod tests {
                 false,
                 SigverifyFeatures {
                     enable_tx_v1,
-                    enable_mldsa_accounts: false,
+                    ..SigverifyFeatures::default()
                 },
             ),
             expected,
         );
+    }
+
+    /// A signed v1 transaction of exactly `size` serialized bytes.
+    fn signed_v1_tx_of_size(size: usize) -> Vec<u8> {
+        let payer = Keypair::new();
+        let program_id = Pubkey::new_unique();
+        let build = |data_len: usize| {
+            let instruction = Instruction::new_with_bytes(program_id, &vec![7u8; data_len], vec![]);
+            let message = solana_message::v1::Message::try_compile(
+                &payer.pubkey(),
+                &[instruction],
+                Hash::default(),
+            )
+            .unwrap();
+            let tx =
+                VersionedTransaction::try_new(VersionedMessage::V1(message), &[&payer]).unwrap();
+            wincode::serialize(&tx).unwrap()
+        };
+        let overhead = build(512).len() - 512;
+        let data = build(size - overhead);
+        assert_eq!(data.len(), size);
+        data
+    }
+
+    fn v1_features(enable_tx_v1: bool, enable_tx_v1_8k: bool) -> SigverifyFeatures {
+        SigverifyFeatures {
+            enable_tx_v1,
+            enable_tx_v1_8k,
+            ..SigverifyFeatures::default()
+        }
+    }
+
+    #[test_case(false, false, None; "v1_disabled")]
+    #[test_case(false, true, None; "v1_disabled_8k_on")]
+    #[test_case(true, false, Some(4096); "v1_4k")]
+    #[test_case(true, true, Some(8192); "v1_8k")]
+    fn test_max_v1_transaction_size(v1: bool, v1_8k: bool, expected: Option<usize>) {
+        assert_eq!(v1_features(v1, v1_8k).max_v1_transaction_size(), expected);
+    }
+
+    // (size, enable_tx_v1, enable_tx_v1_8k, expected)
+    #[test_case(4096, false, false, false; "v1_disabled")]
+    #[test_case(4096, true, false, true; "4096_gate_off")]
+    #[test_case(4097, true, false, false; "4097_gate_off")]
+    #[test_case(4097, true, true, true; "4097_gate_on")]
+    #[test_case(8192, true, true, true; "8192_gate_on")]
+    #[test_case(8193, true, true, false; "8193_gate_on")]
+    fn test_verify_packet_tx_v1_size(size: usize, v1: bool, v1_8k: bool, expected: bool) {
+        let mut packet = BytesPacket::from_bytes(None, signed_v1_tx_of_size(size));
+        assert_eq!(
+            verify_packet(&mut packet.as_mut(), false, v1_features(v1, v1_8k)),
+            expected,
+        );
+    }
+
+    #[test]
+    fn test_verify_packet_legacy_size_unchanged_by_8k_gate() {
+        // A legacy transaction over PACKET_DATA_SIZE is rejected even with
+        // the 8K v1 limit in effect.
+        let payer = Keypair::new();
+        let ix = Instruction::new_with_bytes(Pubkey::new_unique(), &[7u8; 1200], vec![]);
+        let tx = Transaction::new_signed_with_payer(
+            &[ix],
+            Some(&payer.pubkey()),
+            &[&payer],
+            Hash::default(),
+        );
+        let data = bincode::serialize(&tx).unwrap();
+        assert!(data.len() > solana_packet::PACKET_DATA_SIZE);
+        let mut packet = BytesPacket::from_bytes(None, data);
+        assert!(!verify_packet(
+            &mut packet.as_mut(),
+            false,
+            v1_features(true, true)
+        ));
+    }
+
+    /// Integration of #63 and #67: a native ML-DSA-44 transfer verifies with
+    /// `enable_tx_v1_8k` on and off (it is under 4096 bytes).
+    #[test_case(false; "8k_off")]
+    #[test_case(true; "8k_on")]
+    fn test_verify_packet_mldsa_signer_with_8k_gate(enable_tx_v1_8k: bool) {
+        let tx = mldsa_transfer_tx();
+        let data = wincode::serialize(&tx).unwrap();
+        assert!(data.len() <= solana_message::v1::MAX_TRANSACTION_SIZE);
+        let mut packet = BytesPacket::from_bytes(None, data);
+        let features = SigverifyFeatures {
+            enable_tx_v1: true,
+            enable_tx_v1_8k,
+            enable_mldsa_accounts: true,
+        };
+        assert!(verify_packet(&mut packet.as_mut(), false, features));
     }
 
     fn mldsa_transfer_tx() -> VersionedTransaction {
@@ -782,6 +898,7 @@ mod tests {
         let features = SigverifyFeatures {
             enable_tx_v1,
             enable_mldsa_accounts,
+            ..SigverifyFeatures::default()
         };
         assert_eq!(
             verify_packet(&mut packet.as_mut(), false, features),
@@ -794,6 +911,7 @@ mod tests {
         let features = SigverifyFeatures {
             enable_tx_v1: true,
             enable_mldsa_accounts: true,
+            ..SigverifyFeatures::default()
         };
         let mut tx = mldsa_transfer_tx();
         if let VersionedMessage::V1(message) = &mut tx.message {

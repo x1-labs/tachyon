@@ -173,6 +173,13 @@ pub struct StreamerStats {
     pub(crate) active_streams: AtomicUsize,
     pub(crate) total_new_streams: AtomicUsize,
     pub(crate) invalid_stream_size: AtomicUsize,
+    /// Streams stopped because their connection already had
+    /// `max_large_transactions_in_flight_per_connection` large (> PACKET_DATA_SIZE)
+    /// transactions in flight.
+    pub(crate) large_transaction_in_flight_limit_exceeded: AtomicUsize,
+    /// Streams that grew beyond PACKET_DATA_SIZE and were admitted under the
+    /// per-connection large-transaction limit.
+    pub(crate) total_large_transaction_streams: AtomicUsize,
     pub(crate) total_staked_chunks_received: AtomicUsize,
     pub(crate) total_unstaked_chunks_received: AtomicUsize,
     pub(crate) total_handle_chunk_to_packet_send_err: AtomicUsize,
@@ -386,6 +393,18 @@ impl StreamerStats {
                 i64
             ),
             (
+                "large_transaction_in_flight_limit_exceeded",
+                self.large_transaction_in_flight_limit_exceeded
+                    .swap(0, Ordering::Relaxed),
+                i64
+            ),
+            (
+                "total_large_transaction_streams",
+                self.total_large_transaction_streams
+                    .swap(0, Ordering::Relaxed),
+                i64
+            ),
+            (
                 "staked_packets_sent_for_batching",
                 self.total_staked_packets_sent_for_batching
                     .swap(0, Ordering::Relaxed),
@@ -556,7 +575,21 @@ pub struct QuicStreamerConfig {
     pub stream_receive_window_size: u32,
     /// Maximum total bytes allowed per stream (hard cap).
     pub max_stream_data_bytes: u32,
+    /// Maximum number of "large" transactions (streams carrying more than
+    /// `PACKET_DATA_SIZE` bytes, i.e. v1 transactions above 1232 bytes) that a
+    /// single connection may have in flight at once. A large transaction is in
+    /// flight from the moment its stream crosses `PACKET_DATA_SIZE` bytes
+    /// until the validator drops the last reference to its packet buffer
+    /// (sigverify rejected it, or banking / forwarding copied or dropped it).
+    /// Streams over the limit are stopped (`STOP_SENDING`) and dropped without
+    /// closing the connection. Small transactions are never affected.
+    pub max_large_transactions_in_flight_per_connection: usize,
 }
+
+/// Default for [`QuicStreamerConfig::max_large_transactions_in_flight_per_connection`]:
+/// 64 transactions of up to 8 KiB each = at most 512 KiB of large-transaction
+/// data pinned per connection.
+pub const DEFAULT_MAX_LARGE_TRANSACTIONS_IN_FLIGHT_PER_CONNECTION: usize = 64;
 
 #[derive(Clone)]
 pub struct SwQosQuicStreamerConfig {
@@ -578,6 +611,8 @@ impl Default for QuicStreamerConfig {
             num_threads: NonZeroUsize::new(num_cpus::get().min(1)).expect("1 is non-zero"),
             stream_receive_window_size: PACKET_DATA_SIZE as u32,
             max_stream_data_bytes: PACKET_DATA_SIZE as u32,
+            max_large_transactions_in_flight_per_connection:
+                DEFAULT_MAX_LARGE_TRANSACTIONS_IN_FLIGHT_PER_CONNECTION,
         }
     }
 }

@@ -285,8 +285,10 @@ impl SigVerifyWorkerPool {
     ) -> bool {
         let features = {
             let working_bank = sharable_banks.working();
+            let snapshot = working_bank.feature_set.snapshot();
             sigverify::SigverifyFeatures {
-                enable_tx_v1: working_bank.feature_set.snapshot().enable_tx_v1,
+                enable_tx_v1: snapshot.enable_tx_v1,
+                enable_tx_v1_8k: snapshot.enable_tx_v1_8k,
                 enable_mldsa_accounts: working_bank
                     .feature_set
                     .is_active(&agave_feature_set::enable_mldsa_accounts::id()),
@@ -348,5 +350,33 @@ impl SigVerifyWorkerPool {
         {
             warn!("forwarding stage channel is full, dropping packets.");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use {super::*, test_case::test_case};
+
+    /// The v1 size limit sigverify derives from `SigverifyFeatures` matches
+    /// the feature-set's `max_transaction_size` (perf cannot depend on the
+    /// feature-set crate, so it keeps its own copy of the 8192 constant).
+    #[test_case(false, false; "v1_off")]
+    #[test_case(false, true; "v1_off_8k_on")]
+    #[test_case(true, false; "v1_4k")]
+    #[test_case(true, true; "v1_8k")]
+    fn test_sigverify_features_max_v1_size(enable_tx_v1: bool, enable_tx_v1_8k: bool) {
+        let features = sigverify::SigverifyFeatures {
+            enable_tx_v1,
+            enable_tx_v1_8k,
+            enable_mldsa_accounts: false,
+        };
+        assert_eq!(
+            features.max_v1_transaction_size(),
+            enable_tx_v1.then(|| agave_feature_set::max_transaction_size(true, enable_tx_v1_8k)),
+        );
+        assert_eq!(
+            sigverify::TX_V1_8K_MAX_TRANSACTION_SIZE,
+            agave_feature_set::enable_tx_v1_8k::MAX_TRANSACTION_SIZE
+        );
     }
 }
