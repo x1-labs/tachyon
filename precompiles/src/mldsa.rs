@@ -333,7 +333,7 @@ pub mod tests {
     #[test]
     fn test_valid_all_parameter_sets() {
         for parameter_set in MlDsaParameterSet::ALL {
-            for context in [&b""[..], b"x1-vault", &[0xa5; 255]] {
+            for context in [&b""[..], b"x1-app", &[0xa5; 255]] {
                 let (data, _, _) = single(parameter_set, b"hello, post-quantum world", context);
                 assert_eq!(run(&data, &[&data]), Ok(()), "{parameter_set:?}");
             }
@@ -413,7 +413,7 @@ pub mod tests {
     #[test]
     fn test_wrong_message_pubkey_context_signature() {
         let p = MlDsaParameterSet::MlDsa44;
-        let msg = b"transfer 1 XNT to vault";
+        let msg = b"transfer 1 XNT to treasury";
         let (data, _, _) = single(p, msg, b"ctx");
         let offsets = header_offsets(&data);
 
@@ -673,7 +673,7 @@ pub mod tests {
         // Instruction 3: the precompile instruction with offsets only.
         let msg_a = b"message A".to_vec();
         let msg_b = b"message B".to_vec();
-        let ctx_b = b"vault-v1".to_vec();
+        let ctx_b = b"app-v1".to_vec();
         let (pk_a, sig_a) = sign_set(MlDsaParameterSet::MlDsa44, &msg_a, b"");
         let (pk_b, sig_b) = sign_set(MlDsaParameterSet::MlDsa65, &msg_b, &ctx_b);
 

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Smoke test for mldsa-cli against a running ML-DSA-enabled validator
-# (enable_tx_v1 + enable_mldsa_precompile active; RPC accepting 4096-byte v1).
+# (enable_tx_v1 + enable_mldsa_precompile active). The key is ML-DSA-87 by
+# default, which also needs enable_mldsa_87 and enable_tx_v1_8k (8 KB v1);
+# MLDSA_SMOKE_PARAM=44 uses an ML-DSA-44 key (fits 4096-byte v1).
 #
 #   tools/mldsa-cli/scripts/smoke.sh [RPC_URL] [OUT_DIR]
 #
@@ -21,7 +23,7 @@ CLI=${MLDSA_CLI:-$ROOT/target/debug/mldsa-cli}
 mkdir -p "$OUT/keys"
 chmod 700 "$OUT/keys"
 K=$OUT/keys
-[ -f "$K/mldsa.json" ] || "$CLI" keygen --out "$K/mldsa.json" >/dev/null
+[ -f "$K/mldsa.json" ] || "$CLI" keygen --param "${MLDSA_SMOKE_PARAM:-87}" --out "$K/mldsa.json" >/dev/null
 [ -f "$K/payer.json" ] || "$CLI" ed25519-keygen --out "$K/payer.json" >/dev/null
 [ -f "$K/ed.json" ] || "$CLI" ed25519-keygen --out "$K/ed.json" >/dev/null
 
@@ -30,7 +32,6 @@ PAYER=$("$CLI" ed25519-keygen --show "$K/payer.json")
 rpc() { curl -s -m 10 "$URL" -H 'content-type: application/json' -d "$1"; }
 echo "rpc:    $URL ($(rpc '{"jsonrpc":"2.0","id":1,"method":"getVersion"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["solana-core"])'))"
 echo "payer:  $PAYER"
-echo "vault:  $("$CLI" vault-address --key "$K/mldsa.json" 2>/dev/null)"
 echo "native: $("$CLI" native-address --key "$K/mldsa.json")"
 
 bal=$(rpc "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getBalance\",\"params\":[\"$PAYER\"]}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["value"])')

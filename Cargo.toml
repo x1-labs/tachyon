@@ -137,8 +137,6 @@ exclude = [
     "dev-bins",
     "mldsa-program/verify-example",
     "programs/sbf",
-    "programs/mldsa-vault",
-    "programs/mldsa-vault-cli",
     "mldsa-tests/localnet-tool",
     "svm/tests/example-programs",
 ]

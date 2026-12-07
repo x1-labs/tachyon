@@ -13670,7 +13670,6 @@ dependencies = [
  "solana-signer",
  "solana-transaction",
  "tempfile",
- "url 2.5.9",
  "x1-mldsa-program",
 ]
 

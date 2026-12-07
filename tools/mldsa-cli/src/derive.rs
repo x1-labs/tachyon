@@ -1,43 +1,13 @@
-//! Address derivations from `notes/INTERFACES.md` ("Hash / address
-//! derivation", native address v2 from "ROUND-2 FIX"). Domain-separated so a vault PDA and a native ML-DSA account
-//! address never coincide in meaning.
+//! Native ML-DSA account address derivation (v2, off-curve grind). See
+//! `docs/mldsa/native-accounts.md`.
 
 use {
     sha2::{Digest, Sha256},
     solana_pubkey::Pubkey,
 };
 
-/// ML-DSA vault program id (agent C).
-pub const VAULT_PROGRAM_ID: Pubkey =
-    solana_pubkey::pubkey!("BRh9YB57t4HBQtUnyd8F1B24TLXVziexFdeoMnQ88cJm");
-/// First PDA seed of a vault.
-pub const VAULT_SEED_PREFIX: &[u8] = b"mldsa-vault";
 /// Domain separator of the native ML-DSA account address (v2: off-curve grind).
 pub const NATIVE_ADDRESS_DOMAIN: &[u8] = b"x1-mldsa-account-v2";
-
-/// `sha256(parameter_set_byte || mldsa_pubkey)`, the second vault PDA seed.
-pub fn vault_seed_hash(parameter_set: u8, mldsa_pubkey: &[u8]) -> [u8; 32] {
-    let mut h = Sha256::new();
-    h.update([parameter_set]);
-    h.update(mldsa_pubkey);
-    h.finalize().into()
-}
-
-/// Vault PDA: seeds `[b"mldsa-vault", sha256(parameter_set || pubkey)]`
-/// under [`VAULT_PROGRAM_ID`] (or `program_id`, if given).
-pub fn vault_pda_with_program(
-    program_id: &Pubkey,
-    parameter_set: u8,
-    mldsa_pubkey: &[u8],
-) -> (Pubkey, u8) {
-    let hash = vault_seed_hash(parameter_set, mldsa_pubkey);
-    Pubkey::find_program_address(&[VAULT_SEED_PREFIX, &hash], program_id)
-}
-
-/// Vault PDA under the fixed vault program id.
-pub fn vault_pda(parameter_set: u8, mldsa_pubkey: &[u8]) -> (Pubkey, u8) {
-    vault_pda_with_program(&VAULT_PROGRAM_ID, parameter_set, mldsa_pubkey)
-}
 
 /// Public-key length of an ML-DSA parameter set byte (44 / 65 / 87).
 pub fn mldsa_public_key_len(parameter_set: u8) -> Option<usize> {
@@ -49,7 +19,7 @@ pub fn mldsa_public_key_len(parameter_set: u8) -> Option<usize> {
     }
 }
 
-/// Native ML-DSA account address v2 (INTERFACES.md "ROUND-2 FIX"):
+/// Native ML-DSA account address v2:
 ///
 /// ```text
 /// for bump in 255..=0:
@@ -124,39 +94,6 @@ pub fn check_native_key(parameter_set: u8, mldsa_pubkey: &[u8]) -> anyhow::Resul
     Ok(())
 }
 
-/// The vault program accepts ML-DSA-44 keys only.
-pub fn check_44_key(what: &str, parameter_set: u8, mldsa_pubkey: &[u8]) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        mldsa_public_key_len(parameter_set).is_some(),
-        "unknown ML-DSA parameter set {parameter_set}"
-    );
-    anyhow::ensure!(
-        parameter_set == 44,
-        "{what} support ML-DSA-44 keys only (got ML-DSA-{parameter_set})"
-    );
-    anyhow::ensure!(
-        mldsa_pubkey.len() == 1312,
-        "ML-DSA-44 public key must be 1312 bytes, got {}",
-        mldsa_pubkey.len()
-    );
-    Ok(())
-}
-
-/// Vault PDA of an ML-DSA-44 key under `program_id`; errors for other keys
-/// (the vault program supports ML-DSA-44 only).
-pub fn vault_address(
-    program_id: &Pubkey,
-    parameter_set: u8,
-    mldsa_pubkey: &[u8],
-) -> anyhow::Result<(Pubkey, u8)> {
-    check_44_key("the vault program", parameter_set, mldsa_pubkey)?;
-    Ok(vault_pda_with_program(
-        program_id,
-        parameter_set,
-        mldsa_pubkey,
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use {super::*, crate::MlDsaKeypair, x1_mldsa_program::MlDsaParameterSet};
@@ -169,20 +106,6 @@ mod tests {
         h.finalize().into()
     }
 
-    #[test]
-    fn vault_pda_matches_spec() {
-        let pk = vec![9u8; 1312];
-        let (pda, bump) = vault_pda(44, &pk);
-        let hash = sha256(&[&[44u8], &pk]);
-        assert_eq!(vault_seed_hash(44, &pk), hash);
-        let expect =
-            Pubkey::create_program_address(&[b"mldsa-vault", &hash, &[bump]], &VAULT_PROGRAM_ID)
-                .unwrap();
-        assert_eq!(pda, expect);
-        assert!(!pda.is_on_curve());
-        // Parameter set byte is part of the hash.
-        assert_ne!(vault_pda(65, &pk).0, pda);
-    }
 
     #[test]
     fn native_address_matches_spec() {
@@ -251,16 +174,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn vault_address_is_44_only() {
-        let pk = vec![9u8; 1312];
-        assert_eq!(
-            vault_address(&VAULT_PROGRAM_ID, 44, &pk).unwrap(),
-            vault_pda(44, &pk)
-        );
-        assert!(vault_address(&VAULT_PROGRAM_ID, 65, &[9u8; 1952]).is_err());
-        assert!(vault_address(&VAULT_PROGRAM_ID, 44, &[9u8; 1311]).is_err());
-    }
 
     #[test]
     fn native_address_on_curve_rejection_path() {
@@ -295,15 +208,9 @@ mod tests {
         assert!((300..700).contains(&below_255), "{below_255}");
     }
 
-    #[test]
-    fn vault_and_native_differ() {
-        let kp = MlDsaKeypair::from_seed(MlDsaParameterSet::MlDsa44, [3u8; 32]);
-        let pk = kp.public_key();
-        assert_ne!(vault_pda(44, &pk).0, native_address(44, &pk).unwrap());
-    }
 
-    /// Shared v2 vectors from agent D (`notes/native-address-v2-vectors.json`,
-    /// copied to `testdata/`; the JS SDK tests the same file).
+    /// Shared v2 vectors (`testdata/native-address-v2-vectors.json`; the JS
+    /// SDK tests the same file).
     #[test]
     fn native_address_v2_shared_vectors() {
         let raw = include_str!("../testdata/native-address-v2-vectors.json");
@@ -376,21 +283,13 @@ mod tests {
         println!("VECTORS_87={}", serde_json::Value::from(out));
     }
 
-    /// Fixed vectors so the JS SDK (and other agents) can cross-check.
+    /// Fixed vector so the JS SDK can cross-check.
     /// seed = 0x00..0x1f, ML-DSA-44.
     #[test]
     fn derivation_vectors() {
         let seed: [u8; 32] = core::array::from_fn(|i| i as u8);
         let kp = MlDsaKeypair::from_seed(MlDsaParameterSet::MlDsa44, seed);
         let pk = kp.public_key();
-        let (pda, bump) = vault_pda(44, &pk);
-        println!("pk_sha256    = {}", hex::encode(sha256(&[&pk])));
-        println!("vault_pda    = {pda} bump {bump}");
-        println!("native_addr  = {:?}", native_address_with_bump(44, &pk));
-        assert_eq!(
-            pda,
-            crate::test_vectors::SEED_0_31_VAULT_PDA.parse().unwrap()
-        );
         assert_eq!(
             native_address(44, &pk).unwrap(),
             crate::test_vectors::SEED_0_31_NATIVE_ADDRESS

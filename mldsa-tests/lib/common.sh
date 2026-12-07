@@ -16,9 +16,6 @@ REPO=$(cd "$MLDSA_TESTS_DIR/.." && pwd)
 # Optional lock file: when set, every cargo invocation runs under
 # `flock $X1_MLDSA_BUILD_LOCK` (one cargo job at a time on shared machines).
 : "${X1_MLDSA_BUILD_LOCK:=}"
-# Cluster name compiled into the vault program (X1_MLDSA_VAULT_CLUSTER).
-: "${X1_MLDSA_VAULT_CLUSTER:=x1-localnet}"
-export X1_MLDSA_VAULT_CLUSTER
 
 # ---- e2e ----
 # Optional lock file held for the whole e2e run (one test validator per host).
@@ -39,9 +36,6 @@ REL="$X1_MLDSA_REL_TARGET_DIR/release"
 VALIDATOR_BIN="$REL/tachyon-test-validator"
 E2E_ACCOUNTS="$REL/examples/mldsa_e2e_full"
 LOCALNET_TOOL="$X1_MLDSA_REL_TARGET_DIR/localnet-tool/release/mldsa-localnet-tool"
-VAULT_E2E="$X1_MLDSA_REL_TARGET_DIR/vault-cli/release/mldsa-vault-e2e"
-VAULT_SO_DEFAULT="$X1_MLDSA_SBF_TARGET_DIR/deploy-default/x1_mldsa_vault.so"
-VAULT_SO_SYSCALL="$X1_MLDSA_SBF_TARGET_DIR/deploy-syscall/x1_mldsa_vault.so"
 VERIFY_EXAMPLE_DIR="$REPO/mldsa-program/verify-example"
 
 # ---- feature gates (public ids, feature-set/src/lib.rs) ----
@@ -61,10 +55,6 @@ V3=7cj8VrDhHvBLm5J6qaqzxa8nLUBQaiT47cQPhvgpuBi3
 # Upgrade authority recorded for the upgradeable programs (a public key; the
 # tests never upgrade them).
 UPGRADE_AUTH=HrmKxjvh47gqmz3AWhcUuRjAue18Ajoq5J1X3RHcwJHE
-# ML-DSA vault: default build (built-in ML-DSA-44 verifier) at the program's
-# placeholder id, `--features syscall` build at a second address.
-VAULT_DEFAULT_ID=BRh9YB57t4HBQtUnyd8F1B24TLXVziexFdeoMnQ88cJm
-VAULT_SYSCALL_ID=5v7goV3sKCv39PZeRUKJsfvWdYrk48ckGvZEF4a3EHmW
 
 cargo_locked() {
   if [ -n "$X1_MLDSA_BUILD_LOCK" ]; then

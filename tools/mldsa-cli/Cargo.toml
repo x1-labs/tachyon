@@ -24,7 +24,6 @@ clap = { version = "4.5.31", features = ["derive"] }
 hex = { workspace = true }
 ml-dsa = { workspace = true }
 serde_json = { workspace = true }
-url = { workspace = true }
 sha2 = "0.10.9"
 solana-account = { workspace = true }
 solana-commitment-config = { workspace = true }

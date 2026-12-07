@@ -6,8 +6,7 @@ decoded instructions, signature slots, CU, fee, logs),
 <results-dir>/analysis/explorer-links.md and
 <results-dir>/analysis/tx-types.json (one example per ML-DSA tx type, for the
 "how to identify ML-DSA transactions on chain" guide).
-Program ids can be overridden with X1_MLDSA_V0 / X1_MLDSA_V3 /
-X1_MLDSA_VAULT_IDS (comma separated)."""
+Program ids can be overridden with X1_MLDSA_V0 / X1_MLDSA_V3."""
 import json, base64, hashlib, glob, os, struct, sys, urllib.parse
 ROOT = sys.argv[1] if len(sys.argv) > 1 else "."
 RPC_URL = os.environ.get("X1_MLDSA_EXPLORER_RPC", "http://127.0.0.1:61899")
@@ -24,7 +23,6 @@ def b58e(b):
 def short(k): return k if (k.endswith('1111') or k.startswith('MLDSA')) else k[:4]+'..'+k[-4:]
 PRE='MLDSASigVerify11111111111111111111111111111'; AUTH='MLDSAAccountAuth111111111111111111111111111'; ED='Ed25519SigVerify111111111111111111111111111'
 V0=os.environ.get('X1_MLDSA_V0','54YscWN3QhMd3TtGjU6wsFjfV37rPzf6v9GucRJ63ahU'); V3=os.environ.get('X1_MLDSA_V3','7cj8VrDhHvBLm5J6qaqzxa8nLUBQaiT47cQPhvgpuBi3')
-VAULTS=os.environ.get('X1_MLDSA_VAULT_IDS','BRh9YB57t4HBQtUnyd8F1B24TLXVziexFdeoMnQ88cJm,5v7goV3sKCv39PZeRUKJsfvWdYrk48ckGvZEF4a3EHmW').split(',')
 PK={44:1312,65:1952,87:2592}; SG={44:2420,65:3309,87:4627}; TAG={1:44,3:87}
 def decode_pre(d):
     n=d[0]; recs=[]
@@ -59,23 +57,6 @@ def decode_verify_example(d):
     if t==1: return dict(kind='verify-example Verify (sol_mldsa_verify)',tag=1,data_len=len(d),sig_plus_msg=len(d)-1)
     if t==2: return dict(kind='verify-example Consume',tag=2,payload=len(d)-1,data_len=len(d))
     return dict(kind='verify-example ?',tag=t,data_len=len(d))
-VAULT_TAGS={0:'Create',1:'Transfer',2:'TransferToken',3:'RotateKey',4:'SetPolicy',5:'Prepare',6:'Cancel',7:'RevertRotate'}
-def decode_vault(d):
-    t=d[0] if d else None; out=dict(kind='mldsa-vault '+VAULT_TAGS.get(t,'?'),tag=t,data_len=len(d))
-    if t==0: out.update(parameter_set=d[1],pk_len=len(d)-2)
-    elif t==5: out.update(row_mask=d[1] if len(d)>1 else None)
-    elif t in (1,2,3,4,6):
-        out.update(mode=d[1],mode_name={0:'inline signature',1:'precompile introspection'}.get(d[1]),valid_until_slot=struct.unpack('<Q',d[2:10])[0])
-        tail=len(d)-10
-        # action fields: Transfer/TransferToken amount u64, RotateKey new_parameter_set u8 + pubkey,
-        # SetPolicy policy u8 + hybrid [32], Cancel none; the rest is the inline signature (mode 0).
-        if t==3 and len(d)>10: fields=1+PK.get(d[10],0); out['new_parameter_set']=d[10]
-        else: fields={1:8,2:8,4:33,6:0}.get(t,0)
-        if d[1]==0:
-            sl=tail-fields; out['sig_len']=sl
-            out['level']={n:lvl for lvl,n in SG.items()}.get(sl)
-        out['fields_plus_sig']=tail
-    return out
 def slot_info(sigb, auth_sigs):
     i=dict(hex_tail=sigb[56:].hex(), magic=sigb[57:64]==b'x1mldsa', tag=sigb[56] if sigb[57:64]==b'x1mldsa' else None)
     if i['magic']:
@@ -97,7 +78,6 @@ def analyze(prefix):
         elif pid==AUTH:
             dec=decode_auth(d,keys); auth_sigs=[e.pop('_sig') for e in dec['entries']]
         elif pid in (V0,V3): dec=decode_verify_example(d)
-        elif pid in VAULTS: dec=decode_vault(d)
         elif pid=='11111111111111111111111111111111': dec=dict(kind='system',data_len=len(d),sys_ix=struct.unpack('<I',d[:4])[0] if len(d)>=4 else None)
         else: dec=dict(kind='other',data_len=len(d))
         dec['program']=pid; dec['accounts']=[keys[a] for a in ix['accounts']]; ixs.append(dec)
@@ -125,8 +105,6 @@ with open(f'{ROOT}/analysis/explorer-links.md','w') as fh:
         fh.write(f"| {a['run']} | {a['id']} {a.get('scenario') or ''} | {a['signature']} | {a['slot']} | {a['version']} | {a['size']} | {a['cu']} | {a['fee']} | {st} | https://explorer.solana.com/tx/{a['signature']}?cluster=custom&customUrl={q} |\n")
 def ttype(a):
     kinds=[i['kind'] for i in a['instructions']]
-    for k in kinds:
-        if k.startswith('mldsa-vault'): return k
     if 'mldsa-account-auth' in kinds:
         lv=sorted({e['level'] for i in a['instructions'] if i['kind']=='mldsa-account-auth' for e in i['entries']})
         return 'native ML-DSA account tx (auth ix, levels %s)%s' % (','.join(map(str,lv)), ' + ed25519 signer' if a['header']['numRequiredSignatures']>len([s for s in a['sig_slots'] if s.get('magic')]) else '')

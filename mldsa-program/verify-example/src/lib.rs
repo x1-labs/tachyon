@@ -27,7 +27,7 @@
 //! * `0x02 Consume`: `[2, payload...]`, no accounts. Logs the payload length;
 //!   stands in for a small consumer instruction in size / fee tests.
 //!
-//! A real consumer (e.g. a vault) would also bind the message to its own
+//! A real consumer (e.g. a wallet program) would also bind the message to its own
 //! state (nonce, action) and, for a hybrid policy, check an Ed25519
 //! precompile instruction via the instructions sysvar.
 

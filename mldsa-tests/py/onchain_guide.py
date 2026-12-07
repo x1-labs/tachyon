@@ -18,12 +18,8 @@ NAMED = {PRE: "ML-DSA precompile", AUTH: "native-account auth", ED: "Ed25519 pre
          "SysvarC1ock11111111111111111111111111111111": "Clock sysvar"}
 V0 = os.environ.get("X1_MLDSA_V0", "54YscWN3QhMd3TtGjU6wsFjfV37rPzf6v9GucRJ63ahU")
 V3 = os.environ.get("X1_MLDSA_V3", "7cj8VrDhHvBLm5J6qaqzxa8nLUBQaiT47cQPhvgpuBi3")
-VAULTS = os.environ.get("X1_MLDSA_VAULT_IDS",
-                        "BRh9YB57t4HBQtUnyd8F1B24TLXVziexFdeoMnQ88cJm,5v7goV3sKCv39PZeRUKJsfvWdYrk48ckGvZEF4a3EHmW").split(",")
 NAMED[V0] = "verify-example (SBPF v0)"
 NAMED[V3] = "verify-example (SBPF v3)"
-NAMED[VAULTS[0]] = "mldsa-vault (default build)"
-NAMED[VAULTS[1]] = "mldsa-vault (syscall build)"
 
 
 def short(k):
@@ -73,28 +69,9 @@ def classify(a):
             lvl = i["entries"][0]["level"]
         if i["kind"] == "verify-example Register":
             lvl = i["parameter_set"]
-        if i["kind"] == "mldsa-vault Create":
-            lvl = i["parameter_set"]
         if i["kind"].startswith("verify-example Verify") and lvl is None:
             # data = tag | signature | message (key in the registered account)
             lvl = 87 if i["sig_plus_msg"] >= 4627 else 44
-    vault = [k for k in kinds if k.startswith("mldsa-vault")]
-    if vault:
-        vi = [i for i in a["instructions"] if i["kind"].startswith("mldsa-vault")][0]
-        build = "syscall build" if vi["program"] == VAULTS[1] else "default build"
-        base = vault[0].replace("mldsa-vault ", f"mldsa-vault ({build}) ")
-        mode = vi.get("mode")
-        if lvl is None:
-            lvl = vi.get("level")
-        if lvl is None:
-            # Prepare / RevertRotate / precompile-mode actions carry no key or signature
-            # of their own: take the level from the vault run name.
-            lvl = 87 if "-87-" in a["id"] else 44 if "-44-" in a["id"] else None
-        if mode == 1:
-            base += " (precompile mode)"
-        if "mldsa-precompile" in kinds:
-            base += " + ML-DSA precompile"
-        return base, lvl
     if "mldsa-account-auth" in kinds:
         n_marker = sum(1 for s in a["sig_slots"] if s.get("magic"))
         hybrid = a["header"]["numRequiredSignatures"] > n_marker

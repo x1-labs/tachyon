@@ -7,7 +7,7 @@
 //! [`id()`] whose data describes one or more `(signature, public key, message,
 //! context)` tuples. Every tuple must verify, otherwise the whole transaction
 //! fails before any program executes. On-chain programs (e.g. a post-quantum
-//! wallet or vault) then read the instructions sysvar to check that such an
+//! wallet program) then read the instructions sysvar to check that such an
 //! instruction is present and refers to the expected key and message.
 //!
 //! The precompile is only active once the `enable_mldsa_precompile` feature

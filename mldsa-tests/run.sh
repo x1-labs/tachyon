@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # One-command runner for the ML-DSA test suite. See mldsa-tests/README.md.
 #
-#   mldsa-tests/run.sh unit      Rust tests of every touched crate + vault/CLI
+#   mldsa-tests/run.sh unit      Rust tests of every touched crate + localnet tool
 #   mldsa-tests/run.sh clippy    clippy -D warnings (workspace + stand-alone crates)
 #   mldsa-tests/run.sh js        tools/mldsa-js npm test
 #   mldsa-tests/run.sh fmt       rustfmt check
-#   mldsa-tests/run.sh build     release validator, drivers, vault SBF builds
+#   mldsa-tests/run.sh build     release validator and e2e drivers
 #   mldsa-tests/run.sh e2e [run ...]  localnet gate matrix (+ getTransaction capture)
 #   mldsa-tests/run.sh analyze   decode captured txs (analysis/*.json, explorer links)
 #   mldsa-tests/run.sh all       everything above, in that order

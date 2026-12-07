@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """summarize_e2e.py <results-dir>: pass/fail per run and driver row from the
-e2e outputs (accounts-*.jsonl, tool-*.jsonl, vault-*/results.json); writes
+e2e outputs (accounts-*.jsonl, tool-*.jsonl, checks-*.jsonl); writes
 <results-dir>/e2e-summary.json and prints a table. Exit 1 on any failure."""
 import collections, glob, json, os, sys
 
@@ -33,12 +33,6 @@ for f in sorted(glob.glob(f"{e2e}/checks-*.jsonl")):
     for line in open(f):
         d = json.loads(line)
         add(run, "checks (e2e.sh)", d["pass"] is True)
-for f in sorted(glob.glob(f"{e2e}/vault-*/results.json")):
-    name = os.path.basename(os.path.dirname(f))[len("vault-"):]
-    doc = json.load(open(f))
-    run, row = name.rsplit("-", 2)[0], "-".join(name.rsplit("-", 2)[1:])
-    for t in doc.get("transactions", []):
-        add(run, f"vault {row} ({doc.get('scenario', 'full')})", t.get("pass") is True)
 # Rows whose driver produced no results at all count as a failure.
 for log in glob.glob(f"{e2e}/rows.log"):
     for line in open(log):

@@ -248,7 +248,7 @@ pub fn transfer(
 ) -> Result<VersionedTransaction> {
     let from = address(key)?;
     let ix = Instruction {
-        program_id: crate::vault::SYSTEM_PROGRAM_ID,
+        program_id: crate::tx::SYSTEM_PROGRAM_ID,
         accounts: vec![AccountMeta::new(from, true), AccountMeta::new(*to, false)],
         data: {
             let mut d = 2u32.to_le_bytes().to_vec();
@@ -589,7 +589,7 @@ mod tests {
         // transfers (both sign; Ed25519 over the final message).
         let ed = Keypair::new_from_array([2; 32]);
         let ix = |from: Pubkey| Instruction {
-            program_id: crate::vault::SYSTEM_PROGRAM_ID,
+            program_id: crate::tx::SYSTEM_PROGRAM_ID,
             accounts: vec![AccountMeta::new(from, true), AccountMeta::new(to, false)],
             data: {
                 let mut d = 2u32.to_le_bytes().to_vec();
@@ -629,7 +629,7 @@ mod tests {
         let ed = Keypair::new_from_array([2; 32]);
         let to = Pubkey::new_from_array([3; 32]);
         let ix = |from: Pubkey| Instruction {
-            program_id: crate::vault::SYSTEM_PROGRAM_ID,
+            program_id: crate::tx::SYSTEM_PROGRAM_ID,
             accounts: vec![AccountMeta::new(from, true), AccountMeta::new(to, false)],
             data: {
                 let mut d = 2u32.to_le_bytes().to_vec();

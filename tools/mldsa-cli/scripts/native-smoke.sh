@@ -3,10 +3,10 @@
 # native-accounts localnet on 127.0.0.1:48899; optional gate-off RPC as $3.
 # Exits 1 if any outcome differs from the expected one.
 #
-#   tools/mldsa-cli/scripts/native-smoke.sh [--level 44|87] [RPC_URL] [OUT_DIR] [GATE_OFF_URL]
+#   tools/mldsa-cli/scripts/native-smoke.sh [--level 87|44] [RPC_URL] [OUT_DIR] [GATE_OFF_URL]
 #
-# --level 44 (default) uses an ML-DSA-44 key (4000-byte transfer).
-# --level 87 uses an ML-DSA-87 key (7487-byte transfer, scheme tag 3): the
+# --level 44 uses an ML-DSA-44 key (4000-byte transfer).
+# --level 87 (default) uses an ML-DSA-87 key (7487-byte transfer, scheme tag 3): the
 # cluster needs enable_mldsa_87 and enable_tx_v1_8k (v1 up to 8192 bytes) as
 # well. For 87 the gate-off RPC is any cluster where one of the three gates is
 # off; the expected outcome there is a rejection (override the error text
@@ -14,7 +14,7 @@
 # "error:" accepts any failure, so pass a specific text once it is known).
 # Fees are not checked here; the CLI reports the charged fee (getTransaction).
 set -euo pipefail
-LEVEL=44
+LEVEL=87
 if [ "${1:-}" = "--level" ]; then
   LEVEL=${2:?--level needs 44 or 87}
   shift 2

@@ -27,7 +27,7 @@ OKT = re.compile(r"^test (\S+) \.\.\. ok$")
 
 res = collections.OrderedDict()
 bins = []
-logs = ["test.log", "test-core.log", "test-core-snapshots.log", "vault-test.log", "vault-syscall-test.log", "vault-cli-test.log"]
+logs = ["test.log", "test-core.log", "test-core-snapshots.log"]
 for name in logs:
     p = os.path.join(d, name)
     if not os.path.exists(p):
@@ -40,8 +40,6 @@ for name in logs:
             what, b = m.groups()
             if what.startswith("unittests src/lib.rs") or crate is None:
                 crate = "solana_core" if name == "test-core-snapshots.log" else b
-                if name.startswith("vault-syscall"):
-                    crate += " (syscall)"
             cur = (crate, what, b)
             continue
         if line.lstrip().startswith("Doc-tests "):
@@ -59,7 +57,7 @@ failed = {}
 enomem = set()
 crashed = []
 STDOUT = re.compile(r"^---- (\S+) stdout ----$")
-for name in ["test.log", "test-core.log", "test-core-snapshots.log", "vault-test.log", "vault-syscall-test.log", "vault-cli-test.log"]:
+for name in logs:
     p = os.path.join(d, name)
     if not os.path.exists(p):
         continue

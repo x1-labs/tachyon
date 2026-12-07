@@ -5,8 +5,8 @@
 //! the 1312-byte ML-DSA-44 public key has to travel in every transaction next
 //! to the 2420-byte signature (3732 bytes of a 4096-byte v1 transaction). With
 //! this syscall a program keeps the public key in an account (for example the
-//! [registered key layout](#registered-public-key-account-layout) below, or a
-//! vault account) and the transaction carries only the signature and the
+//! [registered key layout](#registered-public-key-account-layout) below, or its
+//! own account) and the transaction carries only the signature and the
 //! message, leaving ~1.6 KB of headroom in a v1 transaction.
 //!
 //! The syscall is registered only once the `enable_mldsa_verify_syscall`

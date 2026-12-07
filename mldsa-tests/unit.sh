@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Rust unit/integration tests and clippy for every crate the ML-DSA work
-# touches, plus the stand-alone crates (vault, vault CLI, localnet tool,
-# verify-example), the JS SDK tests and a rustfmt check.
+# touches, plus the stand-alone localnet tool, the JS SDK tests and a
+# rustfmt check.
 #
 # Usage: mldsa-tests/unit.sh [test|clippy|js|fmt|standalone|all]   (default all)
 # Env: see lib/common.sh. Results: $X1_MLDSA_OUT/unit/.
@@ -72,14 +72,6 @@ run_tests() {
 # versions of shared dependencies (e.g. solana-address); each gets its own
 # target subdirectory so one never links another's stale artifacts.
 run_standalone() {
-  for v in "" "--features syscall"; do
-    tag=${v:+-syscall}
-    # shellcheck disable=SC2086
-    (cd programs/mldsa-vault && CARGO_TARGET_DIR="$X1_MLDSA_TARGET_DIR/mldsa-vault" cargo_locked cargo test --locked $v) > "$OUT/vault$tag-test.log" 2>&1
-    rc=$?; log "mldsa-vault test ${v:-default} exit $rc"; [ $rc -eq 0 ] || fail "mldsa-vault test ${v:-default}"
-  done
-  (cd programs/mldsa-vault-cli && CARGO_TARGET_DIR="$X1_MLDSA_TARGET_DIR/mldsa-vault-cli" cargo_locked cargo test --locked) > "$OUT/vault-cli-test.log" 2>&1
-  rc=$?; log "mldsa-vault-cli test exit $rc"; [ $rc -eq 0 ] || fail "mldsa-vault-cli test"
   (cd mldsa-tests/localnet-tool && CARGO_TARGET_DIR="$X1_MLDSA_TARGET_DIR/localnet-tool" cargo_locked cargo build --locked) > "$OUT/localnet-tool-build.log" 2>&1
   rc=$?; log "localnet-tool build exit $rc"; [ $rc -eq 0 ] || fail "localnet-tool build"
 }
@@ -88,14 +80,6 @@ run_clippy() {
   log "clippy -D warnings (workspace crates; benches need nightly and are skipped)"
   cargo_locked cargo clippy --locked "${pk[@]}" "${F[@]}" --lib --bins --tests --examples -- -D warnings > "$OUT/clippy.log" 2>&1
   local rc=$?; log "clippy exit $rc"; [ $rc -eq 0 ] || fail "clippy (workspace)"
-  for v in "" "--features syscall"; do
-    tag=${v:+-syscall}
-    # shellcheck disable=SC2086
-    (cd programs/mldsa-vault && CARGO_TARGET_DIR="$X1_MLDSA_TARGET_DIR/mldsa-vault" cargo_locked cargo clippy --locked --all-targets $v -- -D warnings) > "$OUT/clippy-vault$tag.log" 2>&1
-    rc=$?; log "clippy mldsa-vault ${v:-default} exit $rc"; [ $rc -eq 0 ] || fail "clippy mldsa-vault ${v:-default}"
-  done
-  (cd programs/mldsa-vault-cli && CARGO_TARGET_DIR="$X1_MLDSA_TARGET_DIR/mldsa-vault-cli" cargo_locked cargo clippy --locked --all-targets -- -D warnings) > "$OUT/clippy-vault-cli.log" 2>&1
-  rc=$?; log "clippy mldsa-vault-cli exit $rc"; [ $rc -eq 0 ] || fail "clippy mldsa-vault-cli"
   (cd mldsa-tests/localnet-tool && CARGO_TARGET_DIR="$X1_MLDSA_TARGET_DIR/localnet-tool" cargo_locked cargo clippy --locked --all-targets -- -D warnings) > "$OUT/clippy-localnet-tool.log" 2>&1
   rc=$?; log "clippy localnet-tool exit $rc"; [ $rc -eq 0 ] || fail "clippy localnet-tool"
 }
@@ -116,7 +100,7 @@ run_fmt() {
     cargo fmt --all --check > "$OUT/fmt.log" 2>&1
     log "fmt (stable; inconclusive, not counted: rustfmt.toml needs nightly) exit $?"
   fi
-  for d in programs/mldsa-vault programs/mldsa-vault-cli mldsa-tests/localnet-tool; do
+  for d in mldsa-tests/localnet-tool; do
     (cd "$d" && cargo fmt --check) >> "$OUT/fmt.log" 2>&1
     rc=$?; log "fmt $d exit $rc"; [ $rc -eq 0 ] || fail "rustfmt $d"
   done

@@ -2,7 +2,7 @@
 """capture.py <run> <rpc-url> <outdir> <results...>
 
 For every transaction signature found in the driver results (JSON lines from
-mldsa_e2e_full / mldsa-localnet-tool, or a vault driver results.json), fetch
+mldsa_e2e_full / mldsa-localnet-tool), fetch
 getTransaction in json, jsonParsed and base64 encodings plus getAccountInfo of
 its account keys, and append an index line to <outdir>/index.jsonl.
 Signatures are public; nothing here reads key files."""
@@ -36,12 +36,6 @@ def sigs(o, acc):
 
 def records(path):
     """(id, scenario, record) for every result record in a file."""
-    base = os.path.basename(os.path.dirname(path)) if path.endswith("results.json") else None
-    if base:  # vault driver: one JSON document with "transactions"
-        doc = json.load(open(path))
-        for i, t in enumerate(doc.get("transactions", [])):
-            yield f"{base}:{i + 1}", t.get("step"), t
-        return
     for line in open(path):
         try:
             d = json.loads(line)
