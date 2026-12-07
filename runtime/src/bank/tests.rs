@@ -9263,7 +9263,7 @@ fn calculate_test_fee(message: &impl SVMMessage, fee_structure: &FeeStructure) -
             enable_mldsa_precompile: false,
             enable_mldsa_87: false,
             enable_tx_v1_8k: false,
-            enable_tx_v1: false,
+            enable_x1_tx_v1_fees: false,
         },
     )
 }
