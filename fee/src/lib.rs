@@ -580,8 +580,10 @@ pub fn calculate_fee_details_with_compute_unit_limit(
         // units is still charged. `enable_mldsa_fee_model` implies it for
         // every message, and the v1 fee rules (`enable_tx_v1` or either
         // ML-DSA gate) imply it for v1 messages: under them a v1 transaction
-        // with an unset or zero compute-unit limit prices its non-builtin
-        // instructions at 0 CU.
+        // whose configured compute-unit limit is 0 prices its non-builtin
+        // instructions at 0 CU. (The bank passes an unset
+        // `TransactionConfig` limit as `Some(0)`; a `None` limit here keeps
+        // the 200,000-CU per-instruction default.)
         base_fee = base_fee.max(MINIMUM_BASE_FEE);
     }
     // The size surcharge stacks on top of the (floored) compute-unit fee.
