@@ -1,0 +1,57 @@
+[package]
+name = "x1-mldsa-account"
+description = "X1 native ML-DSA (FIPS 204) accounts: address derivation, transaction wire layout, signature verification and a transaction builder."
+documentation = "https://docs.rs/x1-mldsa-account"
+version = { workspace = true }
+authors = { workspace = true }
+repository = { workspace = true }
+homepage = { workspace = true }
+license = { workspace = true }
+edition = { workspace = true }
+
+[package.metadata.docs.rs]
+targets = ["x86_64-unknown-linux-gnu"]
+
+[features]
+default = ["verify"]
+# Signature verification (`verify_mldsa_44`, `check_transaction_signatures`,
+# `verify_transaction_signatures`) through `x1-mldsa-verify` (AWS-LC on x86_64).
+# On by default; validator crates keep it. Clients that only need constants,
+# parsing, address derivation or the builder can use
+# `default-features = false` and avoid building AWS-LC.
+verify = ["dep:x1-mldsa-verify"]
+# Transaction builder / ML-DSA key handling for clients (wallets, CLIs, tests).
+builder = [
+    "dep:ml-dsa",
+    "dep:solana-hash",
+    "dep:solana-instruction",
+    "dep:solana-message",
+    "dep:solana-signer",
+    "dep:solana-transaction",
+]
+
+[dependencies]
+ml-dsa = { workspace = true, optional = true, features = ["alloc"] }
+solana-hash = { workspace = true, optional = true }
+solana-instruction = { workspace = true, optional = true, features = ["std"] }
+solana-message = { workspace = true, optional = true }
+solana-pubkey = { workspace = true, features = ["curve25519"] }
+solana-sha256-hasher = { workspace = true, features = ["sha2"] }
+solana-signature = { workspace = true, features = ["verify"] }
+solana-signer = { workspace = true, optional = true }
+solana-transaction = { workspace = true, optional = true, features = ["verify"] }
+x1-mldsa-program = { workspace = true }
+x1-mldsa-verify = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+solana-commitment-config = { workspace = true }
+solana-keypair = { workspace = true }
+solana-rpc-client = { workspace = true }
+solana-rpc-client-api = { workspace = true }
+solana-system-interface = { workspace = true, features = ["bincode"] }
+wincode = { workspace = true }
+x1-mldsa-account = { path = ".", features = ["builder"] }
+
+[lints]
+workspace = true

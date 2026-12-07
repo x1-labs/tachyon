@@ -42,6 +42,8 @@ solana-transaction = { workspace = true, features = ["wincode"] }
 solana-transaction-context = { workspace = true }
 solana-transaction-error = { workspace = true }
 wincode = { workspace = true }
+x1-mldsa-account = { workspace = true }
+x1-mldsa-program = { workspace = true }
 
 [dev-dependencies]
 agave-feature-set = { workspace = true }

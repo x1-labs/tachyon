@@ -334,6 +334,7 @@ pub fn create_program_runtime_environment(
         feature_set.remaining_compute_units_syscall_enabled;
     let get_sysvar_syscall_enabled = feature_set.get_sysvar_syscall_enabled;
     let enable_get_epoch_stake_syscall = feature_set.enable_get_epoch_stake_syscall;
+    let enable_mldsa_verify_syscall = feature_set.enable_mldsa_verify_syscall;
     let min_sbpf_version =
         if !feature_set.disable_sbpf_v0_execution || feature_set.reenable_sbpf_v0_execution {
             SBPFVersion::V0
@@ -553,6 +554,14 @@ pub fn create_program_runtime_environment(
         enable_get_epoch_stake_syscall,
         "sol_get_epoch_stake",
         SyscallGetEpochStake
+    )?;
+
+    // X1: ML-DSA (FIPS 204) signature verification
+    register_feature_gated_function!(
+        result,
+        enable_mldsa_verify_syscall,
+        "sol_mldsa_verify",
+        SyscallMlDsaVerify
     )?;
 
     // Log data
@@ -967,6 +976,131 @@ declare_builtin_function!(
 
         secp256k1_recover_result.copy_from_slice(&public_key[1..65]);
         Ok(SUCCESS)
+    }
+);
+
+declare_builtin_function!(
+    /// X1 `sol_mldsa_verify`: verify an ML-DSA (FIPS 204) signature. Unlike the
+    /// ML-DSA precompile, the public key may live in account data (any readable
+    /// program memory). `params_addr` points to a `SolMlDsaVerifyParams`; see
+    /// `x1_mldsa_program::syscall` for the ABI, return codes and cost.
+    SyscallMlDsaVerify,
+    fn rust(
+        invoke_context: &mut InvokeContext<'_, '_>,
+        params_addr: u64,
+        _arg2: u64,
+        _arg3: u64,
+        _arg4: u64,
+        _arg5: u64,
+    ) -> Result<u64, Error> {
+        use x1_mldsa_program::{
+            MlDsaParameterSet,
+            syscall::{SUCCESS as MLDSA_SUCCESS, SolMlDsaVerifyParams, MlDsaVerifyError},
+        };
+
+        invoke_context
+            .compute_meter
+            .consume_checked(x1_mldsa_program::syscall::MLDSA_VERIFY_SYSCALL_BASE_COST)?;
+
+        // Read the struct as bytes and decode it field by field: no typed
+        // (possibly misaligned) reference into VM memory, and an explicit
+        // little-endian decoding. The pointer must still be 8-byte aligned
+        // when the loader checks alignment, as for `translate_type`.
+        let check_aligned = invoke_context.get_check_aligned();
+        let memory_mapping = invoke_context.memory_contexts.memory_mapping()?;
+        let params_bytes = translate_slice::<u8>(
+            memory_mapping,
+            params_addr,
+            x1_mldsa_program::syscall::SOL_MLDSA_VERIFY_PARAMS_SIZE as u64,
+            false,
+        )?;
+        if check_aligned
+            && !solana_program_runtime::memory::address_is_aligned::<SolMlDsaVerifyParams>(
+                params_bytes.as_ptr() as u64,
+            )
+        {
+            return Err(MemoryTranslationError::UnalignedPointer.into());
+        }
+        let params = SolMlDsaVerifyParams::from_le_bytes(
+            params_bytes
+                .try_into()
+                .map_err(|_| MemoryTranslationError::InvalidLength)?,
+        );
+
+        // Variable cost, charged before any further work whatever the outcome.
+        let variable_cost = x1_mldsa_program::syscall::mldsa_verify_syscall_cost(
+            params.message_len,
+            params.context_len,
+        )
+        .saturating_sub(x1_mldsa_program::syscall::MLDSA_VERIFY_SYSCALL_BASE_COST);
+        invoke_context.compute_meter.consume_checked(variable_cost)?;
+
+        let parameter_set = match x1_mldsa_program::syscall::check_lengths(
+            params.parameter_set,
+            params.signature_len,
+            params.pubkey_len,
+            params.context_len,
+        ) {
+            Ok(parameter_set) => parameter_set,
+            Err(error) => return Ok(error.into()),
+        };
+        // X1 `enable_mldsa_87`: ML-DSA-87 is an unknown parameter set until
+        // the gate is active; once it is, it costs the extra ML-DSA-87 price
+        // (charged before the verification, whatever the outcome).
+        if parameter_set == MlDsaParameterSet::MlDsa87 {
+            if !invoke_context.get_feature_set().enable_mldsa_87 {
+                return Ok(MlDsaVerifyError::InvalidParameterSet.into());
+            }
+            invoke_context.compute_meter.consume_checked(
+                x1_mldsa_program::syscall::MLDSA_VERIFY_SYSCALL_87_EXTRA_COST,
+            )?;
+        }
+
+        let memory_mapping = invoke_context.memory_contexts.memory_mapping()?;
+        let signature = translate_slice::<u8>(
+            memory_mapping,
+            params.signature_addr,
+            params.signature_len,
+            check_aligned,
+        )?;
+        let public_key = translate_slice::<u8>(
+            memory_mapping,
+            params.pubkey_addr,
+            params.pubkey_len,
+            check_aligned,
+        )?;
+        let message = translate_slice::<u8>(
+            memory_mapping,
+            params.message_addr,
+            params.message_len,
+            check_aligned,
+        )?;
+        let context: &[u8] = if params.context_len == 0 {
+            &[]
+        } else {
+            translate_slice::<u8>(
+                memory_mapping,
+                params.context_addr,
+                params.context_len,
+                check_aligned,
+            )?
+        };
+
+        // Lengths were checked against the parameter set by `check_lengths`;
+        // `x1-mldsa-verify` re-checks them and rejects malformed hints and
+        // out-of-range `z` as an invalid signature.
+        let level = match parameter_set {
+            MlDsaParameterSet::MlDsa44 => x1_mldsa_verify::Level::MlDsa44,
+            MlDsaParameterSet::MlDsa65 => x1_mldsa_verify::Level::MlDsa65,
+            MlDsaParameterSet::MlDsa87 => x1_mldsa_verify::Level::MlDsa87,
+        };
+        let verified =
+            x1_mldsa_verify::verify(level, public_key, message, context, signature).is_ok();
+        Ok(if verified {
+            MLDSA_SUCCESS
+        } else {
+            MlDsaVerifyError::InvalidSignature.into()
+        })
     }
 );
 
@@ -3346,6 +3480,390 @@ mod tests {
         aligned::<u32>();
         aligned::<u64>();
         aligned::<u128>();
+    }
+
+    /// Signs `message` with a deterministic ML-DSA key and returns
+    /// `(public_key, signature)`.
+    fn mldsa_sign(
+        parameter_set: x1_mldsa_program::MlDsaParameterSet,
+        message: &[u8],
+        context: &[u8],
+    ) -> (Vec<u8>, Vec<u8>) {
+        use ml_dsa::{KeyExport, MlDsaParams, SigningKey};
+        fn sign<P: MlDsaParams>(message: &[u8], context: &[u8]) -> (Vec<u8>, Vec<u8>) {
+            let signing_key = SigningKey::<P>::from_seed(&[9u8; 32].into());
+            let public_key = signing_key.as_ref().to_bytes().to_vec();
+            let signature = signing_key
+                .expanded_key()
+                .sign_deterministic(message, context)
+                .unwrap()
+                .encode()
+                .to_vec();
+            (public_key, signature)
+        }
+        match parameter_set {
+            x1_mldsa_program::MlDsaParameterSet::MlDsa44 => {
+                sign::<ml_dsa::MlDsa44>(message, context)
+            }
+            x1_mldsa_program::MlDsaParameterSet::MlDsa65 => {
+                sign::<ml_dsa::MlDsa65>(message, context)
+            }
+            x1_mldsa_program::MlDsaParameterSet::MlDsa87 => {
+                sign::<ml_dsa::MlDsa87>(message, context)
+            }
+        }
+    }
+
+    /// Runs `sol_mldsa_verify` with the inputs mapped at separate VM addresses
+    /// (the public key in its own region, as if it were account data). Returns
+    /// the syscall result and the compute units consumed.
+    fn run_mldsa_verify(
+        params: x1_mldsa_program::syscall::SolMlDsaVerifyParams,
+        signature: &[u8],
+        public_key: &[u8],
+        message: &[u8],
+        context: &[u8],
+        compute_budget: u64,
+    ) -> (Result<u64, Box<dyn std::error::Error>>, u64) {
+        run_mldsa_verify_with_gate(
+            params,
+            signature,
+            public_key,
+            message,
+            context,
+            compute_budget,
+            true,
+        )
+    }
+
+    /// [`run_mldsa_verify`] with `enable_mldsa_87` in the given state.
+    fn run_mldsa_verify_with_gate(
+        params: x1_mldsa_program::syscall::SolMlDsaVerifyParams,
+        signature: &[u8],
+        public_key: &[u8],
+        message: &[u8],
+        context: &[u8],
+        compute_budget: u64,
+        enable_mldsa_87: bool,
+    ) -> (Result<u64, Box<dyn std::error::Error>>, u64) {
+        let config = Config::default();
+        let feature_set = SVMFeatureSet {
+            enable_mldsa_87,
+            ..SVMFeatureSet::default()
+        };
+        let feature_set = &feature_set;
+        prepare_mock_with_feature_set!(invoke_context, program_id, bpf_loader::id(), feature_set);
+        let params = [params];
+        let memory_mapping = unsafe {
+            MemoryMapping::new(
+                vec![
+                    MemoryRegion::new(bytes_of_slice(&params), 0x100000000),
+                    MemoryRegion::new(&raw const *signature, 0x200000000),
+                    MemoryRegion::new(&raw const *public_key, 0x300000000),
+                    MemoryRegion::new(&raw const *message, 0x400000000),
+                    MemoryRegion::new(&raw const *context, 0x500000000),
+                ],
+                &config,
+                SBPFVersion::V3,
+            )
+            .unwrap()
+        };
+        invoke_context
+            .memory_contexts
+            .mock_set_mapping_abi_v1(memory_mapping);
+        invoke_context
+            .compute_meter
+            .mock_set_remaining(compute_budget);
+        let result = SyscallMlDsaVerify::rust(&mut invoke_context, 0x100000000, 0, 0, 0, 0);
+        let consumed = compute_budget.saturating_sub(
+            solana_sbpf::vm::ContextObject::get_remaining(&invoke_context),
+        );
+        (result, consumed)
+    }
+
+    fn mldsa_params(
+        parameter_set: u64,
+        signature_len: usize,
+        public_key_len: usize,
+        message_len: usize,
+        context_len: usize,
+    ) -> x1_mldsa_program::syscall::SolMlDsaVerifyParams {
+        x1_mldsa_program::syscall::SolMlDsaVerifyParams {
+            signature_addr: 0x200000000,
+            signature_len: signature_len as u64,
+            pubkey_addr: 0x300000000,
+            pubkey_len: public_key_len as u64,
+            message_addr: 0x400000000,
+            message_len: message_len as u64,
+            context_addr: 0x500000000,
+            context_len: context_len as u64,
+            parameter_set,
+        }
+    }
+
+    #[test]
+    fn test_syscall_mldsa_verify() {
+        use x1_mldsa_program::{MlDsaParameterSet, syscall::MlDsaVerifyError};
+        let message = [0x5a; 32];
+        for parameter_set in MlDsaParameterSet::ALL {
+            for context in [&b""[..], &b"x1-ctx"[..]] {
+                let (public_key, signature) = mldsa_sign(parameter_set, &message, context);
+                let params = mldsa_params(
+                    parameter_set as u64,
+                    signature.len(),
+                    public_key.len(),
+                    message.len(),
+                    context.len(),
+                );
+                let expected_cost = x1_mldsa_program::syscall::mldsa_verify_syscall_cost(
+                    message.len() as u64,
+                    context.len() as u64,
+                ) + if parameter_set == MlDsaParameterSet::MlDsa87 {
+                    x1_mldsa_program::syscall::MLDSA_VERIFY_SYSCALL_87_EXTRA_COST
+                } else {
+                    0
+                };
+                // Valid.
+                let (result, consumed) =
+                    run_mldsa_verify(params, &signature, &public_key, &message, context, 100_000);
+                assert_eq!(result.unwrap(), 0, "{parameter_set:?}");
+                assert_eq!(consumed, expected_cost);
+
+                // Wrong message, wrong context, tampered signature.
+                let mut other = message;
+                other[0] ^= 1;
+                let (result, consumed) =
+                    run_mldsa_verify(params, &signature, &public_key, &other, context, 100_000);
+                assert_eq!(result.unwrap(), MlDsaVerifyError::InvalidSignature as u64);
+                assert_eq!(consumed, expected_cost);
+                let other_context = b"other!";
+                let (result, _) = run_mldsa_verify(
+                    params,
+                    &signature,
+                    &public_key,
+                    &message,
+                    if context.is_empty() {
+                        &other_context[..0]
+                    } else {
+                        &other_context[..]
+                    },
+                    100_000,
+                );
+                if !context.is_empty() {
+                    assert_eq!(result.unwrap(), MlDsaVerifyError::InvalidSignature as u64);
+                } else {
+                    assert_eq!(result.unwrap(), 0);
+                }
+                let mut tampered = signature.clone();
+                tampered[10] ^= 0x40;
+                let (result, _) =
+                    run_mldsa_verify(params, &tampered, &public_key, &message, context, 100_000);
+                assert_eq!(result.unwrap(), MlDsaVerifyError::InvalidSignature as u64);
+            }
+        }
+    }
+
+    /// `sol_mldsa_verify` with the params struct at a misaligned address.
+    /// Loaders that check alignment reject it; `bpf_loader_deprecated` (no
+    /// alignment checks) decodes it without a misaligned typed reference.
+    #[test]
+    fn test_syscall_mldsa_verify_unaligned_params() {
+        use x1_mldsa_program::{MlDsaParameterSet, syscall::SOL_MLDSA_VERIFY_PARAMS_SIZE};
+        let message = [0x33u8; 32];
+        let (public_key, signature) = mldsa_sign(MlDsaParameterSet::MlDsa44, &message, b"");
+        let params = mldsa_params(44, signature.len(), public_key.len(), message.len(), 0);
+        // An 8-byte aligned host buffer; the params start at byte offset 1.
+        let mut backing = [0u64; 10];
+        let bytes = unsafe { std::slice::from_raw_parts_mut(backing.as_mut_ptr() as *mut u8, 80) };
+        bytes[1..1 + SOL_MLDSA_VERIFY_PARAMS_SIZE]
+            .copy_from_slice(unsafe { &*bytes_of_slice(std::slice::from_ref(&params)) });
+        let bytes: *const [u8] = bytes;
+        for (loader, aligned) in [
+            (bpf_loader::id(), true),
+            (bpf_loader_deprecated::id(), false),
+        ] {
+            let config = Config::default();
+            prepare_mockup!(invoke_context, program_id, loader);
+            assert_eq!(invoke_context.get_check_aligned(), aligned);
+            let memory_mapping = unsafe {
+                MemoryMapping::new(
+                    vec![
+                        MemoryRegion::new(bytes, 0x100000000),
+                        MemoryRegion::new(&raw const *signature.as_slice(), 0x200000000),
+                        MemoryRegion::new(&raw const *public_key.as_slice(), 0x300000000),
+                        MemoryRegion::new(&raw const message, 0x400000000),
+                    ],
+                    &config,
+                    SBPFVersion::V3,
+                )
+                .unwrap()
+            };
+            invoke_context
+                .memory_contexts
+                .mock_set_mapping_abi_v1(memory_mapping);
+            invoke_context.compute_meter.mock_set_remaining(100_000);
+            let result = SyscallMlDsaVerify::rust(&mut invoke_context, 0x100000001, 0, 0, 0, 0);
+            if aligned {
+                assert_matches!(
+                    result.unwrap_err().downcast_ref::<MemoryTranslationError>(),
+                    Some(MemoryTranslationError::UnalignedPointer)
+                );
+            } else {
+                assert_eq!(result.unwrap(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn test_syscall_mldsa_verify_errors() {
+        use x1_mldsa_program::{MlDsaParameterSet, syscall::MlDsaVerifyError};
+        let message = [1u8; 32];
+        let (public_key, signature) = mldsa_sign(MlDsaParameterSet::MlDsa44, &message, b"");
+        let context = [0u8; 256];
+        let run = |params| {
+            run_mldsa_verify(params, &signature, &public_key, &message, &context, 100_000)
+                .0
+                .unwrap()
+        };
+        assert_eq!(
+            run(mldsa_params(43, 2420, 1312, 32, 0)),
+            MlDsaVerifyError::InvalidParameterSet as u64
+        );
+        assert_eq!(
+            run(mldsa_params(44 + 256, 2420, 1312, 32, 0)),
+            MlDsaVerifyError::InvalidParameterSet as u64
+        );
+        // ML-DSA-65 parameters with ML-DSA-44 sizes.
+        assert_eq!(
+            run(mldsa_params(65, 2420, 1312, 32, 0)),
+            MlDsaVerifyError::InvalidSignatureLength as u64
+        );
+        assert_eq!(
+            run(mldsa_params(44, 2419, 1312, 32, 0)),
+            MlDsaVerifyError::InvalidSignatureLength as u64
+        );
+        assert_eq!(
+            run(mldsa_params(44, 2420, 1311, 32, 0)),
+            MlDsaVerifyError::InvalidPublicKeyLength as u64
+        );
+        assert_eq!(
+            run(mldsa_params(44, 2420, 1312, 32, 256)),
+            MlDsaVerifyError::ContextTooLong as u64
+        );
+
+        // Bad pointers abort the program (access violation), not a return code.
+        let mut params = mldsa_params(44, 2420, 1312, 32, 0);
+        params.pubkey_addr -= 1;
+        let (result, _) = run_mldsa_verify(params, &signature, &public_key, &message, b"", 100_000);
+        assert_access_violation!(result, 0x300000000 - 1, 1312);
+        let mut params = mldsa_params(44, 2420, 1312, 33, 0);
+        params.message_len = 33;
+        let (result, _) = run_mldsa_verify(params, &signature, &public_key, &message, b"", 100_000);
+        assert_access_violation!(result, 0x400000000, 33);
+        // Params pointer out of bounds.
+        let config = Config::default();
+        prepare_mockup!(invoke_context, program_id, bpf_loader::id());
+        let memory_mapping =
+            unsafe { MemoryMapping::new(vec![], &config, SBPFVersion::V3) }.unwrap();
+        invoke_context
+            .memory_contexts
+            .mock_set_mapping_abi_v1(memory_mapping);
+        invoke_context.compute_meter.mock_set_remaining(100_000);
+        assert!(SyscallMlDsaVerify::rust(&mut invoke_context, 0x100000000, 0, 0, 0, 0).is_err());
+
+        // Not enough compute units: fails before verifying.
+        let params = mldsa_params(44, 2420, 1312, 32, 0);
+        let (result, _) =
+            run_mldsa_verify(params, &signature, &public_key, &message, b"", 14_400 - 1);
+        assert!(result.is_err());
+        let (result, _) = run_mldsa_verify(params, &signature, &public_key, &message, b"", 14_400);
+        assert!(result.is_err(), "the 16-CU byte cost must also be paid");
+        let (result, consumed) =
+            run_mldsa_verify(params, &signature, &public_key, &message, b"", 14_416);
+        assert_eq!(result.unwrap(), 0);
+        assert_eq!(consumed, 14_416);
+    }
+
+    /// X1 `enable_mldsa_87`: level 87 returns `InvalidParameterSet` (after
+    /// the base and variable cost only) until the gate is active; then it
+    /// verifies and costs 38,400 + variable CU. 44 / 65 are not gated.
+    #[test]
+    fn test_syscall_mldsa_verify_87_gate() {
+        use x1_mldsa_program::{MlDsaParameterSet, syscall::MlDsaVerifyError};
+        let message = [0x5a; 32];
+        let variable = message.len() as u64 / 2;
+        for parameter_set in MlDsaParameterSet::ALL {
+            let (public_key, signature) = mldsa_sign(parameter_set, &message, b"");
+            let params = mldsa_params(
+                parameter_set as u64,
+                signature.len(),
+                public_key.len(),
+                message.len(),
+                0,
+            );
+            for gate in [false, true] {
+                let (result, consumed) = run_mldsa_verify_with_gate(
+                    params,
+                    &signature,
+                    &public_key,
+                    &message,
+                    b"",
+                    100_000,
+                    gate,
+                );
+                let is_87 = parameter_set == MlDsaParameterSet::MlDsa87;
+                if is_87 && !gate {
+                    assert_eq!(
+                        result.unwrap(),
+                        MlDsaVerifyError::InvalidParameterSet as u64
+                    );
+                    assert_eq!(consumed, 14_400 + variable);
+                } else {
+                    assert_eq!(result.unwrap(), 0, "{parameter_set:?} gate {gate}");
+                    let base = if is_87 { 38_400 } else { 14_400 };
+                    assert_eq!(consumed, base + variable);
+                }
+            }
+        }
+        // Not enough compute units for the ML-DSA-87 extra: the program
+        // aborts, nothing is verified.
+        let (public_key, signature) = mldsa_sign(MlDsaParameterSet::MlDsa87, &message, b"");
+        let params = mldsa_params(87, signature.len(), public_key.len(), message.len(), 0);
+        let (result, _) = run_mldsa_verify_with_gate(
+            params,
+            &signature,
+            &public_key,
+            &message,
+            b"",
+            14_400 + variable + 23_999,
+            true,
+        );
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_syscall_mldsa_verify_feature_gate() {
+        use solana_sbpf::program::BuiltinProgram;
+        let lookup = |enabled: bool| {
+            let feature_set = SVMFeatureSet {
+                enable_mldsa_verify_syscall: enabled,
+                ..SVMFeatureSet::all_enabled()
+            };
+            let environment = create_program_runtime_environment(
+                &feature_set,
+                &SVMTransactionExecutionBudget::default(),
+                true,
+                false,
+            )
+            .unwrap();
+            let loader: &BuiltinProgram<InvokeContext> = &environment;
+            loader
+                .get_function_registry()
+                .lookup_by_name(b"sol_mldsa_verify")
+                .is_some()
+        };
+        assert!(lookup(true));
+        assert!(!lookup(false));
     }
 
     #[test]

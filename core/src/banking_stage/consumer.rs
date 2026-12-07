@@ -514,7 +514,7 @@ impl Consumer {
     /// Reject a transaction that is riding the vote fee exemption while not being a
     /// genuine vote submission (Vote, VoteSwitch, TowerSync, ...).
     ///
-    /// A transaction is only rejected when it would be charged a zero fee *because*
+    /// A transaction is only rejected when its compute-unit fee is waived *because*
     /// it qualifies for the vote exemption (`is_vote_fee_exempt`) yet contains a
     /// non-submission vote-program instruction (Withdraw, Authorize,
     /// UpdateCommission, InitializeAccount, ...). If the transaction instead pays a
@@ -605,8 +605,11 @@ impl Consumer {
     /// on votes reaching this lane.
     ///
     /// The predicate is [`solana_fee::is_vote_fee_exempt`] — the same check the
-    /// fee calculator uses to zero a vote's fee, so this matches exactly the
-    /// transactions that pay no fee, and nothing else. Vote-program
+    /// fee calculator uses to waive a vote's compute-unit and prioritization
+    /// fee, so this matches exactly the transactions riding the vote fee
+    /// exemption, and nothing else. (Such a transaction pays no fee unless it is
+    /// a v1 transaction over 4096 bytes, which pays the `enable_tx_v1_8k` size
+    /// surcharge; it is still exempt and still filtered here.) Vote-program
     /// administration (`Withdraw`, `Authorize`, `UpdateCommission`, …) pays a
     /// normal fee and is unaffected.
     ///
@@ -640,10 +643,11 @@ impl Consumer {
     ) -> Result<(), TransactionError> {
         let fee_payer = transaction.fee_payer();
         let transaction_configuration = transaction.transaction_configuration(&bank.feature_set)?;
-        let fee = solana_fee::calculate_fee(
+        let fee = solana_fee::calculate_fee_with_compute_unit_limit(
             transaction,
             bank.fee_structure().lamports_per_signature,
             transaction_configuration.priority_fee_lamports,
+            Some(transaction_configuration.compute_unit_limit),
             FeeFeatures::from(bank.feature_set.as_ref()),
         );
         let (mut fee_payer_account, _slot) = bank
@@ -768,6 +772,12 @@ mod tests {
             validate_fee_vote_transaction_instructions: true,
             enforce_minimum_transaction_fee: false,
             require_vote_submission_for_fee_exemption: false,
+            enable_mldsa_accounts: false,
+            enable_mldsa_fee_model: false,
+            enable_mldsa_precompile: false,
+            enable_mldsa_87: false,
+            enable_tx_v1_8k: false,
+            enable_tx_v1: false,
         };
         // Opcode gate active: only genuine submissions are fee-exempt; everything
         // else pays a normal fee.
@@ -923,7 +933,7 @@ mod tests {
     fn test_reject_vote_fee_exempt() {
         // The non-vote-lane filter drops EVERY fee-exempt vote — even a genuine,
         // fully-staked submission — because genuine votes belong on the
-        // vote-buffer lane. It rejects exactly the set that pays no fee, and
+        // vote-buffer lane. It rejects exactly the vote-fee-exempt set, and
         // leaves fee-paying vote-program administration alone.
         use {
             solana_vote::vote_transaction,
@@ -936,6 +946,12 @@ mod tests {
             validate_fee_vote_transaction_instructions: true,
             enforce_minimum_transaction_fee: true,
             require_vote_submission_for_fee_exemption: true,
+            enable_mldsa_accounts: false,
+            enable_mldsa_fee_model: false,
+            enable_mldsa_precompile: false,
+            enable_mldsa_87: false,
+            enable_tx_v1_8k: false,
+            enable_tx_v1: false,
         };
         // Legacy: submission-opcode gate inactive, so any single vote-program
         // instruction (including Withdraw) rides the exemption.

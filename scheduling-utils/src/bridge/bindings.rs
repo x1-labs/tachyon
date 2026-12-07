@@ -153,7 +153,7 @@ where
 
         let ptr = self
             .allocator
-            .allocate(tx.len().try_into().expect("4096 fits in u32"))
+            .allocate(tx.len().try_into().expect("8192 fits in u32"))
             .ok_or(TransactionInsertError::Allocate)?;
         // SAFETY:
         // - We own this pointer exclusively.
@@ -166,7 +166,13 @@ where
         let tx = unsafe { TransactionPtr::from_raw_parts(ptr, tx.len()) };
 
         // Sanitize the transaction, drop it immediately if it fails sanitization.
-        match SanitizedTransactionView::try_new_sanitized(tx, true) {
+        match SanitizedTransactionView::try_new_sanitized_with_max_v1_size(
+            tx,
+            true,
+            // Outer bound only: the validator re-sanitizes against its live
+            // feature set (4096 bytes for v1 until `enable_tx_v1_8k`).
+            agave_feature_set::enable_tx_v1_8k::MAX_TRANSACTION_SIZE,
+        ) {
             Ok(tx) => {
                 let key = self.state.insert(TransactionState {
                     dead: false,
@@ -256,7 +262,13 @@ where
             };
 
             // Sanitize the transaction, drop it immediately if it fails sanitization.
-            let Ok(tx) = SanitizedTransactionView::try_new_sanitized(tx, true) else {
+            let Ok(tx) = SanitizedTransactionView::try_new_sanitized_with_max_v1_size(
+                tx,
+                true,
+                // Outer bound only: the validator re-sanitizes against its live
+                // feature set (4096 bytes for v1 until `enable_tx_v1_8k`).
+                agave_feature_set::enable_tx_v1_8k::MAX_TRANSACTION_SIZE,
+            ) else {
                 // SAFETY:
                 // - We own `tx` exclusively.
                 // - The previous `TransactionPtr` has been dropped by `try_new_sanitized`.

@@ -14,6 +14,24 @@ pub const SECP256K1_VERIFY_COST: u64 = COMPUTE_UNIT_TO_US_RATIO * 223;
 pub const ED25519_VERIFY_STRICT_COST: u64 = COMPUTE_UNIT_TO_US_RATIO * 80;
 /// Number of compute units for one secp256r1 signature verification.
 pub const SECP256R1_VERIFY_COST: u64 = COMPUTE_UNIT_TO_US_RATIO * 160;
+/// Number of compute units for one ML-DSA-44 or ML-DSA-65 (FIPS 204)
+/// signature verification, and for every ML-DSA signature while
+/// `enable_mldsa_87` is inactive.
+///
+/// Originally one flat price sized for ML-DSA-87 with the RustCrypto backend
+/// (ed25519 ~40us, ML-DSA-44 ~96us, ML-DSA-87 ~237us per signature; ML-DSA-87
+/// ~6x ed25519 at 80 units, so 480 units). It is kept as the ML-DSA-44 anchor:
+/// with the AWS-LC backend ML-DSA-44 measures ~26us, so the price stays well
+/// above the cost. With `enable_mldsa_87` active, ML-DSA-87 records cost
+/// [`MLDSA_87_VERIFY_COST`] instead (see `docs/mldsa/mldsa-87.md`).
+pub const MLDSA_VERIFY_COST: u64 = COMPUTE_UNIT_TO_US_RATIO * 480;
+/// Number of compute units for one ML-DSA-87 signature verification once
+/// `enable_mldsa_87` is active (38,400; `MLDSA_VERIFY_COST` stays the price of
+/// ML-DSA-44 / ML-DSA-65). Defined in one place,
+/// `x1_mldsa_program::MLDSA_87_VERIFY_COMPUTE_UNITS`, shared with the fee model.
+pub const MLDSA_87_VERIFY_COST: u64 = x1_mldsa_program::MLDSA_87_VERIFY_COMPUTE_UNITS;
+/// Extra compute units of an ML-DSA-87 signature over [`MLDSA_VERIFY_COST`].
+pub const MLDSA_87_EXTRA_COST: u64 = MLDSA_87_VERIFY_COST - MLDSA_VERIFY_COST;
 /// Number of compute units for one write lock
 pub const WRITE_LOCK_UNITS: u64 = COMPUTE_UNIT_TO_US_RATIO * 10;
 /// Number of data bytes per compute units
@@ -39,6 +57,24 @@ pub const MAX_VOTE_UNITS: u64 = 36_000_000;
 /// The maximum allowed size, in bytes, that accounts data can grow, per block.
 /// This can also be thought of as the maximum size of new allocations per block.
 pub const MAX_BLOCK_ACCOUNTS_DATA_SIZE_DELTA: u64 = 100_000_000;
+
+/// enable_tx_v1_8k: maximum total wire size, in bytes, of the transactions in
+/// one block (the sum of every transaction's serialized size; see
+/// [`crate::transaction_cost::transaction_wire_size`]).
+///
+/// A slot holds at most `MAX_DATA_SHREDS_PER_SLOT` (32,768) data shreds. A
+/// chained Merkle data shred in a 32:32 erasure batch carries 963 bytes of
+/// payload (899 in the retransmitter-signed last batch), so a slot carries at
+/// most ~31.5 MB of serialized entries. Blocks are otherwise bounded only in
+/// compute units, and 8 KiB v1 transactions are cheap per byte, so without a
+/// byte budget a leader could pack a block whose entries do not fit in a slot.
+///
+/// 16 MiB is ~53% of that ceiling. The remaining ~14.7 MB covers entry framing
+/// (48 bytes per entry plus an 8-byte transaction count), the slot's ticks and
+/// the padding of partially filled erasure batches at broadcast boundaries.
+/// It still admits 2,048 maximal 8,192-byte transactions, or ~13,600 maximal
+/// 1,232-byte ones, per block. Only enforced once `enable_tx_v1_8k` is active.
+pub const MAX_BLOCK_TX_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Return the block limits that will be used upon activation of SIMD-0286.
 pub const fn simd_0286_block_limit() -> u64 {

@@ -83,6 +83,17 @@ pub trait SerializableTransaction: Serialize {
     fn get_signature(&self) -> &Signature;
     fn get_recent_blockhash(&self) -> &Hash;
     fn uses_durable_nonce(&self) -> bool;
+    /// Serialize to the transaction wire format accepted by
+    /// `sendTransaction` / `simulateTransaction`.
+    ///
+    /// The default uses `bincode`, which matches the wire format of legacy and
+    /// v0 transactions. v1 (SIMD-0385) transactions put the message *before*
+    /// the signatures; only the `wincode` implementation of
+    /// `VersionedTransaction` knows that, so `VersionedTransaction` overrides
+    /// this.
+    fn serialize_to_wire(&self) -> Result<Vec<u8>, String> {
+        bincode::serialize(self).map_err(|e| e.to_string())
+    }
 }
 impl SerializableTransaction for Transaction {
     fn get_signature(&self) -> &Signature {
@@ -104,6 +115,9 @@ impl SerializableTransaction for VersionedTransaction {
     }
     fn uses_durable_nonce(&self) -> bool {
         self.uses_durable_nonce()
+    }
+    fn serialize_to_wire(&self) -> Result<Vec<u8>, String> {
+        wincode::serialize(self).map_err(|e| e.to_string())
     }
 }
 
@@ -3805,6 +3819,53 @@ mod tests {
         std::{io, thread},
         test_case::test_case,
     };
+
+    #[test]
+    fn test_serialize_to_wire_v1_transaction() {
+        let payer = Keypair::new();
+        let ix = solana_instruction::Instruction::new_with_bytes(
+            Pubkey::new_unique(),
+            &[7u8; 2_000],
+            vec![],
+        );
+        let message = solana_message::v1::Message::try_compile(
+            &payer.pubkey(),
+            std::slice::from_ref(&ix),
+            Hash::new_unique(),
+        )
+        .unwrap();
+        let tx =
+            VersionedTransaction::try_new(solana_message::VersionedMessage::V1(message), &[&payer])
+                .unwrap();
+
+        // v1 wire format: message (starting with V1_PREFIX) then signatures.
+        let wire = tx.serialize_to_wire().unwrap();
+        assert_eq!(wire[0], solana_message::v1::V1_PREFIX);
+        assert_eq!(wire, wincode::serialize(&tx).unwrap());
+        let decoded: VersionedTransaction = wincode::deserialize(&wire).unwrap();
+        assert_eq!(decoded, tx);
+        // The serde/bincode encoding of a v1 transaction puts the signatures
+        // first, which validators cannot deserialize.
+        let bincode_wire = bincode::serialize(&tx).unwrap();
+        assert_ne!(bincode_wire, wire);
+        assert!(wincode::deserialize::<VersionedTransaction>(&bincode_wire).is_err());
+
+        // Legacy transactions keep the bincode encoding (identical to wincode).
+        let legacy = Transaction::new(
+            &[&payer],
+            LegacyMessage::new(&[ix], Some(&payer.pubkey())),
+            Hash::new_unique(),
+        );
+        assert_eq!(
+            legacy.serialize_to_wire().unwrap(),
+            bincode::serialize(&legacy).unwrap()
+        );
+        let legacy = VersionedTransaction::from(legacy);
+        assert_eq!(
+            legacy.serialize_to_wire().unwrap(),
+            bincode::serialize(&legacy).unwrap()
+        );
+    }
 
     #[test]
     fn test_send() {

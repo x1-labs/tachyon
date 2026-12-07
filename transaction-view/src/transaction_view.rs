@@ -39,11 +39,33 @@ impl<D: TransactionData> TransactionView<false, D> {
     }
 
     /// Sanitizes the transaction view, returning a sanitized view on success.
+    ///
+    /// v1 transactions are limited to `solana_message::v1::MAX_TRANSACTION_SIZE`
+    /// (4096 bytes); use [`Self::sanitize_with_max_v1_size`] to apply a
+    /// feature-dependent limit instead.
     pub fn sanitize(
         self,
         enable_instruction_accounts_limit: bool,
     ) -> Result<SanitizedTransactionView<D>> {
-        sanitize(&self, enable_instruction_accounts_limit)?;
+        self.sanitize_with_max_v1_size(
+            enable_instruction_accounts_limit,
+            solana_message::v1::MAX_TRANSACTION_SIZE,
+        )
+    }
+
+    /// Sanitizes the transaction view, allowing v1 transactions of up to
+    /// `max_v1_transaction_size` bytes. Legacy and v0 transactions are always
+    /// limited to `PACKET_DATA_SIZE`.
+    pub fn sanitize_with_max_v1_size(
+        self,
+        enable_instruction_accounts_limit: bool,
+        max_v1_transaction_size: usize,
+    ) -> Result<SanitizedTransactionView<D>> {
+        sanitize(
+            &self,
+            enable_instruction_accounts_limit,
+            max_v1_transaction_size,
+        )?;
         Ok(SanitizedTransactionView {
             data: self.data,
             frame: self.frame,
@@ -53,9 +75,25 @@ impl<D: TransactionData> TransactionView<false, D> {
 
 impl<D: TransactionData> TransactionView<true, D> {
     /// Creates a new `TransactionView`, running sanitization checks.
+    /// v1 transactions are limited to `solana_message::v1::MAX_TRANSACTION_SIZE`
+    /// (4096 bytes); see [`Self::try_new_sanitized_with_max_v1_size`].
     pub fn try_new_sanitized(data: D, enable_instruction_accounts_limit: bool) -> Result<Self> {
         let unsanitized_view = TransactionView::try_new_unsanitized(data)?;
         unsanitized_view.sanitize(enable_instruction_accounts_limit)
+    }
+
+    /// Creates a new `TransactionView`, running sanitization checks with a
+    /// caller-provided v1 size limit (e.g. 8192 bytes once `enable_tx_v1_8k`
+    /// is active). Legacy and v0 transactions are always limited to
+    /// `PACKET_DATA_SIZE`.
+    pub fn try_new_sanitized_with_max_v1_size(
+        data: D,
+        enable_instruction_accounts_limit: bool,
+        max_v1_transaction_size: usize,
+    ) -> Result<Self> {
+        let unsanitized_view = TransactionView::try_new_unsanitized(data)?;
+        unsanitized_view
+            .sanitize_with_max_v1_size(enable_instruction_accounts_limit, max_v1_transaction_size)
     }
 }
 

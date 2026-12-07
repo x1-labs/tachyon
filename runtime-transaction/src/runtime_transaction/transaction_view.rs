@@ -127,6 +127,13 @@ where
         signature_details,
         versioned_transaction_config,
         instruction_data_len,
+        num_mldsa_instruction_signatures: precompile_signature_details
+            .num_mldsa_instruction_signatures,
+        num_mldsa_account_signatures: precompile_signature_details.num_mldsa_account_signatures,
+        num_mldsa_87_instruction_signatures: precompile_signature_details
+            .num_mldsa_87_instruction_signatures,
+        num_mldsa_87_account_signatures: precompile_signature_details
+            .num_mldsa_87_account_signatures,
     })
 }
 
@@ -319,6 +326,55 @@ mod tests {
 
         assert_eq!(hash, *dynamic_runtime_transaction.message_hash());
         assert!(!dynamic_runtime_transaction.is_simple_vote_transaction());
+    }
+
+    #[test]
+    fn test_mldsa_signature_count() {
+        use {
+            crate::transaction_meta::TransactionMeta, solana_instruction::Instruction,
+            solana_signer::Signer, solana_transaction::Transaction,
+        };
+        let payer = Keypair::new();
+        let instructions = [
+            Instruction::new_with_bytes(x1_mldsa_program::id(), &[3, 0], vec![]),
+            Instruction::new_with_bytes(solana_sdk_ids::ed25519_program::id(), &[1, 0], vec![]),
+            Instruction::new_with_bytes(x1_mldsa_program::id(), &[2, 0], vec![]),
+        ];
+        let transaction = VersionedTransaction::from(Transaction::new_signed_with_payer(
+            &instructions,
+            Some(&payer.pubkey()),
+            &[&payer],
+            Hash::new_unique(),
+        ));
+        let bytes = wincode::serialize(&transaction).unwrap();
+        let transaction_view =
+            SanitizedTransactionView::try_new_sanitized(&bytes[..], true).unwrap();
+        let static_runtime_transaction =
+            RuntimeTransaction::<SanitizedTransactionView<_>>::try_new(
+                transaction_view,
+                MessageHash::Compute,
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            static_runtime_transaction.num_mldsa_instruction_signatures(),
+            5
+        );
+        let signature_details = static_runtime_transaction.signature_details();
+        assert_eq!(signature_details.num_ed25519_instruction_signatures(), 1);
+        assert_eq!(signature_details.num_secp256r1_instruction_signatures(), 0);
+
+        let dynamic_runtime_transaction =
+            RuntimeTransaction::<ResolvedTransactionView<_>>::try_new(
+                static_runtime_transaction,
+                None,
+                &ReservedAccountKeys::empty_key_set(),
+            )
+            .unwrap();
+        assert_eq!(
+            dynamic_runtime_transaction.num_mldsa_instruction_signatures(),
+            5
+        );
     }
 
     #[test]

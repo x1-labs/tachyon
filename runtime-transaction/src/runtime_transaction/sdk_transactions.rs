@@ -87,6 +87,14 @@ impl RuntimeTransaction<SanitizedVersionedTransaction> {
                 signature_details,
                 versioned_transaction_config,
                 instruction_data_len,
+                num_mldsa_instruction_signatures: precompile_signature_details
+                    .num_mldsa_instruction_signatures,
+                num_mldsa_account_signatures: precompile_signature_details
+                    .num_mldsa_account_signatures,
+                num_mldsa_87_instruction_signatures: precompile_signature_details
+                    .num_mldsa_87_instruction_signatures,
+                num_mldsa_87_account_signatures: precompile_signature_details
+                    .num_mldsa_87_account_signatures,
             },
         })
     }
@@ -212,6 +220,33 @@ mod tests {
         solana_system_interface::instruction as system_instruction,
         solana_transaction::{Transaction, versioned::VersionedTransaction},
     };
+
+    #[test]
+    fn test_mldsa_signature_count() {
+        let payer = Keypair::new();
+        let instructions = [
+            Instruction::new_with_bytes(x1_mldsa_program::id(), &[1, 0], vec![]),
+            Instruction::new_with_bytes(x1_mldsa_program::id(), &[4, 0], vec![]),
+            system_instruction::transfer(&payer.pubkey(), &Pubkey::new_unique(), 1),
+        ];
+        let transaction = VersionedTransaction::from(Transaction::new_signed_with_payer(
+            &instructions,
+            Some(&payer.pubkey()),
+            &[&payer],
+            Hash::new_unique(),
+        ));
+        let runtime_transaction = RuntimeTransaction::<SanitizedVersionedTransaction>::try_from(
+            SanitizedVersionedTransaction::try_from(transaction).unwrap(),
+            MessageHash::Compute,
+            None,
+        )
+        .unwrap();
+        assert_eq!(runtime_transaction.num_mldsa_instruction_signatures(), 5);
+        let signature_details = runtime_transaction.signature_details();
+        assert_eq!(signature_details.num_ed25519_instruction_signatures(), 0);
+        assert_eq!(signature_details.num_secp256k1_instruction_signatures(), 0);
+        assert_eq!(signature_details.num_secp256r1_instruction_signatures(), 0);
+    }
 
     fn vote_sanitized_versioned_transaction() -> SanitizedVersionedTransaction {
         let block_hash = Hash::new_unique();
