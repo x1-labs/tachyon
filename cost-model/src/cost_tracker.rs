@@ -1331,7 +1331,6 @@ mod block_tx_bytes_tests {
         tracker.set_limits(u64::MAX, u64::MAX, u64::MAX, u64::MAX);
         tracker.set_block_tx_bytes_limit(Some(MAX_BLOCK_TX_BYTES));
         let fit = MAX_BLOCK_TX_BYTES / size;
-        assert!((2_200..2_300).contains(&fit), "{fit}");
         for _ in 0..fit {
             tracker.try_add(&cost).unwrap();
         }
@@ -1354,12 +1353,13 @@ mod block_tx_bytes_tests {
             }
         };
         assert_eq!(err, CostTrackerError::WouldExceedBlockMaxLimit);
-        assert!(added < fit, "{added}");
+        // 1,410 transfers (about 10.6 MB) by compute units vs 2,237 by bytes.
+        assert_eq!(added, MAX_BLOCK_UNITS / cost.sum());
+        assert_eq!(added, 1_410);
+        assert_eq!(tracker.block_tx_bytes(), added * size);
+        assert_eq!(tracker.block_tx_bytes(), 10_573_590);
+        assert_eq!(fit, 2_237);
         assert!(tracker.block_tx_bytes() < MAX_BLOCK_TX_BYTES);
-        println!(
-            "ML-DSA-87 transfers per block: {added} by CU ({} bytes), {fit} by bytes",
-            tracker.block_tx_bytes()
-        );
     }
 
     #[test]
