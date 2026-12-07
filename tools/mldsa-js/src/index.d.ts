@@ -7,6 +7,10 @@ export declare const VAULT_PROGRAM_ID: string;
 export declare const SYSTEM_PROGRAM_ID: string;
 export declare const ENABLE_MLDSA_ACCOUNTS_FEATURE: string;
 export declare const ENABLE_MLDSA_FEE_MODEL_FEATURE: string;
+/** `enable_mldsa_87`: required for any ML-DSA-87 object (native tx, precompile, syscall). */
+export declare const ENABLE_MLDSA_87_FEATURE: string;
+/** `enable_tx_v1_8k`: v1 transactions up to 8192 bytes (4096 without it). */
+export declare const ENABLE_TX_V1_8K_FEATURE: string;
 export declare const VAULT_SEED_PREFIX: Uint8Array;
 export declare const NATIVE_ADDRESS_DOMAIN: Uint8Array;
 export declare const VAULT_MESSAGE_DOMAIN: Uint8Array;
@@ -21,7 +25,10 @@ export declare function clusterId(name: string): Uint8Array;
 export declare function clusterName(id: Uint8Array): string | null;
 export declare const KEY_FILE_KIND: 'x1-mldsa-key';
 export declare const V1_PREFIX: 0x81;
+/** v1 limit without `enable_tx_v1_8k`. */
 export declare const MAX_V1_TX_SIZE: 4096;
+/** v1 limit with `enable_tx_v1_8k`; the builders refuse anything larger. */
+export declare const MAX_V1_TX_SIZE_8K: 8192;
 export declare const CURRENT_INSTRUCTION_INDEX: 0xffff;
 export declare const PARAMETER_SETS: Readonly<Record<ParameterSet, { publicKeySize: number; signatureSize: number }>>;
 export declare const VaultActionTag: Readonly<{ Transfer: 1; TransferToken: 2; RotateKey: 3; SetPolicy: 4; Cancel: 6 }>;
@@ -47,6 +54,7 @@ export declare class MlDsaKeypair {
   toKeyFile(): KeyFile;
   sign(message: Uint8Array, context?: Uint8Array, opts?: { hedged?: boolean }): Uint8Array;
   vaultAddress(programId?: Address): ProgramAddress;
+  /** Native account address (ML-DSA-44 or ML-DSA-87 keys; throws for 65). */
   nativeAddress(): string;
 }
 
@@ -66,6 +74,7 @@ export declare function isOnCurve(bytes: Uint8Array): boolean;
 export declare function createProgramAddress(seeds: Uint8Array[], programId: Address): Uint8Array;
 export declare function findProgramAddress(seeds: Uint8Array[], programId: Address): ProgramAddress;
 export declare function vaultPda(p: number, mldsaPubkey: Uint8Array, programId?: Address): ProgramAddress;
+/** p = 44 (1312-byte key) or 87 (2592-byte key); throws otherwise. */
 export declare function nativeAddressWithBump(p: number, mldsaPubkey: Uint8Array, onCurve?: (h: Uint8Array) => boolean): { address: string; bump: number };
 export declare function nativeAddressGrindUnchecked(p: number, mldsaPubkey: Uint8Array, onCurve?: (h: Uint8Array) => boolean): { address: string; bump: number };
 export declare function nativeAddress(p: number, mldsaPubkey: Uint8Array): string;
@@ -153,6 +162,10 @@ export declare function buildVerifyTx(o: {
 export declare function buildHybridTx(o: {
   payer: Uint8Array; keypair: MlDsaKeypair; ed25519Signer: Uint8Array; message: Uint8Array; context?: Uint8Array; recentBlockhash: Address; config?: V1Config;
 }): SignedTx;
+/** Throws if `tx.size` > 8192 (MAX_V1_TX_SIZE_8K); returns `tx`. */
+export declare function checkSize<T extends { size: number }>(tx: T): T;
+/** True if `size` > 4096, i.e. the tx lands only with `enable_tx_v1_8k`. */
+export declare function needsTxV1_8k(size: number): boolean;
 
 export interface TxResult {
   signature: string;
@@ -170,6 +183,8 @@ export declare class Rpc {
   sendWire(wire: Uint8Array, opts?: { skipPreflight?: boolean }): Promise<string>;
   confirm(signature: string, timeoutMs?: number): Promise<TxResult>;
   getAccountData(address: string): Promise<Uint8Array | null>;
+  /** `getFeeForMessage` for a v1 tx (wire bytes or `{ wire }`); null if the blockhash is unknown. */
+  feeForMessage(tx: Uint8Array | { wire: Uint8Array }): Promise<bigint | null>;
 }
 
 export declare function bs58encode(bytes: Uint8Array): string;
@@ -217,8 +232,39 @@ export declare const NATIVE_AUTH_PROGRAM_ID: string;
 export declare const NATIVE_SIGNING_CONTEXT: Uint8Array;
 export declare const NATIVE_DEFAULT_CONFIG: Readonly<V1Config>;
 export declare const NATIVE_SLOT_MAGIC: Uint8Array;
-export declare function nativeSignatureSlot(mldsaSignature: Uint8Array): Uint8Array;
+/** Native account levels: ML-DSA-44 (scheme 1) and ML-DSA-87 (scheme 3). */
+export type NativeParameterSet = 44 | 87;
+export declare const NATIVE_SCHEME_MLDSA_44: 1;
+/** Reserved for ML-DSA-65; rejected. */
+export declare const NATIVE_SCHEME_MLDSA_65_RESERVED: 2;
+export declare const NATIVE_SCHEME_MLDSA_87: 3;
+/** 1 for 44, 3 for 87; throws for 65. */
+export declare function nativeSchemeTag(parameterSet: number): 1 | 3;
+export declare function nativeSchemeParameterSet(scheme: number): NativeParameterSet | null;
+/** 3734 (scheme 1), 7221 (scheme 3), else null. */
+export declare function nativeAuthEntrySize(scheme: number): number | null;
+/** Auth instruction data with a zeroed signature: 3736 bytes (44) / 7223 bytes (87). */
+export declare function nativeAuthData(parameterSet: number, publicKey: Uint8Array, signerIndex?: number): Uint8Array;
+/** `scheme` defaults to 1 (ML-DSA-44); 3 for ML-DSA-87. */
+export declare function nativeSignatureSlot(mldsaSignature: Uint8Array, scheme?: number): Uint8Array;
 export declare function nativeSlotScheme(slot: Uint8Array): number | null;
+export interface ParsedV1Instruction {
+  programIdIndex: number;
+  accounts: number[];
+  data: Uint8Array;
+  /** Offset of `data` inside `messageBytes`. */
+  dataOffset: number;
+}
+export interface ParsedV1Transaction {
+  messageBytes: Uint8Array;
+  numSigners: number;
+  accountKeys: string[];
+  instructions: ParsedV1Instruction[];
+  signatures: Uint8Array[];
+}
+export declare function parseV1Transaction(wire: Uint8Array): ParsedV1Transaction;
+/** Local mirror of the validator's native-signer checks; throws on failure. */
+export declare function verifyNativeTx(wire: Uint8Array): { parameterSet: NativeParameterSet; signerIndex: number };
 export declare function buildNativeTx(o: {
   keypair: MlDsaKeypair; instructions: Instruction[]; recentBlockhash: Address; config?: V1Config; ed25519Signers?: Uint8Array[];
 }): SignedTx;

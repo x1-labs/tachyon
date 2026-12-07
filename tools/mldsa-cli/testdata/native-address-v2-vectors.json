@@ -63,5 +63,69 @@
       "pk_sha256": "6823a226a9e41814feaa8b0d29ed93e62af3cb338812a3ec4a05aacb4a54de2b",
       "seed_hex": "aae20591623fef4f94a8cd6caf9c381bf7fe18c97833199d64320f476a1a6a5d"
     }
+  ],
+  "description_87": "ML-DSA-87 vectors (enable_mldsa_87): same derivation with parameter byte 87 and the 2592-byte ML-DSA-87 public key (KeyGen_internal from the same 32-byte seeds as the ML-DSA-44 vectors): h = sha256(b\"x1-mldsa-account-v2\" || 87 || ml_dsa_87_public_key(seed) || [bump]).",
+  "parameter_set_87": 87,
+  "vectors_87": [
+    {
+      "address": "4vwb4eG8cWiJvdZKrksrgyahG7GAp8rQbd39M4q5teea",
+      "bump": 254,
+      "pk_sha256": "0c2b94406e9c975d9876435bda27174ce60840649dbec942506d13f7552e8d40",
+      "seed_hex": "a75a61c00b0ba9f31cda8596886b400fbdeaf5d46133cd3d14ac95070cb09317"
+    },
+    {
+      "address": "3Z6vh3aDD2mtHcSnRmCMJzezAM3WtpcPjWVzwzrfydLM",
+      "bump": 255,
+      "pk_sha256": "c1cb7b45697ad5cf4427712c735abdbd8bb3c1848c64042886ab5b980efc9a19",
+      "seed_hex": "dc8af85ea46f512ea2398796f4b9131c11025935a37eb6c5f45afb2b897fe7d2"
+    },
+    {
+      "address": "CLC4tNyqxQiKfu44bqTRP1ZhXkzR46ARY3EE3mT7CJQX",
+      "bump": 255,
+      "pk_sha256": "08993843add6ab67d5a9456598ea36711a0e432b3661d09aa24d34be68459d1b",
+      "seed_hex": "8b829abed8296faf1ba3aa623dd3d1c0fbbd8fe409ee3d11c24893e37db38fc5"
+    },
+    {
+      "address": "715rfCAxoSuCQwUZHKLCsCDLvZgxYWtPqcVkDg3XXAey",
+      "bump": 255,
+      "pk_sha256": "6ded4c3fb53e1a01cfd969cada16e566e17cbb25f7671437b143b65b6bfa7281",
+      "seed_hex": "77caf1972b041dd23fddb1aff872649072f3cb5999af7af7a7e1a0c8dc10989f"
+    },
+    {
+      "address": "BTtiM1op6yt4MjoxcJbujNmCZZzQg7QhvRPKn14oZQam",
+      "bump": 252,
+      "pk_sha256": "199f5b34b635962f850fb02bc7894ec1b26b8e581f594d82a16b1f6e1deec52f",
+      "seed_hex": "de37b97b4d458b100159d0c22478ae1b0161a1be645b9be7cb10b9d108b0be00"
+    },
+    {
+      "address": "8LQsckT3EzBndrr4Frf9izYubM1UzeGAa1CHddXwtRr7",
+      "bump": 255,
+      "pk_sha256": "96c0bb738a9938e645c52dca432b49280dd0f0d6dd035a760103485bfe6c2116",
+      "seed_hex": "a94786c6367578dfd767c9fc26405cdc34329d0d13a90f398934aba9d1297e8a"
+    },
+    {
+      "address": "4JcJg5hCUUjY6CVMNbrELVUyY4kbW4fdzCYPP2c37i5d",
+      "bump": 255,
+      "pk_sha256": "c916ca24b7e6d4772345e3b13a411b1fa895b8e32946b1a9b35c0c4cd5b29dec",
+      "seed_hex": "951e71c8a9b2625737ad91400249765f9a0310cae9438f2cae1440e496228ad2"
+    },
+    {
+      "address": "64XZ6WPAz2jAN7o29TUtmLTx9KT5PaonhnCqLhW22sBz",
+      "bump": 255,
+      "pk_sha256": "51a4927320435e28646bb23252bbd2bfc39ae66839dd67fccef97cd8af4112cc",
+      "seed_hex": "b8d1ce049c3fcafcafe9140dba24a280df4abafba44171b4220a809345ea0db8"
+    },
+    {
+      "address": "GtbXgnMGnNBGz1374DwA32ca8TGrYeCtvRTXi1KhLv6x",
+      "bump": 255,
+      "pk_sha256": "d4765bc8a7b90d6a8a983c86ee8c77daabf6c683bc82c9c6e8cc66fdb7ea7997",
+      "seed_hex": "c121c5c61e7f7bdd4b074e25b6a01daa6df33020e46be9eb50cbc3919874ba12"
+    },
+    {
+      "address": "CofdQZaNKKgfw7AZ5PjjRhZAevqgEvXE3cVBdnyKgCCH",
+      "bump": 251,
+      "pk_sha256": "2ada96915104ca113a558b6c5346fd6cd680f9b7e7f1b75d273bfaa687bf9582",
+      "seed_hex": "aae20591623fef4f94a8cd6caf9c381bf7fe18c97833199d64320f476a1a6a5d"
+    }
   ]
 }

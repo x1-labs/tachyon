@@ -58,8 +58,9 @@ pub fn mldsa_public_key_len(parameter_set: u8) -> Option<usize> {
 /// ```
 ///
 /// Off-curve, so no Ed25519 secret key (classical or quantum-recovered) can
-/// ever sign for the address. Native accounts support ML-DSA-44 only, so this
-/// requires `parameter_set == 44` and a 1312-byte key. It fails only for a bad
+/// ever sign for the address. Native accounts support ML-DSA-44 and ML-DSA-87
+/// (ML-DSA-65 is not a native scheme), so this requires `parameter_set` 44
+/// with a 1312-byte key or 87 with a 2592-byte key. It fails only for a bad
 /// input or if all 256 candidates are on the curve (probability ~2^-256).
 pub fn native_address_with_bump(
     parameter_set: u8,
@@ -78,7 +79,7 @@ pub fn native_address(parameter_set: u8, mldsa_pubkey: &[u8]) -> anyhow::Result<
 
 /// The raw v2 grind with **no input validation** (any parameter-set byte, any
 /// key length). Only for cross-implementation vectors and tests: funds sent to
-/// an address derived from a non-ML-DSA-44 key can never be spent.
+/// an address derived from anything but an ML-DSA-44/87 key can never be spent.
 pub fn native_address_grind_unchecked(
     parameter_set: u8,
     mldsa_pubkey: &[u8],
@@ -104,12 +105,26 @@ pub(crate) fn grind_native_address(
     })
 }
 
-fn check_native_key(parameter_set: u8, mldsa_pubkey: &[u8]) -> anyhow::Result<()> {
-    check_44_key("native ML-DSA accounts", parameter_set, mldsa_pubkey)
+/// Native accounts accept ML-DSA-44 (scheme tag 1) and ML-DSA-87 (scheme
+/// tag 3) keys; ML-DSA-65 (tag 2) is reserved and refused.
+pub fn check_native_key(parameter_set: u8, mldsa_pubkey: &[u8]) -> anyhow::Result<()> {
+    let Some(len) = mldsa_public_key_len(parameter_set) else {
+        anyhow::bail!("unknown ML-DSA parameter set {parameter_set}");
+    };
+    anyhow::ensure!(
+        parameter_set == 44 || parameter_set == 87,
+        "native ML-DSA accounts support ML-DSA-44 and ML-DSA-87 keys only (got \
+         ML-DSA-{parameter_set})"
+    );
+    anyhow::ensure!(
+        mldsa_pubkey.len() == len,
+        "ML-DSA-{parameter_set} public key must be {len} bytes, got {}",
+        mldsa_pubkey.len()
+    );
+    Ok(())
 }
 
-/// Both on-chain users of ML-DSA keys here (native accounts and the vault
-/// program) accept ML-DSA-44 only.
+/// The vault program accepts ML-DSA-44 keys only.
 pub fn check_44_key(what: &str, parameter_set: u8, mldsa_pubkey: &[u8]) -> anyhow::Result<()> {
     anyhow::ensure!(
         mldsa_public_key_len(parameter_set).is_some(),
@@ -187,6 +202,38 @@ mod tests {
     }
 
     #[test]
+    fn native_address_87_matches_spec() {
+        let pk = vec![9u8; 2592];
+        let (addr, bump) = native_address_with_bump(87, &pk).unwrap();
+        let expect = sha256(&[b"x1-mldsa-account-v2", &[87u8], &pk, &[bump]]);
+        assert_eq!(addr.to_bytes(), expect);
+        assert!(!addr.is_on_curve());
+        for b in (u16::from(bump) + 1)..=255 {
+            let h = sha256(&[b"x1-mldsa-account-v2", &[87u8], &pk, &[b as u8]]);
+            assert!(Pubkey::new_from_array(h).is_on_curve());
+        }
+        assert_eq!(
+            native_address_grind_unchecked(87, &pk).unwrap(),
+            (addr, bump)
+        );
+    }
+
+    #[test]
+    fn native_address_differs_per_level_for_the_same_seed() {
+        for seed in [[0u8; 32], [3u8; 32], core::array::from_fn(|i| i as u8)] {
+            let k44 = MlDsaKeypair::from_seed(MlDsaParameterSet::MlDsa44, seed);
+            let k87 = MlDsaKeypair::from_seed(MlDsaParameterSet::MlDsa87, seed);
+            let a44 = native_address(44, &k44.public_key()).unwrap();
+            let a87 = native_address(87, &k87.public_key()).unwrap();
+            assert_ne!(a44, a87);
+            assert!(!a87.is_on_curve());
+            // Mixing a key with the wrong parameter-set byte is refused.
+            assert!(native_address(44, &k87.public_key()).is_err());
+            assert!(native_address(87, &k44.public_key()).is_err());
+        }
+    }
+
+    #[test]
     fn native_address_rejects_bad_inputs() {
         for f in [native_address, |p, k: &[u8]| {
             native_address_with_bump(p, k).map(|r| r.0)
@@ -194,9 +241,12 @@ mod tests {
             assert!(f(44, &[9u8; 1311]).is_err());
             assert!(f(44, &[9u8; 1952]).is_err());
             assert!(f(45, &[9u8; 1312]).is_err());
-            // Native accounts are ML-DSA-44 only.
+            // Native accounts are ML-DSA-44 or ML-DSA-87; 65 is not a native scheme.
             assert!(f(65, &[9u8; 1952]).is_err());
-            assert!(f(87, &[9u8; 2592]).is_err());
+            assert!(f(87, &[9u8; 2592]).is_ok());
+            assert!(f(87, &[9u8; 1312]).is_err());
+            assert!(f(87, &[9u8; 2591]).is_err());
+            assert!(f(44, &[9u8; 2592]).is_err());
             assert!(f(44, &[9u8; 1312]).is_ok());
         }
     }
@@ -278,6 +328,52 @@ mod tests {
             saw_below_255 |= bump < 255;
         }
         assert!(saw_below_255);
+    }
+
+    /// ML-DSA-87 vectors (`vectors_87`, same seeds as `vectors`): KeyGen_internal
+    /// from the 32-byte seed, parameter-set byte 87. The JS SDK tests the same file.
+    #[test]
+    fn native_address_v2_shared_vectors_87() {
+        let raw = include_str!("../testdata/native-address-v2-vectors.json");
+        let doc: serde_json::Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(doc["parameter_set_87"], 87);
+        let v44 = doc["vectors"].as_array().unwrap();
+        let v87 = doc["vectors_87"].as_array().unwrap();
+        assert_eq!(v87.len(), v44.len());
+        for (a, v) in v44.iter().zip(v87) {
+            assert_eq!(a["seed_hex"], v["seed_hex"]);
+            assert_ne!(a["address"], v["address"]);
+            assert_eq!(v87_vector(v["seed_hex"].as_str().unwrap()), *v);
+        }
+    }
+
+    /// `{seed_hex, address, bump, pk_sha256}` of the ML-DSA-87 key of `seed_hex`.
+    fn v87_vector(seed_hex: &str) -> serde_json::Value {
+        let seed: [u8; 32] = hex::decode(seed_hex).unwrap().try_into().unwrap();
+        let pk = MlDsaKeypair::from_seed(MlDsaParameterSet::MlDsa87, seed).public_key();
+        assert_eq!(pk.len(), 2592);
+        let (addr, bump) = native_address_with_bump(87, &pk).unwrap();
+        serde_json::json!({
+            "seed_hex": seed_hex,
+            "address": addr.to_string(),
+            "bump": bump,
+            "pk_sha256": hex::encode(sha256(&[&pk])),
+        })
+    }
+
+    /// Prints `vectors_87` for the seeds of `vectors` (run with --ignored --nocapture).
+    #[test]
+    #[ignore]
+    fn print_vectors_87() {
+        let raw = include_str!("../testdata/native-address-v2-vectors.json");
+        let doc: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let out: Vec<_> = doc["vectors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v87_vector(v["seed_hex"].as_str().unwrap()))
+            .collect();
+        println!("VECTORS_87={}", serde_json::Value::from(out));
     }
 
     /// Fixed vectors so the JS SDK (and other agents) can cross-check.

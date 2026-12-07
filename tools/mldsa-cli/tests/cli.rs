@@ -18,37 +18,47 @@ fn keygen(dir: &Path, name: &str, param: &str) -> String {
     let p = dir.join(name).to_str().unwrap().to_string();
     let (ok, out, err) = cli(&["keygen", "--out", &p, "--param", param]);
     assert!(ok, "{err}");
-    if param == "44" {
-        assert!(!out.contains("n/a"), "{out}");
-    } else {
-        assert!(out.contains("vault address:  n/a"), "{out}");
-        assert!(out.contains("native address: n/a"), "{out}");
+    match param {
+        "44" => assert!(!out.contains("n/a"), "{out}"),
+        "87" => {
+            assert!(out.contains("vault address:  n/a"), "{out}");
+            assert!(!out.contains("native address: n/a"), "{out}");
+        }
+        _ => {
+            assert!(out.contains("vault address:  n/a"), "{out}");
+            assert!(out.contains("native address: n/a"), "{out}");
+        }
     }
     p
 }
 
 #[test]
-fn non_44_keys_get_no_vault_or_native_address() {
+fn non_44_keys_get_no_vault_address_and_65_no_native_address() {
     let dir = tempfile::tempdir().unwrap();
     let k44 = keygen(dir.path(), "k44.json", "44");
     for param in ["65", "87"] {
         let k = keygen(dir.path(), &format!("k{param}.json"), param);
         let (ok, _, err) = cli(&["vault-address", "--key", &k]);
         assert!(!ok && err.contains("ML-DSA-44"), "{err}");
-        let (ok, _, err) = cli(&["native-address", "--key", &k]);
-        assert!(!ok && err.contains("ML-DSA-44"), "{err}");
-        // Refused before any RPC call (the URL is unreachable on purpose).
-        let (ok, _, err) = cli(&[
-            "account",
-            "airdrop",
-            "--url",
-            "http://127.0.0.1:9",
-            "--key",
-            &k,
-            "--lamports",
-            "1",
-        ]);
-        assert!(!ok && err.contains("ML-DSA-44"), "{err}");
+        let (ok, out, err) = cli(&["native-address", "--key", &k]);
+        if param == "87" {
+            // Native accounts take ML-DSA-87 keys (scheme tag 3).
+            assert!(ok && !out.trim().is_empty(), "{err}");
+        } else {
+            assert!(!ok && err.contains("ML-DSA-44 and ML-DSA-87"), "{err}");
+            // Refused before any RPC call (the URL is unreachable on purpose).
+            let (ok, _, err) = cli(&[
+                "account",
+                "airdrop",
+                "--url",
+                "http://127.0.0.1:9",
+                "--key",
+                &k,
+                "--lamports",
+                "1",
+            ]);
+            assert!(!ok && err.contains("ML-DSA-44 and ML-DSA-87"), "{err}");
+        }
         let (ok, _, err) = cli(&[
             "vault",
             "rotate",
@@ -257,6 +267,39 @@ fn ed25519_keygen_force_sets_0600_before_writing() {
     assert!(ok && shown == out);
     let arr: Vec<u8> = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
     assert_eq!(arr.len(), 64);
+}
+
+/// Offline native transfers (`--dry-run --blockhash`): ML-DSA-44 stays at
+/// 4000 bytes with no note; ML-DSA-87 is 7487 bytes and flags enable_tx_v1_8k.
+#[test]
+fn native_transfer_dry_run_44_and_87() {
+    let dir = tempfile::tempdir().unwrap();
+    for (param, size) in [("44", 4000u64), ("87", 7487)] {
+        let k = keygen(dir.path(), &format!("n{param}.json"), param);
+        let (ok, addr, err) = cli(&["native-address", "--key", &k]);
+        assert!(ok, "{err}");
+        let (ok, out, err) = cli(&[
+            "account",
+            "transfer",
+            "--url",
+            "http://127.0.0.1:9",
+            "--key",
+            &k,
+            "--to",
+            "11111111111111111111111111111112",
+            "--lamports",
+            "1000",
+            "--blockhash",
+            "4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM",
+            "--dry-run",
+            "--json",
+        ]);
+        assert!(ok, "{err}");
+        let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+        assert_eq!(v["size"].as_u64(), Some(size), "{out}");
+        assert!(err.contains(addr.trim()), "{err}");
+        assert_eq!(err.contains("enable_tx_v1_8k"), param == "87", "{err}");
+    }
 }
 
 #[test]

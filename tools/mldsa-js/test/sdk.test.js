@@ -260,11 +260,15 @@ test('hybrid-send tx is byte-identical to Rust mldsa-cli', () => {
   assert.equal(sha(tx.wire), '43ba8f4dc12fd2384d69d283500a6433e2bad8951a217a59adcb573fb9f521f6');
 });
 
-test('oversize hybrid is rejected', () => {
+test('oversize hybrid is rejected (8192-byte cap; > 4096 needs enable_tx_v1_8k)', async () => {
+  const { needsTxV1_8k } = await import('../src/index.js');
   const kp = new MlDsaKeypair(44, SEED);
+  const tx = buildHybridTx({ payer, keypair: kp, ed25519Signer: edSigner, message: new Uint8Array(64), recentBlockhash: BLOCKHASH });
+  assert.equal(tx.size, 4150);
+  assert.ok(needsTxV1_8k(tx.size));
   assert.throws(
-    () => buildHybridTx({ payer, keypair: kp, ed25519Signer: edSigner, message: new Uint8Array(64), recentBlockhash: BLOCKHASH }),
-    /over the 4096-byte v1 limit/,
+    () => buildHybridTx({ payer, keypair: kp, ed25519Signer: edSigner, message: new Uint8Array(4200), recentBlockhash: BLOCKHASH }),
+    /over the 8192-byte v1 limit \(enable_tx_v1_8k\) by 94$/,
   );
 });
 
@@ -354,7 +358,9 @@ test('native address on-curve rejection path and input checks', async () => {
   assert.equal(isOnCurve(y2), false);
   assert.throws(() => nativeAddress(44, new Uint8Array(1311)), /1312 bytes/);
   assert.throws(() => nativeAddress(45, pk), /unknown ML-DSA parameter set/);
-  assert.throws(() => new MlDsaKeypair(65, new Uint8Array(32)).nativeAddress(), /ML-DSA-44 only/);
+  assert.throws(() => new MlDsaKeypair(65, new Uint8Array(32)).nativeAddress(), /ML-DSA-44 and ML-DSA-87 keys only/);
+  assert.throws(() => nativeAddress(87, pk), /2592 bytes/);
+  assert.throws(() => nativeAddress(44, new Uint8Array(2592)), /1312 bytes/);
 });
 
 test('u32le / u64le reject negative, fractional and out-of-range values', async () => {
@@ -404,15 +410,15 @@ test('native address v2 matches the shared vectors (agent D)', async () => {
 
 // ---------------------------------------------------------- round-3 fixes
 
-test('N-2: vault and native derivations are ML-DSA-44 only', async () => {
+test('N-2: vault derivations are ML-DSA-44 only; native ones 44 or 87', async () => {
   const { buildVaultActionTx, vaultSeedHash, nativeAddressGrindUnchecked } = await import('../src/index.js');
   const k65 = new MlDsaKeypair(65, new Uint8Array(32).fill(7));
   const k44 = new MlDsaKeypair(44, new Uint8Array(32).fill(7));
   assert.throws(() => k65.vaultAddress(), /ML-DSA-44 keys only/);
   assert.throws(() => vaultPda(65, k65.publicKey), /ML-DSA-44 keys only/);
   assert.throws(() => vaultPda(44, k65.publicKey), /1312 bytes/);
-  assert.throws(() => nativeAddress(65, k65.publicKey), /ML-DSA-44 keys only/);
-  assert.throws(() => nativeAddress(87, new MlDsaKeypair(87, new Uint8Array(32)).publicKey), /ML-DSA-44 keys only/);
+  assert.throws(() => nativeAddress(65, k65.publicKey), /ML-DSA-44 and ML-DSA-87 keys only/);
+  assert.equal(typeof nativeAddress(87, new MlDsaKeypair(87, new Uint8Array(32)).publicKey), 'string');
   // vaultSeedHash itself is generic but validated.
   assert.equal(vaultSeedHash(65, k65.publicKey).length, 32);
   assert.throws(() => vaultSeedHash(300, k44.publicKey), /unknown ML-DSA parameter set/);
@@ -498,13 +504,25 @@ test('N-6: JS CLI rejects a flag without a value (no silent 1-lamport transfer)'
   const ok = await run(['account-transfer', '--key', key, '--to', to, '--lamports', '1000', '--dry-run', '--blockhash', BLOCKHASH]);
   assert.equal(ok.code, 0, ok.stderr);
   assert.equal(JSON.parse(ok.stdout).size, 4000);
-  // keygen / addresses print null vault and native addresses for non-44 keys.
+  // keygen / addresses print null vault and native addresses for 65 keys.
   const k65 = join(dir, 'k65.json');
   const kg = await run(['keygen', '--out', k65, '--param', '65']);
   assert.equal(kg.code, 0, kg.stderr);
   assert.deepEqual([JSON.parse(kg.stdout).vault, JSON.parse(kg.stdout).native], [null, null]);
   const ad = JSON.parse((await run(['addresses', '--key', k65])).stdout);
   assert.deepEqual([ad.vault, ad.native], [null, null]);
+  // ML-DSA-87: native address, no vault; the transfer is 7487 bytes and flags enable_tx_v1_8k.
+  const k87 = join(dir, 'k87.json');
+  const kg87 = JSON.parse((await run(['keygen', '--out', k87, '--param', '87'])).stdout);
+  assert.equal(kg87.vault, null);
+  assert.equal(kg87.native, (await readKeyFile(k87)).nativeAddress());
+  const ad87 = JSON.parse((await run(['addresses', '--key', k87])).stdout);
+  assert.deepEqual([ad87.vault, ad87.native], [null, kg87.native]);
+  const t87 = await run(['account-transfer', '--key', k87, '--to', to, '--lamports', '1000', '--dry-run', '--blockhash', BLOCKHASH]);
+  assert.equal(t87.code, 0, t87.stderr);
+  assert.equal(JSON.parse(t87.stdout).size, 7487);
+  assert.match(t87.stderr, /enable_tx_v1_8k/);
+  assert.doesNotMatch(ok.stderr, /enable_tx_v1_8k/);
 });
 
 function vaultAccountData({ pk, cid, policy = 0, hybrid = new Uint8Array(32), nonce = 0n, len = 23296 }) {
@@ -599,4 +617,184 @@ test('round 8: feature ids follow #66 (ff44cde) key rotation', async () => {
   for (const old of ['6tdHgfQSqJRzetPr9VscMEWq5Ca7JV7Phfjr8QJJeNg1', '87ggcN6zBF9U9kBedtn31dkn5sdpn77fQHGbUTE8k4K4']) {
     assert.ok(!Object.values(sdk).includes(old), `stale feature id ${old}`);
   }
+});
+
+// ------------------------------------------------------- native ML-DSA-87
+
+const nativeTransferIx = (from, to, lamports) => ({
+  programId: '11111111111111111111111111111111',
+  accounts: [{ pubkey: from, isSigner: true, isWritable: true }, { pubkey: to, isSigner: false, isWritable: true }],
+  data: concatBytes(Uint8Array.of(2, 0, 0, 0), u64le(lamports)),
+});
+
+test('native ML-DSA-87 address vectors (vectors_87) match the Rust CLI; per-level addresses differ', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const { nativeAddressWithBump } = await import('../src/index.js');
+  const url = new URL('../../mldsa-cli/testdata/native-address-v2-vectors.json', import.meta.url);
+  const doc = JSON.parse(await readFile(url, 'utf8'));
+  assert.equal(doc.parameter_set_87, 87);
+  assert.equal(doc.vectors_87.length, doc.vectors.length);
+  assert.ok(doc.vectors_87.some((v) => v.bump < 255));
+  doc.vectors_87.forEach((v, i) => {
+    assert.equal(v.seed_hex, doc.vectors[i].seed_hex);
+    const kp = new MlDsaKeypair(87, fromHex(v.seed_hex));
+    assert.equal(kp.publicKey.length, 2592);
+    assert.equal(sha(kp.publicKey), v.pk_sha256);
+    assert.deepEqual(nativeAddressWithBump(87, kp.publicKey), { address: v.address, bump: v.bump });
+    assert.equal(kp.nativeAddress(), v.address);
+    assert.notEqual(v.address, doc.vectors[i].address);
+    assert.notEqual(new MlDsaKeypair(44, fromHex(v.seed_hex)).nativeAddress(), v.address);
+  });
+});
+
+test('native scheme tags, auth data and slot (ML-DSA-87 = tag 3, 65 reserved)', async () => {
+  const sdk = await import('../src/index.js');
+  assert.equal(sdk.nativeSchemeTag(44), 1);
+  assert.equal(sdk.nativeSchemeTag(87), 3);
+  assert.throws(() => sdk.nativeSchemeTag(65), /ML-DSA-44 and ML-DSA-87 keys only.*scheme tag 2 is reserved/);
+  assert.throws(() => sdk.nativeSchemeTag(45), /unknown ML-DSA parameter set/);
+  assert.equal(sdk.nativeSchemeParameterSet(3), 87);
+  assert.equal(sdk.nativeSchemeParameterSet(2), null);
+  assert.deepEqual([1, 2, 3, 4].map(sdk.nativeAuthEntrySize), [3734, null, 7221, null]);
+  const k87 = new MlDsaKeypair(87, SEED);
+  const d = sdk.nativeAuthData(87, k87.publicKey);
+  assert.equal(d.length, 7223);
+  assert.deepEqual([...d.subarray(0, 4)], [1, 1, 0, 3]);
+  assert.equal(sdk.nativeAuthData(44, new MlDsaKeypair(44, SEED).publicKey).length, 3736);
+  assert.throws(() => sdk.nativeAuthData(87, new Uint8Array(1312)), /2592 bytes/);
+  const sig = new Uint8Array(4627).fill(7);
+  const slot = sdk.nativeSignatureSlot(sig, 3);
+  assert.equal(slot[56], 3);
+  assert.equal(sdk.nativeSlotScheme(slot), 3);
+  assert.deepEqual(slot.subarray(0, 56), sdk.nativeSignatureSlot(sig).subarray(0, 56));
+  assert.equal(sdk.nativeSignatureSlot(sig)[56], 1);
+  assert.equal(sdk.ENABLE_MLDSA_87_FEATURE, 'CHeGhZ2gGUW8hM9LMbvpQ8nRrLpF7C9MVUBZ8DfTKQ6Q');
+  assert.equal(sdk.ENABLE_TX_V1_8K_FEATURE, 'CE7PWvRGpgFB3gRrYsCz1JC7uUii5BUXrX9pYqZJS9Jg');
+  assert.deepEqual([sdk.MAX_V1_TX_SIZE, sdk.MAX_V1_TX_SIZE_8K], [4096, 8192]);
+});
+
+test('native ML-DSA-44 and -87 transfer + hybrid: sizes, zeroed payload, local verification', async () => {
+  const sdk = await import('../src/index.js');
+  const to = bs58encode(new Uint8Array(32).fill(3));
+  const recentBlockhash = bs58encode(new Uint8Array(32).fill(42));
+  const sizes = {};
+  for (const [p, transferSize, hybridSize] of [[44, 4000, 4114], [87, 7487, 7601]]) {
+    const kp = new MlDsaKeypair(p, SEED);
+    const tx = sdk.buildNativeTransferTx({ keypair: kp, to, lamports: 1000n, recentBlockhash });
+    assert.equal(tx.size, transferSize);
+    assert.equal(sdk.needsTxV1_8k(tx.size), p === 87);
+    assert.deepEqual(sdk.verifyNativeTx(tx.wire), { parameterSet: p, signerIndex: 0 });
+    const parsed = sdk.parseV1Transaction(tx.wire);
+    assert.equal(sdk.nativeSlotScheme(parsed.signatures[0]), p === 44 ? 1 : 3);
+    const auth = parsed.instructions.find((ix) => parsed.accountKeys[ix.programIdIndex] === sdk.NATIVE_AUTH_PROGRAM_ID);
+    assert.equal(auth.data.length, p === 44 ? 3736 : 7223);
+    assert.equal(auth.data[3], p === 44 ? 1 : 3);
+    // Signed bytes = message with the auth signature bytes zeroed (not the final message).
+    const pkLen = kp.publicKey.length;
+    const sig = auth.data.subarray(4 + pkLen);
+    const payload = Uint8Array.from(parsed.messageBytes);
+    payload.fill(0, auth.dataOffset + 4 + pkLen, auth.dataOffset + auth.data.length);
+    assert.ok(verify(p, kp.publicKey, payload, sdk.NATIVE_SIGNING_CONTEXT, sig));
+    assert.ok(!verify(p, kp.publicKey, parsed.messageBytes, sdk.NATIVE_SIGNING_CONTEXT, sig));
+    assert.ok(!verify(p, kp.publicKey, payload, new Uint8Array(0), sig));
+    // Hybrid: ML-DSA payer + Ed25519 co-signer (both transfer).
+    const edPub = bs58encode((await import('@noble/curves/ed25519.js')).ed25519.getPublicKey(edSigner));
+    const instructions = [nativeTransferIx(kp.nativeAddress(), to, 5n), nativeTransferIx(edPub, to, 5n)];
+    const h = sdk.buildNativeTx({ keypair: kp, instructions, recentBlockhash, ed25519Signers: [edSigner] });
+    assert.equal(h.size, hybridSize);
+    assert.deepEqual(sdk.verifyNativeTx(h.wire), { parameterSet: p, signerIndex: 0 });
+    assert.throws(() => sdk.buildNativeTx({ keypair: kp, instructions, recentBlockhash }), /missing Ed25519 signer/);
+    const badEd = Uint8Array.from(h.wire);
+    badEd[badEd.length - 1] ^= 1;
+    assert.throws(() => sdk.verifyNativeTx(badEd), /Ed25519 signature 1 invalid/);
+    if (p === 87) {
+      // Byte-identical to the Rust CLI (NATIVE_TRANSFER_87_WIRE_SHA256 / NATIVE_HYBRID_87_WIRE_SHA256).
+      assert.equal(sha(tx.wire), '78419cc7dc813ddd0b6e291d21daff248f147b70d7754c1904a858130d5112de');
+      assert.equal(sha(h.wire), '393dba94795b53f7ea6e69cab1b82688d6fb65ed5d640b23fcc566715a9a6555');
+    }
+    sizes[p] = { transfer: tx.size, hybrid: h.size };
+  }
+  // ML-DSA-44 bytes are unchanged (same vector as Rust NATIVE_TRANSFER_WIRE_SHA256).
+  const tx44 = sdk.buildNativeTransferTx({ keypair: new MlDsaKeypair(44, SEED), to, lamports: 1000n, recentBlockhash });
+  assert.equal(sha(tx44.wire), 'f6adafddb6ad2ebe50cf0ef8dc4649ca097a67fc408b7f63c919906eb258340b');
+  assert.deepEqual(sizes, { 44: { transfer: 4000, hybrid: 4114 }, 87: { transfer: 7487, hybrid: 7601 } });
+  // ML-DSA-65 is refused.
+  assert.throws(() => sdk.buildNativeTransferTx({ keypair: new MlDsaKeypair(65, SEED), to, lamports: 1n, recentBlockhash }), /ML-DSA-44 and ML-DSA-87/);
+});
+
+test('native ML-DSA-87: tampered and wrong-level entries fail local verification', async () => {
+  const sdk = await import('../src/index.js');
+  const to = bs58encode(new Uint8Array(32).fill(3));
+  const recentBlockhash = bs58encode(new Uint8Array(32).fill(42));
+  const k87 = new MlDsaKeypair(87, new Uint8Array(32).fill(6));
+  const k44 = new MlDsaKeypair(44, new Uint8Array(32).fill(6));
+  const tx = sdk.buildNativeTransferTx({ keypair: k87, to, lamports: 1000n, recentBlockhash });
+  const parsed = sdk.parseV1Transaction(tx.wire);
+  const auth = parsed.instructions.find((ix) => parsed.accountKeys[ix.programIdIndex] === sdk.NATIVE_AUTH_PROGRAM_ID);
+  const at = auth.dataOffset;
+  const sigAt = at + 4 + 2592;
+  const slotAt = parsed.messageBytes.length;
+  // Edit the auth data, recompute the slot with `slotScheme` (so only the targeted check fails).
+  const edit = (f, slotScheme = 3) => {
+    const w = Uint8Array.from(tx.wire);
+    f(w);
+    w.set(sdk.nativeSignatureSlot(w.subarray(sigAt, slotAt), slotScheme), slotAt);
+    return () => sdk.verifyNativeTx(w);
+  };
+  assert.doesNotThrow(edit(() => {}));
+  // Flipped signature bit (slot kept consistent).
+  assert.throws(edit((w) => { w[sigAt + 10] ^= 1; }), /does not verify/);
+  // Flipped message byte (lamports).
+  assert.throws(edit((w) => { w[parsed.instructions[0].dataOffset + 4] ^= 1; }), /does not verify/);
+  // Scheme 1 on an -87-sized entry, reserved 2, unknown 4.
+  assert.throws(edit((w) => { w[at + 3] = 1; }, 1), /bad auth data length 7223 for scheme 1/);
+  assert.throws(edit((w) => { w[at + 3] = 2; }, 2), /reserved/);
+  assert.throws(edit((w) => { w[at + 3] = 4; }, 4), /bad scheme 4/);
+  // Slot tag disagreeing with the entry.
+  assert.throws(edit(() => {}, 1), /slot mismatch/);
+  // An ML-DSA-44 signature over the same zeroed payload in the -87 entry.
+  const payload = Uint8Array.from(parsed.messageBytes);
+  payload.fill(0, sigAt, slotAt);
+  const sig44 = k44.sign(payload, sdk.NATIVE_SIGNING_CONTEXT);
+  assert.equal(sig44.length, 2420);
+  assert.throws(edit((w) => { w.fill(0, sigAt, slotAt); w.set(sig44, sigAt); }), /does not verify/);
+  // An -44 key in the -87 entry: address mismatch.
+  assert.throws(edit((w) => { w.set(k44.publicKey, at + 4); }), /address mismatch/);
+});
+
+test('v1 size boundary: 8192 bytes accepted, 8193 rejected (native -87 and plain v1)', async () => {
+  const sdk = await import('../src/index.js');
+  const to = bs58encode(new Uint8Array(32).fill(3));
+  const recentBlockhash = bs58encode(new Uint8Array(32).fill(42));
+  const k87 = new MlDsaKeypair(87, SEED);
+  const memo = (n) => ({ programId: bs58encode(new Uint8Array(32).fill(9)), accounts: [], data: new Uint8Array(n).fill(7) });
+  const native = (n) => sdk.buildNativeTx({ keypair: k87, instructions: [nativeTransferIx(k87.nativeAddress(), to, 1n), memo(n)], recentBlockhash });
+  const base = native(0).size;
+  assert.equal(native(8192 - base).size, 8192);
+  sdk.verifyNativeTx(native(8192 - base).wire);
+  assert.throws(() => native(8193 - base), /8193 bytes, over the 8192-byte v1 limit \(enable_tx_v1_8k\) by 1$/);
+  // Plain Ed25519-signed v1 tx.
+  const { ed25519 } = await import('@noble/curves/ed25519.js');
+  const plain = (n) => {
+    const msg = sdk.compileV1Message(ed25519.getPublicKey(payer), [memo(n)], BLOCKHASH, sdk.DEFAULT_V1_CONFIG);
+    return sdk.signV1Transaction(msg, [payer]);
+  };
+  const pbase = plain(0).size;
+  assert.equal(sdk.checkSize(plain(8192 - pbase)).size, 8192);
+  assert.throws(() => sdk.checkSize(plain(8193 - pbase)), /by 1$/);
+  assert.equal(sdk.checkSize(plain(4097 - pbase)).size, 4097);
+  assert.ok(sdk.needsTxV1_8k(4097) && !sdk.needsTxV1_8k(4096));
+});
+
+test('Rpc.feeForMessage sends the v1 message bytes (no signatures) to getFeeForMessage', async () => {
+  const sdk = await import('../src/index.js');
+  const tx = sdk.buildNativeTransferTx({ keypair: new MlDsaKeypair(87, SEED), to: bs58encode(new Uint8Array(32).fill(3)), lamports: 1n, recentBlockhash: BLOCKHASH });
+  const rpc = new sdk.Rpc('http://127.0.0.1:9');
+  const calls = [];
+  rpc.call = async (method, params) => { calls.push([method, params]); return { context: { slot: 1 }, value: 12345 }; };
+  assert.equal(await rpc.feeForMessage(tx), 12345n);
+  assert.equal(calls[0][0], 'getFeeForMessage');
+  assert.deepEqual(sdk.fromBase64(calls[0][1][0]), tx.wire.subarray(0, tx.wire.length - 64));
+  rpc.call = async () => ({ context: { slot: 1 }, value: null });
+  assert.equal(await rpc.feeForMessage(tx.wire), null);
 });
