@@ -13494,7 +13494,9 @@ fn test_mldsa_native_account_fee_payer_and_transfer() {
     )
     .unwrap();
     assert_eq!(
-        hashed.unverified_signatures.verify(x1_mldsa_account::AccountFeatures::all()),
+        hashed
+            .unverified_signatures
+            .verify(x1_mldsa_account::AccountFeatures::all()),
         Err(TransactionError::SignatureFailure)
     );
 }
@@ -13770,8 +13772,42 @@ fn test_mldsa_verify_syscall_mldsa_87(enable_mldsa_87: bool, sbpf_v3: bool) {
         (key_account.pubkey(), result)
     };
 
-    // ML-DSA-44 registration works either way.
+    // ML-DSA-44 registration works either way and does not call the
+    // syscall (only ML-DSA-87 registration probes the gate), so it stays
+    // cheap: well under the 14,400-CU syscall base cost.
     let key44 = SigningKey::<MlDsa44>::from_seed(&[44u8; 32].into());
+    {
+        let key_account = Keypair::new();
+        let pk44 = key44.as_ref().to_bytes();
+        bank.store_account(
+            &key_account.pubkey(),
+            &AccountSharedData::new(
+                bank.get_minimum_balance_for_rent_exemption(8 + pk44.len()),
+                8 + pk44.len(),
+                &program_id,
+            ),
+        );
+        let mut data = vec![0u8, 44];
+        data.extend_from_slice(&pk44);
+        let ix = Instruction::new_with_bytes(
+            program_id,
+            &data,
+            vec![AccountMeta::new(key_account.pubkey(), true)],
+        );
+        let tx = bank
+            .verify_transaction(
+                tx_with(&[ix], &[&key_account]),
+                TransactionVerificationMode::FullVerification,
+            )
+            .unwrap();
+        let simulation = bank.simulate_transaction_unchecked(&tx, false);
+        assert_eq!(simulation.result, Ok(()));
+        assert!(
+            simulation.units_consumed < 2_000,
+            "{}",
+            simulation.units_consumed
+        );
+    }
     let (_, result) = register(44, &key44.as_ref().to_bytes());
     assert_eq!(result, vec![Ok(())]);
 
@@ -13841,7 +13877,10 @@ fn test_mldsa_verify_syscall_mldsa_87(enable_mldsa_87: bool, sbpf_v3: bool) {
         assert_eq!(verify(&message), vec![Ok(())]);
         let mut tampered = message;
         tampered[0] ^= 1;
-        assert_eq!(verify(&tampered), custom(MlDsaVerifyError::InvalidSignature));
+        assert_eq!(
+            verify(&tampered),
+            custom(MlDsaVerifyError::InvalidSignature)
+        );
     } else {
         assert_eq!(
             verify(&message),
