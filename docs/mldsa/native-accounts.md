@@ -2,7 +2,7 @@
 
 Status: part of the combined ML-DSA release (originally PR #67), behind the
 inactive-by-default feature `enable_mldsa_accounts`
-(`A27ygqEhsViuDE3TA6QzCsudfxawNsjTfoRuJpn8Pjmo`). The feature key is an X1
+(`J8YeiSAMewRp3RNK6wZhct8TrXZZFaRdMTEDsjdSJBUh`). The feature key is an X1
 dev-team key; rotate it before the public release. Design notes and risks;
 the byte-level reference is [TECH-DESIGN-GUIDE.md](TECH-DESIGN-GUIDE.md) §4.4–§6.
 

@@ -264,12 +264,12 @@ For dApp-built transactions, the extension must insert the auth instruction and 
 | gate | public key | what the wallet needs it for |
 |---|---|---|
 | `enable_tx_v1` | `4uvXM3get2DpA9KpNCXuLWvE5GAu87YYdR12mwQMQYHv` | any v1 transaction (≤ 4,096 B) |
-| `enable_mldsa_accounts` | `A27ygqEhsViuDE3TA6QzCsudfxawNsjTfoRuJpn8Pjmo` | native ML-DSA signers and the auth program |
-| `enable_tx_v1_8k` | `CE7PWvRGpgFB3gRrYsCz1JC7uUii5BUXrX9pYqZJS9Jg` | v1 up to 8,192 B (every -87 transaction) |
-| `enable_mldsa_87` | `CHeGhZ2gGUW8hM9LMbvpQ8nRrLpF7C9MVUBZ8DfTKQ6Q` | level 87 anywhere (native tag 3, precompile, syscall) |
-| `enable_mldsa_precompile` | `7SRDB38VRAiYsUmFEgroXDQPzvmRVouGbmyj7ms8ferb` | precompile verifications |
-| `enable_mldsa_verify_syscall` | `5co3FDpRTR5MPsakzHoy3Gi1XcTAXHqZEJHiBiyPKgy4` | `sol_mldsa_verify`, vault syscall build |
-| `enable_mldsa_fee_model` | `AEWwXhYanpnSWyaiEREUVg8SwAKU8NKmUrKKg2KfUW8Q` | ML-DSA pricing for legacy/v0 messages |
+| `enable_mldsa_accounts` | `J8YeiSAMewRp3RNK6wZhct8TrXZZFaRdMTEDsjdSJBUh` | native ML-DSA signers and the auth program |
+| `enable_tx_v1_8k` | `AXdmPqqvmpXcrnNkeXChQR25v27ntCdPqb8Cr8HuHSXf` | v1 up to 8,192 B (every -87 transaction) |
+| `enable_mldsa_87` | `GzxqSKRLMNGVr9CL3ZezfJBoskgeQrmoQLEMx4Na8yVB` | level 87 anywhere (native tag 3, precompile, syscall) |
+| `enable_mldsa_precompile` | `5TBRDATkPMEhjpmD3RLsbnCwkKtFmg5Z4rFzktoZNXSP` | precompile verifications |
+| `enable_mldsa_verify_syscall` | `AHanGrTupWzUi8wgUgbWUQiwuBViBcRedgMqCsCMUiE9` | `sol_mldsa_verify`, vault syscall build |
+| `enable_mldsa_fee_model` | `DPuiwamJ446r1iJWQ9nwnhwVWtRYnHLyLv5kuz8NBec8` | ML-DSA pricing for legacy/v0 messages |
 
 The SDK exports `ENABLE_MLDSA_ACCOUNTS_FEATURE`, `ENABLE_MLDSA_87_FEATURE`, `ENABLE_TX_V1_8K_FEATURE` and `ENABLE_MLDSA_FEE_MODEL_FEATURE`. `enable_tx_v1` is not exported; hard-code `4uvX…QYHv`.
 

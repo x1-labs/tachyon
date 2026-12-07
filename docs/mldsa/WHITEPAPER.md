@@ -239,12 +239,12 @@ account feature, and the syscall is the building block for PQ-aware programs (mu
 | gate | public key | enables |
 |---|---|---|
 | `enable_tx_v1` (v4.1 base) | `4uvXM3get2DpA9KpNCXuLWvE5GAu87YYdR12mwQMQYHv` | v1 transactions ≤ 4,096 B, v1 fee rules |
-| `enable_mldsa_fee_model` | `AEWwXhYanpnSWyaiEREUVg8SwAKU8NKmUrKKg2KfUW8Q` | per-signature ML-DSA price and the minimum fee also for legacy / v0 |
-| `enable_mldsa_precompile` | `7SRDB38VRAiYsUmFEgroXDQPzvmRVouGbmyj7ms8ferb` | the precompile (levels 44, 65) and its block cost |
-| `enable_mldsa_verify_syscall` | `5co3FDpRTR5MPsakzHoy3Gi1XcTAXHqZEJHiBiyPKgy4` | `sol_mldsa_verify` (levels 44, 65) |
-| `enable_mldsa_accounts` | `A27ygqEhsViuDE3TA6QzCsudfxawNsjTfoRuJpn8Pjmo` | native ML-DSA-44 accounts |
-| `enable_tx_v1_8k` | `CE7PWvRGpgFB3gRrYsCz1JC7uUii5BUXrX9pYqZJS9Jg` | v1 ≤ 8,192 B, per-byte surcharge, block byte budget |
-| `enable_mldsa_87` | `CHeGhZ2gGUW8hM9LMbvpQ8nRrLpF7C9MVUBZ8DfTKQ6Q` | level 87 in the precompile, the syscall and native accounts, at 38,400 CU |
+| `enable_mldsa_fee_model` | `DPuiwamJ446r1iJWQ9nwnhwVWtRYnHLyLv5kuz8NBec8` | per-signature ML-DSA price and the minimum fee also for legacy / v0 |
+| `enable_mldsa_precompile` | `5TBRDATkPMEhjpmD3RLsbnCwkKtFmg5Z4rFzktoZNXSP` | the precompile (levels 44, 65) and its block cost |
+| `enable_mldsa_verify_syscall` | `AHanGrTupWzUi8wgUgbWUQiwuBViBcRedgMqCsCMUiE9` | `sol_mldsa_verify` (levels 44, 65) |
+| `enable_mldsa_accounts` | `J8YeiSAMewRp3RNK6wZhct8TrXZZFaRdMTEDsjdSJBUh` | native ML-DSA-44 accounts |
+| `enable_tx_v1_8k` | `AXdmPqqvmpXcrnNkeXChQR25v27ntCdPqb8Cr8HuHSXf` | v1 ≤ 8,192 B, per-byte surcharge, block byte budget |
+| `enable_mldsa_87` | `GzxqSKRLMNGVr9CL3ZezfJBoskgeQrmoQLEMx4Na8yVB` | level 87 in the precompile, the syscall and native accounts, at 38,400 CU |
 
 The feature keypairs are X1 dev-team keys kept off-repo; only public keys are committed, and the team
 rotates them before any public release.

@@ -777,7 +777,7 @@ mod tests {
             enable_mldsa_precompile: false,
             enable_mldsa_87: false,
             enable_tx_v1_8k: false,
-            enable_tx_v1: false,
+            enable_x1_tx_v1_fees: false,
         };
         // Opcode gate active: only genuine submissions are fee-exempt; everything
         // else pays a normal fee.
@@ -951,7 +951,7 @@ mod tests {
             enable_mldsa_precompile: false,
             enable_mldsa_87: false,
             enable_tx_v1_8k: false,
-            enable_tx_v1: false,
+            enable_x1_tx_v1_fees: false,
         };
         // Legacy: submission-opcode gate inactive, so any single vote-program
         // instruction (including Withdraw) rides the exemption.

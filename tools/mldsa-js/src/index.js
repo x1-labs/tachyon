@@ -14,14 +14,14 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 export const MLDSA_PROGRAM_ID = 'MLDSASigVerify11111111111111111111111111111';
 export const ED25519_PROGRAM_ID = 'Ed25519SigVerify111111111111111111111111111';
 export const SYSTEM_PROGRAM_ID = '11111111111111111111111111111111';
-export const ENABLE_MLDSA_ACCOUNTS_FEATURE = 'A27ygqEhsViuDE3TA6QzCsudfxawNsjTfoRuJpn8Pjmo';
-// Feature ids as declared in feature-set (#66 ff44cde rotated the ML-DSA fee-model and syscall keys;
-// the X1 dev team holds the keypairs).
-export const ENABLE_MLDSA_FEE_MODEL_FEATURE = 'AEWwXhYanpnSWyaiEREUVg8SwAKU8NKmUrKKg2KfUW8Q';
+export const ENABLE_MLDSA_ACCOUNTS_FEATURE = 'J8YeiSAMewRp3RNK6wZhct8TrXZZFaRdMTEDsjdSJBUh';
+// Feature ids as declared in feature-set/src/lib.rs (the X1 dev team holds the keypairs; see
+// docs/mldsa/rollout.md).
+export const ENABLE_MLDSA_FEE_MODEL_FEATURE = 'DPuiwamJ446r1iJWQ9nwnhwVWtRYnHLyLv5kuz8NBec8';
 /** Required for any ML-DSA-87 object (native -87 tx, precompile parameter set 87, syscall level 87). */
-export const ENABLE_MLDSA_87_FEATURE = 'CHeGhZ2gGUW8hM9LMbvpQ8nRrLpF7C9MVUBZ8DfTKQ6Q';
+export const ENABLE_MLDSA_87_FEATURE = 'GzxqSKRLMNGVr9CL3ZezfJBoskgeQrmoQLEMx4Na8yVB';
 /** Raises the v1 transaction cap from 4096 to 8192 bytes (every native ML-DSA-87 tx needs it). */
-export const ENABLE_TX_V1_8K_FEATURE = 'CE7PWvRGpgFB3gRrYsCz1JC7uUii5BUXrX9pYqZJS9Jg';
+export const ENABLE_TX_V1_8K_FEATURE = 'AXdmPqqvmpXcrnNkeXChQR25v27ntCdPqb8Cr8HuHSXf';
 
 export const NATIVE_ADDRESS_DOMAIN = utf8('x1-mldsa-account-v2');
 export const KEY_FILE_KIND = 'x1-mldsa-key';

@@ -54,9 +54,9 @@ Once either gate is active, binaries with and without #66 compute different fees
 
 ## Feature keys
 
-The X1 dev team holds the feature keys of `enable_mldsa_fee_model` (`AEWwXhYanpnSWyaiEREUVg8SwAKU8NKmUrKKg2KfUW8Q`) and `enable_mldsa_verify_syscall` (`5co3FDpRTR5MPsakzHoy3Gi1XcTAXHqZEJHiBiyPKgy4`). The keypairs are kept off-repo. This is dev code, and the team can rotate the keys before any public release.
+The X1 dev team holds the feature keys of `enable_mldsa_fee_model` (`DPuiwamJ446r1iJWQ9nwnhwVWtRYnHLyLv5kuz8NBec8`) and `enable_mldsa_verify_syscall` (`AHanGrTupWzUi8wgUgbWUQiwuBViBcRedgMqCsCMUiE9`). The keypairs are kept off-repo. This is dev code, and the team can rotate the keys before any public release.
 
-`enable_mldsa_87` (`CHeGhZ2gGUW8hM9LMbvpQ8nRrLpF7C9MVUBZ8DfTKQ6Q`) is held the same way.
+`enable_mldsa_87` (`GzxqSKRLMNGVr9CL3ZezfJBoskgeQrmoQLEMx4Na8yVB`) is held the same way.
 
 ### Release rule for #70 (`enable_mldsa_87`)
 

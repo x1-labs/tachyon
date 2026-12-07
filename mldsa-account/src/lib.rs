@@ -351,12 +351,12 @@ impl fmt::Display for SignerVerifyError {
             Self::MlDsaAccountsDisabled => write!(
                 f,
                 "transaction has a native ML-DSA signer but feature enable_mldsa_accounts \
-                 (A27ygqEhsViuDE3TA6QzCsudfxawNsjTfoRuJpn8Pjmo) is not active"
+                 (J8YeiSAMewRp3RNK6wZhct8TrXZZFaRdMTEDsjdSJBUh) is not active"
             ),
             Self::MlDsa87Disabled => write!(
                 f,
                 "transaction has a native ML-DSA-87 signer but feature enable_mldsa_87 \
-                 (CHeGhZ2gGUW8hM9LMbvpQ8nRrLpF7C9MVUBZ8DfTKQ6Q) is not active"
+                 (GzxqSKRLMNGVr9CL3ZezfJBoskgeQrmoQLEMx4Na8yVB) is not active"
             ),
             Self::MissingSignerKey => write!(f, "more signatures than account keys"),
             Self::Ed25519Failure(i) => write!(f, "Ed25519 signature {i} failed to verify"),

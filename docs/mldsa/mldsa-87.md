@@ -11,7 +11,7 @@ Everything is behind a new feature gate:
 
 | gate | id |
 |---|---|
-| `enable_mldsa_87` | `CHeGhZ2gGUW8hM9LMbvpQ8nRrLpF7C9MVUBZ8DfTKQ6Q` |
+| `enable_mldsa_87` | `GzxqSKRLMNGVr9CL3ZezfJBoskgeQrmoQLEMx4Na8yVB` |
 
 The X1 dev team generated this key. The keypair is kept off-repo, and only
 the public key is committed. The team rotates it like the other X1 gate keys

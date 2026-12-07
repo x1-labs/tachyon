@@ -40,12 +40,13 @@ VERIFY_EXAMPLE_DIR="$REPO/mldsa-program/verify-example"
 
 # ---- feature gates (public ids, feature-set/src/lib.rs) ----
 G_TX_V1=4uvXM3get2DpA9KpNCXuLWvE5GAu87YYdR12mwQMQYHv
-G_TX_V1_8K=CE7PWvRGpgFB3gRrYsCz1JC7uUii5BUXrX9pYqZJS9Jg
-G_PRECOMPILE=7SRDB38VRAiYsUmFEgroXDQPzvmRVouGbmyj7ms8ferb
-G_ACCOUNTS=A27ygqEhsViuDE3TA6QzCsudfxawNsjTfoRuJpn8Pjmo
-G_FEE_MODEL=AEWwXhYanpnSWyaiEREUVg8SwAKU8NKmUrKKg2KfUW8Q
-G_SYSCALL=5co3FDpRTR5MPsakzHoy3Gi1XcTAXHqZEJHiBiyPKgy4
-G_MLDSA_87=CHeGhZ2gGUW8hM9LMbvpQ8nRrLpF7C9MVUBZ8DfTKQ6Q
+G_TX_V1_8K=AXdmPqqvmpXcrnNkeXChQR25v27ntCdPqb8Cr8HuHSXf
+G_PRECOMPILE=5TBRDATkPMEhjpmD3RLsbnCwkKtFmg5Z4rFzktoZNXSP
+G_ACCOUNTS=J8YeiSAMewRp3RNK6wZhct8TrXZZFaRdMTEDsjdSJBUh
+G_FEE_MODEL=DPuiwamJ446r1iJWQ9nwnhwVWtRYnHLyLv5kuz8NBec8
+G_SYSCALL=AHanGrTupWzUi8wgUgbWUQiwuBViBcRedgMqCsCMUiE9
+G_MLDSA_87=GzxqSKRLMNGVr9CL3ZezfJBoskgeQrmoQLEMx4Na8yVB
+G_X1_TX_V1_FEES=8oRe69f7enbEmxG4ZsKE2gSPTAK88sH7QryPARjSQQLZ
 
 # ---- programs loaded at genesis (addresses only; no keypairs needed) ----
 # verify-example (sol_mldsa_verify consumer): SBPF v0 build as a BPF loader v2

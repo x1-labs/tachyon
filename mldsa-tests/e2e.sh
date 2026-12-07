@@ -68,7 +68,7 @@ start_validator() { # run-label [validator args]
 collect() { # run-label
   grep -h "cost_tracker_stats" "$LEDGER"/validator*.log "$OUT/validator-$1.out" 2>/dev/null | tail -50 > "$OUT/cost-$1.txt" || true
   rpc getVersion > "$OUT/version-$1.json" || true
-  for f in $G_TX_V1 $G_TX_V1_8K $G_PRECOMPILE $G_ACCOUNTS $G_FEE_MODEL $G_SYSCALL $G_MLDSA_87; do
+  for f in $G_TX_V1 $G_X1_TX_V1_FEES $G_TX_V1_8K $G_PRECOMPILE $G_ACCOUNTS $G_FEE_MODEL $G_SYSCALL $G_MLDSA_87; do
     rpc getAccountInfo "[\"$f\",{\"encoding\":\"base64\"}]" \
       | python3 -c "import sys,json; v=json.load(sys.stdin)['result']['value']; print('$f', 'active' if v else 'inactive')"
   done > "$OUT/features-$1.txt" 2>&1 || true

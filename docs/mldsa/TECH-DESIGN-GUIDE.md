@@ -76,12 +76,12 @@ activates all of them unless `--deactivate-feature` is given.
 | gate | public key | enables | requires |
 |---|---|---|---|
 | `enable_tx_v1` (v4.1 base) | `4uvXM3get2DpA9KpNCXuLWvE5GAu87YYdR12mwQMQYHv` | v1 transactions ≤ 4,096 B; v1 fee rules | – |
-| `enable_mldsa_fee_model` | `AEWwXhYanpnSWyaiEREUVg8SwAKU8NKmUrKKg2KfUW8Q` | ML-DSA per-signature price and the 1,500-lamport minimum also for legacy / v0 messages | – |
-| `enable_mldsa_precompile` | `7SRDB38VRAiYsUmFEgroXDQPzvmRVouGbmyj7ms8ferb` | `MLDSASigVerify1111…` (levels 44, 65); ML-DSA block cost; per-signature fee under the v1 rules | `enable_tx_v1` (to fit) |
-| `enable_mldsa_verify_syscall` | `5co3FDpRTR5MPsakzHoy3Gi1XcTAXHqZEJHiBiyPKgy4` | `sol_mldsa_verify` (levels 44, 65) | – |
-| `enable_mldsa_accounts` | `A27ygqEhsViuDE3TA6QzCsudfxawNsjTfoRuJpn8Pjmo` | native ML-DSA-44 signers, `MLDSAAccountAuth111…`, their fee and block cost | `enable_tx_v1` |
-| `enable_tx_v1_8k` | `CE7PWvRGpgFB3gRrYsCz1JC7uUii5BUXrX9pYqZJS9Jg` | v1 ≤ 8,192 B, 10 lamports/byte above 4,096, `MAX_BLOCK_TX_BYTES` 16 MiB | `enable_tx_v1` |
-| `enable_mldsa_87` | `CHeGhZ2gGUW8hM9LMbvpQ8nRrLpF7C9MVUBZ8DfTKQ6Q` | level 87 in the precompile, the syscall and native accounts (tag 3), priced 38,400 CU 8 KB for every ML-DSA-87 transaction that carries a signature (4,627 bytes): native, precompile, syscall verify, vault |
+| `enable_mldsa_fee_model` | `DPuiwamJ446r1iJWQ9nwnhwVWtRYnHLyLv5kuz8NBec8` | ML-DSA per-signature price and the 1,500-lamport minimum also for legacy / v0 messages | – |
+| `enable_mldsa_precompile` | `5TBRDATkPMEhjpmD3RLsbnCwkKtFmg5Z4rFzktoZNXSP` | `MLDSASigVerify1111…` (levels 44, 65); ML-DSA block cost; per-signature fee under the v1 rules | `enable_tx_v1` (to fit) |
+| `enable_mldsa_verify_syscall` | `AHanGrTupWzUi8wgUgbWUQiwuBViBcRedgMqCsCMUiE9` | `sol_mldsa_verify` (levels 44, 65) | – |
+| `enable_mldsa_accounts` | `J8YeiSAMewRp3RNK6wZhct8TrXZZFaRdMTEDsjdSJBUh` | native ML-DSA-44 signers, `MLDSAAccountAuth111…`, their fee and block cost | `enable_tx_v1` |
+| `enable_tx_v1_8k` | `AXdmPqqvmpXcrnNkeXChQR25v27ntCdPqb8Cr8HuHSXf` | v1 ≤ 8,192 B, 10 lamports/byte above 4,096, `MAX_BLOCK_TX_BYTES` 16 MiB | `enable_tx_v1` |
+| `enable_mldsa_87` | `GzxqSKRLMNGVr9CL3ZezfJBoskgeQrmoQLEMx4Na8yVB` | level 87 in the precompile, the syscall and native accounts (tag 3), priced 38,400 CU 8 KB for every ML-DSA-87 transaction that carries a signature (4,627 bytes): native, precompile, syscall verify, vault |
 
 **Gate-off behaviour that matters (F-1).** With `enable_mldsa_87` inactive, a precompile record with
 parameter set 87 fails the instruction with `InvalidDataOffsets`, and `sol_mldsa_verify` with level 87 returns
@@ -304,7 +304,7 @@ AWS-LC version or its known-answer self-check is wrong.
   `"decoded {T} too large: {n} bytes (max: {m} bytes)"`.
 * **Gate errors** (`check_mldsa_accounts_gate`, `rpc.rs:4586`), on `sendTransaction` and `simulateTransaction`
   even with `skipPreflight`: `"transaction has a native ML-DSA signer but feature enable_mldsa_accounts
-  (A27ygq…) is not active"` and the ML-DSA-87 / `enable_mldsa_87` variant.
+  (J8Ye…) is not active"` and the ML-DSA-87 / `enable_mldsa_87` variant.
 * **Preflight** verifies Ed25519 and native ML-DSA signatures (`SignatureFailure` on failure); skipped with
   `skipPreflight` or `sigVerify: false`. Simulation with `sigVerify: false` accepts an unsigned ML-DSA
   transaction (all-zero slot) so wallets can preview fees before signing.

@@ -372,8 +372,8 @@ test('JS CLI rejects a flag without a value (no silent 1-lamport transfer)', asy
 
 test('feature ids are the current (rotated) keys', async () => {
   const sdk = await import('../src/index.js');
-  assert.equal(sdk.ENABLE_MLDSA_FEE_MODEL_FEATURE, 'AEWwXhYanpnSWyaiEREUVg8SwAKU8NKmUrKKg2KfUW8Q');
-  assert.equal(sdk.ENABLE_MLDSA_ACCOUNTS_FEATURE, 'A27ygqEhsViuDE3TA6QzCsudfxawNsjTfoRuJpn8Pjmo');
+  assert.equal(sdk.ENABLE_MLDSA_FEE_MODEL_FEATURE, 'DPuiwamJ446r1iJWQ9nwnhwVWtRYnHLyLv5kuz8NBec8');
+  assert.equal(sdk.ENABLE_MLDSA_ACCOUNTS_FEATURE, 'J8YeiSAMewRp3RNK6wZhct8TrXZZFaRdMTEDsjdSJBUh');
   for (const old of ['6tdHgfQSqJRzetPr9VscMEWq5Ca7JV7Phfjr8QJJeNg1', '87ggcN6zBF9U9kBedtn31dkn5sdpn77fQHGbUTE8k4K4']) {
     assert.ok(!Object.values(sdk).includes(old), `stale feature id ${old}`);
   }
@@ -432,8 +432,8 @@ test('native scheme tags, auth data and slot (ML-DSA-87 = tag 3, 65 reserved)', 
   assert.equal(sdk.nativeSignatureSlot(sig)[56], 3);
   assert.equal(sdk.nativeSignatureSlot(new Uint8Array(2420))[56], 1);
   assert.throws(() => sdk.nativeSignatureSlot(new Uint8Array(3309)), /pass it explicitly/);
-  assert.equal(sdk.ENABLE_MLDSA_87_FEATURE, 'CHeGhZ2gGUW8hM9LMbvpQ8nRrLpF7C9MVUBZ8DfTKQ6Q');
-  assert.equal(sdk.ENABLE_TX_V1_8K_FEATURE, 'CE7PWvRGpgFB3gRrYsCz1JC7uUii5BUXrX9pYqZJS9Jg');
+  assert.equal(sdk.ENABLE_MLDSA_87_FEATURE, 'GzxqSKRLMNGVr9CL3ZezfJBoskgeQrmoQLEMx4Na8yVB');
+  assert.equal(sdk.ENABLE_TX_V1_8K_FEATURE, 'AXdmPqqvmpXcrnNkeXChQR25v27ntCdPqb8Cr8HuHSXf');
   assert.deepEqual([sdk.MAX_V1_TX_SIZE, sdk.MAX_V1_TX_SIZE_8K], [4096, 8192]);
 });
 

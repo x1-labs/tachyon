@@ -386,32 +386,32 @@ account feature, and the syscall is the building block for PQ-aware programs (mu
 </tr>
 <tr>
 <td><code>enable_mldsa_fee_model</code></td>
-<td><code>AEWwXhYanpnSWyaiEREUVg8SwAKU8NKmUrKKg2KfUW8Q</code></td>
+<td><code>DPuiwamJ446r1iJWQ9nwnhwVWtRYnHLyLv5kuz8NBec8</code></td>
 <td>per-signature ML-DSA price and the minimum fee also for legacy / v0</td>
 </tr>
 <tr>
 <td><code>enable_mldsa_precompile</code></td>
-<td><code>7SRDB38VRAiYsUmFEgroXDQPzvmRVouGbmyj7ms8ferb</code></td>
+<td><code>5TBRDATkPMEhjpmD3RLsbnCwkKtFmg5Z4rFzktoZNXSP</code></td>
 <td>the precompile (levels 44, 65) and its block cost</td>
 </tr>
 <tr>
 <td><code>enable_mldsa_verify_syscall</code></td>
-<td><code>5co3FDpRTR5MPsakzHoy3Gi1XcTAXHqZEJHiBiyPKgy4</code></td>
+<td><code>AHanGrTupWzUi8wgUgbWUQiwuBViBcRedgMqCsCMUiE9</code></td>
 <td><code>sol_mldsa_verify</code> (levels 44, 65)</td>
 </tr>
 <tr>
 <td><code>enable_mldsa_accounts</code></td>
-<td><code>A27ygqEhsViuDE3TA6QzCsudfxawNsjTfoRuJpn8Pjmo</code></td>
+<td><code>J8YeiSAMewRp3RNK6wZhct8TrXZZFaRdMTEDsjdSJBUh</code></td>
 <td>native ML-DSA-44 accounts</td>
 </tr>
 <tr>
 <td><code>enable_tx_v1_8k</code></td>
-<td><code>CE7PWvRGpgFB3gRrYsCz1JC7uUii5BUXrX9pYqZJS9Jg</code></td>
+<td><code>AXdmPqqvmpXcrnNkeXChQR25v27ntCdPqb8Cr8HuHSXf</code></td>
 <td>v1 ≤ 8,192 B, per-byte surcharge, block byte budget</td>
 </tr>
 <tr>
 <td><code>enable_mldsa_87</code></td>
-<td><code>CHeGhZ2gGUW8hM9LMbvpQ8nRrLpF7C9MVUBZ8DfTKQ6Q</code></td>
+<td><code>GzxqSKRLMNGVr9CL3ZezfJBoskgeQrmoQLEMx4Na8yVB</code></td>
 <td>level 87 in the precompile, the syscall and native accounts, at 38,400 CU</td>
 </tr>
 </tbody>
@@ -628,37 +628,37 @@ activates all of them unless <code>--deactivate-feature</code> is given.</p>
 </tr>
 <tr>
 <td><code>enable_mldsa_fee_model</code></td>
-<td><code>AEWwXhYanpnSWyaiEREUVg8SwAKU8NKmUrKKg2KfUW8Q</code></td>
+<td><code>DPuiwamJ446r1iJWQ9nwnhwVWtRYnHLyLv5kuz8NBec8</code></td>
 <td>ML-DSA per-signature price and the 1,500-lamport minimum also for legacy / v0 messages</td>
 <td>–</td>
 </tr>
 <tr>
 <td><code>enable_mldsa_precompile</code></td>
-<td><code>7SRDB38VRAiYsUmFEgroXDQPzvmRVouGbmyj7ms8ferb</code></td>
+<td><code>5TBRDATkPMEhjpmD3RLsbnCwkKtFmg5Z4rFzktoZNXSP</code></td>
 <td><code>MLDSASigVerify1111…</code> (levels 44, 65); ML-DSA block cost; per-signature fee under the v1 rules</td>
 <td><code>enable_tx_v1</code> (to fit)</td>
 </tr>
 <tr>
 <td><code>enable_mldsa_verify_syscall</code></td>
-<td><code>5co3FDpRTR5MPsakzHoy3Gi1XcTAXHqZEJHiBiyPKgy4</code></td>
+<td><code>AHanGrTupWzUi8wgUgbWUQiwuBViBcRedgMqCsCMUiE9</code></td>
 <td><code>sol_mldsa_verify</code> (levels 44, 65)</td>
 <td>–</td>
 </tr>
 <tr>
 <td><code>enable_mldsa_accounts</code></td>
-<td><code>A27ygqEhsViuDE3TA6QzCsudfxawNsjTfoRuJpn8Pjmo</code></td>
+<td><code>J8YeiSAMewRp3RNK6wZhct8TrXZZFaRdMTEDsjdSJBUh</code></td>
 <td>native ML-DSA-44 signers, <code>MLDSAAccountAuth111…</code>, their fee and block cost</td>
 <td><code>enable_tx_v1</code></td>
 </tr>
 <tr>
 <td><code>enable_tx_v1_8k</code></td>
-<td><code>CE7PWvRGpgFB3gRrYsCz1JC7uUii5BUXrX9pYqZJS9Jg</code></td>
+<td><code>AXdmPqqvmpXcrnNkeXChQR25v27ntCdPqb8Cr8HuHSXf</code></td>
 <td>v1 ≤ 8,192 B, 10 lamports/byte above 4,096, <code>MAX_BLOCK_TX_BYTES</code> 16 MiB</td>
 <td><code>enable_tx_v1</code></td>
 </tr>
 <tr>
 <td><code>enable_mldsa_87</code></td>
-<td><code>CHeGhZ2gGUW8hM9LMbvpQ8nRrLpF7C9MVUBZ8DfTKQ6Q</code></td>
+<td><code>GzxqSKRLMNGVr9CL3ZezfJBoskgeQrmoQLEMx4Na8yVB</code></td>
 <td>level 87 in the precompile, the syscall and native accounts (tag 3), priced 38,400 CU 8 KB for every ML-DSA-87 transaction that carries a signature (4,627 bytes): native, precompile, syscall verify, vault</td>
 <td></td>
 </tr>
@@ -1015,7 +1015,7 @@ AWS-LC version or its known-answer self-check is wrong.</p>
   <code>"decoded {T} too large: {n} bytes (max: {m} bytes)"</code>.</li>
 <li><strong>Gate errors</strong> (<code>check_mldsa_accounts_gate</code>, <code>rpc.rs:4586</code>), on <code>sendTransaction</code> and <code>simulateTransaction</code>
   even with <code>skipPreflight</code>: <code>"transaction has a native ML-DSA signer but feature enable_mldsa_accounts
-  (A27ygq…) is not active"</code> and the ML-DSA-87 / <code>enable_mldsa_87</code> variant.</li>
+  (J8Ye…) is not active"</code> and the ML-DSA-87 / <code>enable_mldsa_87</code> variant.</li>
 <li><strong>Preflight</strong> verifies Ed25519 and native ML-DSA signatures (<code>SignatureFailure</code> on failure); skipped with
   <code>skipPreflight</code> or <code>sigVerify: false</code>. Simulation with <code>sigVerify: false</code> accepts an unsigned ML-DSA
   transaction (all-zero slot) so wallets can preview fees before signing.</li>
@@ -2581,7 +2581,7 @@ ML-DSA gates are inactive.</p>
 </tr>
 <tr>
 <td>Feature gates</td>
-<td><code>enable_mldsa_precompile</code> = <code>7SRDB38VRAiYsUmFEgroXDQPzvmRVouGbmyj7ms8ferb</code>; parameter set 87 also <code>enable_mldsa_87</code> = <code>CHeGhZ2gGUW8hM9LMbvpQ8nRrLpF7C9MVUBZ8DfTKQ6Q</code></td>
+<td><code>enable_mldsa_precompile</code> = <code>5TBRDATkPMEhjpmD3RLsbnCwkKtFmg5Z4rFzktoZNXSP</code>; parameter set 87 also <code>enable_mldsa_87</code> = <code>GzxqSKRLMNGVr9CL3ZezfJBoskgeQrmoQLEMx4Na8yVB</code></td>
 </tr>
 <tr>
 <td>Algorithm</td>
@@ -3305,7 +3305,7 @@ export interface X1MldsaHybridOutput {
 </table></article><article id="native-accounts"><p class="gen">native-accounts.md</p><h1 id="native-accounts-native-ml-dsa-accounts">Native ML-DSA accounts</h1>
 <p>Status: part of the combined ML-DSA release (originally PR #67), behind the
 inactive-by-default feature <code>enable_mldsa_accounts</code>
-(<code>A27ygqEhsViuDE3TA6QzCsudfxawNsjTfoRuJpn8Pjmo</code>). The feature key is an X1
+(<code>J8YeiSAMewRp3RNK6wZhct8TrXZZFaRdMTEDsjdSJBUh</code>). The feature key is an X1
 dev-team key; rotate it before the public release. Design notes and risks;
 the byte-level reference is <a href="#tech-design-guide">TECH-DESIGN-GUIDE.md</a> §4.4–§6.</p>
 <p>The ML-DSA vault program is the alternative that needs no change to
@@ -3572,7 +3572,7 @@ example, <code>mldsa-cli</code>, <code>mldsa-js</code>).</p>
 <tbody>
 <tr>
 <td><code>enable_mldsa_87</code></td>
-<td><code>CHeGhZ2gGUW8hM9LMbvpQ8nRrLpF7C9MVUBZ8DfTKQ6Q</code></td>
+<td><code>GzxqSKRLMNGVr9CL3ZezfJBoskgeQrmoQLEMx4Na8yVB</code></td>
 </tr>
 </tbody>
 </table>
@@ -4061,8 +4061,8 @@ checks it with real ML-DSA-87 transfers:</p>
 </li>
 </ol>
 <h2 id="rollout-feature-keys">Feature keys</h2>
-<p>The X1 dev team holds the feature keys of <code>enable_mldsa_fee_model</code> (<code>AEWwXhYanpnSWyaiEREUVg8SwAKU8NKmUrKKg2KfUW8Q</code>) and <code>enable_mldsa_verify_syscall</code> (<code>5co3FDpRTR5MPsakzHoy3Gi1XcTAXHqZEJHiBiyPKgy4</code>). The keypairs are kept off-repo. This is dev code, and the team can rotate the keys before any public release.</p>
-<p><code>enable_mldsa_87</code> (<code>CHeGhZ2gGUW8hM9LMbvpQ8nRrLpF7C9MVUBZ8DfTKQ6Q</code>) is held the same way.</p>
+<p>The X1 dev team holds the feature keys of <code>enable_mldsa_fee_model</code> (<code>DPuiwamJ446r1iJWQ9nwnhwVWtRYnHLyLv5kuz8NBec8</code>) and <code>enable_mldsa_verify_syscall</code> (<code>AHanGrTupWzUi8wgUgbWUQiwuBViBcRedgMqCsCMUiE9</code>). The keypairs are kept off-repo. This is dev code, and the team can rotate the keys before any public release.</p>
+<p><code>enable_mldsa_87</code> (<code>GzxqSKRLMNGVr9CL3ZezfJBoskgeQrmoQLEMx4Na8yVB</code>) is held the same way.</p>
 <h3 id="rollout-release-rule-for-70-enable-mldsa-87">Release rule for #70 (<code>enable_mldsa_87</code>)</h3>
 <h1 id="rollout-70-changes-what-two-existing-gates-do-with-enable-mldsa-87-inactive">70 changes what two existing gates do. With <code>enable_mldsa_87</code> inactive:</h1>
 <ul>

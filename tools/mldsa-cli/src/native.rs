@@ -46,14 +46,14 @@ pub const AUTH_PROGRAM_ID: Pubkey =
     solana_pubkey::pubkey!("MLDSAAccountAuth111111111111111111111111111");
 /// `enable_mldsa_accounts` feature id.
 pub const FEATURE_ID: Pubkey =
-    solana_pubkey::pubkey!("A27ygqEhsViuDE3TA6QzCsudfxawNsjTfoRuJpn8Pjmo");
+    solana_pubkey::pubkey!("J8YeiSAMewRp3RNK6wZhct8TrXZZFaRdMTEDsjdSJBUh");
 /// `enable_mldsa_87` feature id (any ML-DSA-87 native transaction).
 pub const FEATURE_ID_MLDSA_87: Pubkey =
-    solana_pubkey::pubkey!("CHeGhZ2gGUW8hM9LMbvpQ8nRrLpF7C9MVUBZ8DfTKQ6Q");
+    solana_pubkey::pubkey!("GzxqSKRLMNGVr9CL3ZezfJBoskgeQrmoQLEMx4Na8yVB");
 /// `enable_tx_v1_8k` feature id (v1 transactions up to 8192 bytes; every
 /// ML-DSA-87 native transaction is larger than 4096 bytes).
 pub const FEATURE_ID_TX_V1_8K: Pubkey =
-    solana_pubkey::pubkey!("CE7PWvRGpgFB3gRrYsCz1JC7uUii5BUXrX9pYqZJS9Jg");
+    solana_pubkey::pubkey!("AXdmPqqvmpXcrnNkeXChQR25v27ntCdPqb8Cr8HuHSXf");
 /// FIPS 204 context string of native-account signatures.
 pub const SIGNING_CONTEXT: &[u8] = b"x1-mldsa-account-v1";
 /// Scheme tag of an ML-DSA-44 signer.

@@ -1706,13 +1706,6 @@ pub mod relax_post_exec_min_balance_check {
 }
 
 pub mod enable_tx_v1 {
-    //! SIMD-0385 v1 transactions. X1 (with the ML-DSA fee changes): while
-    //! active, v1 messages are priced under the v1 fee rules
-    //! (`solana_fee::FeeFeatures::v1_fee_rules`: configured compute-unit
-    //! limit, compute-budget instructions ignored, minimum base fee). Binaries
-    //! without those rules price v1 differently, so this gate must not be
-    //! activated until every validator runs a release that has them: see
-    //! `docs/mldsa/rollout.md`.
     solana_pubkey::declare_id!("4uvXM3get2DpA9KpNCXuLWvE5GAu87YYdR12mwQMQYHv");
     // solana txv1hPU76QFBVeq3942jJ65e9Em2xbdbCJrzX8sM4U4
 }
@@ -1726,7 +1719,7 @@ pub mod enable_tx_v1 {
 /// Feature key held by the X1 dev team (keypair kept off-repo). This is dev
 /// code: the team may rotate the key before a public release.
 pub mod enable_tx_v1_8k {
-    solana_pubkey::declare_id!("CE7PWvRGpgFB3gRrYsCz1JC7uUii5BUXrX9pYqZJS9Jg");
+    solana_pubkey::declare_id!("AXdmPqqvmpXcrnNkeXChQR25v27ntCdPqb8Cr8HuHSXf");
 
     /// Maximum serialized size of a v1 transaction once this feature is active.
     ///
@@ -1799,48 +1792,72 @@ pub mod committed_update {
     }
 }
 
+pub mod enable_x1_tx_v1_fees {
+    //! X1: price v1 (SIMD-0385) messages under the X1 v1 fee rules
+    //! (`solana_fee::FeeFeatures::v1_fee_rules`): the configured
+    //! `TransactionConfig` compute-unit limit replaces the assumed 200,000 CU
+    //! per non-builtin instruction, compute-budget instructions inside a v1
+    //! message are ignored, and the minimum base fee applies. Must be
+    //! activated no later than `enable_tx_v1`: see `docs/mldsa/rollout.md`.
+    //!
+    //! Feature key held by the X1 dev team (keypair kept off-repo).
+    solana_pubkey::declare_id!("8oRe69f7enbEmxG4ZsKE2gSPTAK88sH7QryPARjSQQLZ");
+}
+
 pub mod enable_mldsa_precompile {
     //! X1: enable the ML-DSA (FIPS 204) signature verification precompile
     //! (`MLDSASigVerify11111111111111111111111111111`, see `x1-mldsa-program`).
     //!
-    //! Also (with the ML-DSA fee/cost changes): the cost model charges
-    //! `MLDSA_VERIFY_COST` per ML-DSA signature once this is active, and v1
-    //! messages are priced under the v1 fee rules (`solana_fee`,
-    //! `FeeFeatures::v1_fee_rules`). A release must not contain this gate
-    //! without those changes: see `docs/mldsa/rollout.md`.
-    solana_pubkey::declare_id!("7SRDB38VRAiYsUmFEgroXDQPzvmRVouGbmyj7ms8ferb");
+    //! The precompile is v1-only: a legacy or v0 transaction with an
+    //! instruction to it is rejected (`UnsupportedVersion`, no fee). The cost
+    //! model charges `MLDSA_VERIFY_COST` per ML-DSA signature (at most 8 per
+    //! instruction) once this is active, v1 messages are priced under the v1
+    //! fee rules (`solana_fee`, `FeeFeatures::v1_fee_rules`), and the
+    //! precompile refuses the reserved `x1-mldsa-account-v1` context. See
+    //! `docs/mldsa/rollout.md`.
+    //!
+    //! Feature key held by the X1 dev team (keypair kept off-repo).
+    solana_pubkey::declare_id!("5TBRDATkPMEhjpmD3RLsbnCwkKtFmg5Z4rFzktoZNXSP");
 }
 
 pub mod enable_mldsa_accounts {
-    //! X1 (prototype): native ML-DSA-44 accounts. A v1 transaction signer may
-    //! be an ML-DSA address (off the Ed25519 curve: first
-    //! `sha256("x1-mldsa-account-v2" || 44 || pubkey || [bump])`, bump 255..0,
-    //! that is not a curve point) authorized by an ML-DSA signature carried
-    //! in an auth instruction (exactly one ML-DSA signer per transaction) to
-    //! `MLDSAAccountAuth111111111111111111111111111` (see `x1-mldsa-account`).
-    solana_pubkey::declare_id!("A27ygqEhsViuDE3TA6QzCsudfxawNsjTfoRuJpn8Pjmo");
+    //! X1 (prototype): native ML-DSA accounts (ML-DSA-44; ML-DSA-87 with
+    //! `enable_mldsa_87`). A v1 transaction signer may be an ML-DSA address
+    //! (off the Ed25519 curve: first
+    //! `sha256("x1-mldsa-account-v2" || level || pubkey || [bump])`, bump
+    //! 255..0, that is not a curve point) authorized by an ML-DSA signature
+    //! carried in an auth instruction (exactly one ML-DSA signer per
+    //! transaction) to `MLDSAAccountAuth111111111111111111111111111` (see
+    //! `x1-mldsa-account`). A processed transaction is also keyed on its
+    //! signing payload in the status cache, so a re-signed copy is
+    //! `AlreadyProcessed`.
+    //!
+    //! Feature key held by the X1 dev team (keypair kept off-repo).
+    solana_pubkey::declare_id!("J8YeiSAMewRp3RNK6wZhct8TrXZZFaRdMTEDsjdSJBUh");
 }
 
 pub mod enable_mldsa_fee_model {
     //! X1: price ML-DSA precompile transactions by what they consume. The
     //! ML-DSA precompile (once `enable_mldsa_precompile` is active) is charged
-    //! as a builtin at `MLDSA_VERIFY_COST` CU per signature instead of the
-    //! 200,000-CU non-builtin default, every non-vote transaction pays at least
-    //! the minimum base fee, and v1 messages follow the v1 fee rules (which
-    //! `enable_tx_v1` already switches on for them; see
-    //! `solana_fee::FeeFeatures::v1_fee_rules`).
+    //! as a builtin at `MLDSA_VERIFY_COST` CU per signature (at most 8 per
+    //! instruction) instead of the 200,000-CU non-builtin default, every
+    //! non-vote transaction pays at least the minimum base fee, and v1
+    //! messages follow the v1 fee rules (which `enable_x1_tx_v1_fees` also
+    //! switches on; see `solana_fee::FeeFeatures::v1_fee_rules`).
     //!
     //! Feature key held by the X1 dev team (keypair kept off-repo).
-    solana_pubkey::declare_id!("AEWwXhYanpnSWyaiEREUVg8SwAKU8NKmUrKKg2KfUW8Q");
+    solana_pubkey::declare_id!("DPuiwamJ446r1iJWQ9nwnhwVWtRYnHLyLv5kuz8NBec8");
 }
 
 pub mod enable_mldsa_verify_syscall {
     //! X1: register the `sol_mldsa_verify` syscall, which lets an on-chain
     //! program verify an ML-DSA (FIPS 204) signature against a public key it
-    //! reads from account data (see `x1-mldsa-program::syscall`).
+    //! reads from account data (see `x1-mldsa-program::syscall`). The
+    //! reserved `x1-mldsa-account-v1` context is refused, and level 87 is
+    //! refused before any length check while `enable_mldsa_87` is inactive.
     //!
     //! Feature key held by the X1 dev team (keypair kept off-repo).
-    solana_pubkey::declare_id!("5co3FDpRTR5MPsakzHoy3Gi1XcTAXHqZEJHiBiyPKgy4");
+    solana_pubkey::declare_id!("AHanGrTupWzUi8wgUgbWUQiwuBViBcRedgMqCsCMUiE9");
 }
 
 pub mod enable_mldsa_87 {
@@ -1857,7 +1874,7 @@ pub mod enable_mldsa_87 {
     //!
     //! Feature key held by the X1 dev team (keypair kept off-repo). This is dev
     //! code: the team may rotate the key before a public release.
-    solana_pubkey::declare_id!("CHeGhZ2gGUW8hM9LMbvpQ8nRrLpF7C9MVUBZ8DfTKQ6Q");
+    solana_pubkey::declare_id!("GzxqSKRLMNGVr9CL3ZezfJBoskgeQrmoQLEMx4Na8yVB");
 }
 
 pub static FEATURE_NAMES: LazyLock<AHashMap<Pubkey, &'static str>> = LazyLock::new(|| {
@@ -2962,12 +2979,16 @@ pub static FEATURE_NAMES: LazyLock<AHashMap<Pubkey, &'static str>> = LazyLock::n
         ),
         (committed_update::id(), "X1: apply a committed update"),
         (
+            enable_x1_tx_v1_fees::id(),
+            "X1: v1 fee rules (configured CU limit, compute-budget instructions ignored, minimum fee)",
+        ),
+        (
             enable_mldsa_precompile::id(),
-            "X1: enable ML-DSA (FIPS 204) signature verification precompile",
+            "X1: ML-DSA (FIPS 204) signature verification precompile (v1 transactions only)",
         ),
         (
             enable_mldsa_accounts::id(),
-            "X1: native ML-DSA-44 accounts (ML-DSA signers and fee payers in v1 transactions)",
+            "X1: native ML-DSA accounts (ML-DSA signers and fee payers in v1 transactions)",
         ),
         (
             enable_mldsa_fee_model::id(),
