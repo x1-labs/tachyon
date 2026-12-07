@@ -58,22 +58,26 @@ pub const MAX_VOTE_UNITS: u64 = 36_000_000;
 /// This can also be thought of as the maximum size of new allocations per block.
 pub const MAX_BLOCK_ACCOUNTS_DATA_SIZE_DELTA: u64 = 100_000_000;
 
-/// enable_tx_v1_8k: maximum total wire size, in bytes, of the transactions in
-/// one block (the sum of every transaction's serialized size; see
-/// [`crate::transaction_cost::transaction_wire_size`]).
+/// enable_tx_v1: maximum total wire size, in bytes, of the v1 transactions in
+/// one block (the sum of every v1 transaction's serialized size; see
+/// [`crate::transaction_cost::transaction_wire_size`]). Legacy and v0
+/// transactions do not count, so the budget never affects a block without v1
+/// transactions.
 ///
 /// A slot holds at most `MAX_DATA_SHREDS_PER_SLOT` (32,768) data shreds. A
 /// chained Merkle data shred in a 32:32 erasure batch carries 963 bytes of
 /// payload (899 in the retransmitter-signed last batch), so a slot carries at
 /// most ~31.5 MB of serialized entries. Blocks are otherwise bounded only in
-/// compute units, and 8 KiB v1 transactions are cheap per byte, so without a
-/// byte budget a leader could pack a block whose entries do not fit in a slot.
+/// compute units, and v1 transactions (4 KiB, or 8 KiB with `enable_tx_v1_8k`)
+/// are cheap per byte, so without a byte budget a leader could pack a block
+/// whose entries do not fit in a slot.
 ///
 /// 16 MiB is ~53% of that ceiling. The remaining ~14.7 MB covers entry framing
 /// (48 bytes per entry plus an 8-byte transaction count), the slot's ticks and
 /// the padding of partially filled erasure batches at broadcast boundaries.
-/// It still admits 2,048 maximal 8,192-byte transactions, or ~13,600 maximal
-/// 1,232-byte ones, per block. Only enforced once `enable_tx_v1_8k` is active.
+/// It still admits 2,048 maximal 8,192-byte or 4,096 maximal 4,096-byte v1
+/// transactions per block. Enforced once `enable_tx_v1` is active (also when
+/// only `enable_tx_v1_8k` is).
 pub const MAX_BLOCK_TX_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Return the block limits that will be used upon activation of SIMD-0286.

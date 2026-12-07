@@ -96,11 +96,12 @@ pub struct CostTracker {
     in_flight_transaction_count: Saturating<usize>,
     secp256r1_instruction_signature_count: Saturating<u64>,
     mldsa_instruction_signature_count: Saturating<u64>,
-    /// Per-block budget for the summed wire size of all transactions
-    /// (`MAX_BLOCK_TX_BYTES` once `enable_tx_v1_8k` is active). `None` (the
-    /// default) disables both the check and the byte accounting.
+    /// Per-block budget for the summed wire size of the block's v1
+    /// transactions (`MAX_BLOCK_TX_BYTES` once `enable_tx_v1` is active;
+    /// legacy and v0 transactions do not count). `None` (the default)
+    /// disables both the check and the byte accounting.
     block_tx_bytes_limit: Option<u64>,
-    /// Summed wire size of the transactions added while a limit is set.
+    /// Summed wire size of the v1 transactions added while a limit is set.
     block_tx_bytes: Saturating<u64>,
 }
 
@@ -220,7 +221,7 @@ impl CostTracker {
     ) -> Result<UpdatedCosts, CostTrackerError> {
         self.would_fit(tx_cost)?;
         if let Some(block_tx_bytes_limit) = self.block_tx_bytes_limit {
-            let tx_bytes = tx_cost.transaction_wire_size();
+            let tx_bytes = tx_cost.block_budget_bytes();
             if self.block_tx_bytes.0.saturating_add(tx_bytes) > block_tx_bytes_limit {
                 return Err(CostTrackerError::WouldExceedBlockTxBytesLimit);
             }
@@ -264,7 +265,7 @@ impl CostTracker {
     pub fn remove(&mut self, tx_cost: &TransactionCost<impl TransactionWithMeta>) {
         self.remove_transaction_cost(tx_cost);
         if self.block_tx_bytes_limit.is_some() {
-            self.block_tx_bytes -= tx_cost.transaction_wire_size();
+            self.block_tx_bytes -= tx_cost.block_budget_bytes();
         }
     }
 
@@ -1409,7 +1410,7 @@ mod block_tx_bytes_tests {
         assert_eq!(tracker.get_block_tx_bytes_limit(), None);
     }
 
-    // enable_tx_v1_8k off: no byte budget and no byte accounting, so the
+    // enable_tx_v1 off: no byte budget and no byte accounting, so the
     // tracker behaves exactly as before.
     #[test]
     fn test_block_tx_bytes_limit_unset_by_default() {
@@ -1425,6 +1426,63 @@ mod block_tx_bytes_tests {
             assert!(tracker.try_add(&cost).is_ok());
         }
         assert_eq!(tracker.transaction_count(), 64);
+        assert_eq!(tracker.block_tx_bytes(), 0);
+    }
+
+    /// Only v1 transactions count toward the byte budget: a block of legacy
+    /// and v0 transactions (any block that was valid before `enable_tx_v1`)
+    /// never reaches it, however many bytes it carries, so turning the
+    /// budget on does not change the validity of such a block.
+    #[test]
+    fn test_block_tx_bytes_limit_ignores_legacy_and_v0() {
+        let payer = Keypair::new();
+        let feature_set = feature_set();
+        let legacy = VersionedTransaction::try_new(
+            VersionedMessage::Legacy(solana_message::Message::new(
+                &[instruction(1_000)],
+                Some(&payer.pubkey()),
+            )),
+            &[&payer],
+        )
+        .unwrap();
+        let v0 = VersionedTransaction::try_new(
+            VersionedMessage::V0(
+                v0::Message::try_compile(&payer.pubkey(), &[instruction(1_000)], &[], BLOCKHASH)
+                    .unwrap(),
+            ),
+            &[&payer],
+        )
+        .unwrap();
+        let v1 = v1_tx(&payer, 1_000, v1::TransactionConfig::default());
+        let costs = [
+            runtime_tx(legacy, None),
+            runtime_tx(v0, Some(LoadedAddresses::default())),
+            runtime_tx(v1, None),
+        ];
+        let costs: Vec<_> = costs
+            .iter()
+            .map(|tx| CostModel::calculate_cost(tx, &feature_set))
+            .collect();
+        assert_eq!(costs[0].block_budget_bytes(), 0);
+        assert_eq!(costs[1].block_budget_bytes(), 0);
+        assert!(costs[0].transaction_wire_size() > 1_000);
+        assert_eq!(costs[2].block_budget_bytes(), costs[2].transaction_wire_size());
+
+        // A budget smaller than one legacy transaction: 100 legacy and v0
+        // transactions still fit, the first v1 transaction does not.
+        let mut tracker = CostTracker::default();
+        tracker.set_limits(u64::MAX, u64::MAX, u64::MAX, u64::MAX);
+        tracker.set_block_tx_bytes_limit(Some(512));
+        for _ in 0..50 {
+            tracker.try_add(&costs[0]).unwrap();
+            tracker.try_add(&costs[1]).unwrap();
+        }
+        assert_eq!(tracker.block_tx_bytes(), 0);
+        assert_eq!(
+            tracker.try_add(&costs[2]).unwrap_err(),
+            CostTrackerError::WouldExceedBlockTxBytesLimit
+        );
+        tracker.remove(&costs[0]);
         assert_eq!(tracker.block_tx_bytes(), 0);
     }
 

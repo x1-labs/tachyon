@@ -213,6 +213,24 @@ impl<Tx: SVMStaticMessage> TransactionCost<'_, Tx> {
             Self::Transaction(usage_cost) => transaction_wire_size(usage_cost.transaction),
         }
     }
+
+    /// Bytes this transaction counts toward the per-block byte budget
+    /// (`MAX_BLOCK_TX_BYTES`, active with `enable_tx_v1`): its wire size if it
+    /// is a v1 transaction, 0 for legacy and v0 transactions and votes. Only
+    /// v1 bytes count, so a block without v1 transactions (every block that
+    /// was valid before `enable_tx_v1`) can never exceed the budget.
+    pub fn block_budget_bytes(&self) -> u64 {
+        match self {
+            Self::SimpleVote { .. } => 0,
+            Self::Transaction(usage_cost) => {
+                if usage_cost.transaction.version() == TransactionVersion::Number(1) {
+                    transaction_wire_size(usage_cost.transaction)
+                } else {
+                    0
+                }
+            }
+        }
+    }
 }
 
 impl<Tx: TransactionMeta> TransactionCost<'_, Tx> {

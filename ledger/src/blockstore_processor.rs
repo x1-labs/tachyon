@@ -6212,13 +6212,15 @@ pub mod tests {
         assert!(check_block_cost_limits(&bank, &tx_costs[0..1]).is_ok());
     }
 
-    // enable_tx_v1_8k: replay enforces the per-block transaction byte budget
-    // (`MAX_BLOCK_TX_BYTES`), so a block packed past it with cheap 8 KiB v1
-    // transactions is rejected. With the gate off the same block is accepted
-    // (compute units are the only block limit, as before).
-    #[test_case::test_case(true; "gate_on")]
-    #[test_case::test_case(false; "gate_off")]
-    fn test_check_block_cost_limit_tx_bytes(enable_tx_v1_8k: bool) {
+    // enable_tx_v1: replay enforces the per-block v1 transaction byte budget
+    // (`MAX_BLOCK_TX_BYTES`), so a block packed past it with cheap v1
+    // transactions is rejected, with or without enable_tx_v1_8k. With both
+    // gates off the same block is accepted (compute units are the only block
+    // limit, as before).
+    #[test_case::test_case(true, true; "v1_and_8k_on")]
+    #[test_case::test_case(true, false; "v1_on_8k_off")]
+    #[test_case::test_case(false, false; "gates_off")]
+    fn test_check_block_cost_limit_tx_bytes(enable_tx_v1: bool, enable_tx_v1_8k: bool) {
         use {
             solana_cost_model::block_cost_limits::MAX_BLOCK_TX_BYTES,
             solana_message::{SimpleAddressLoader, VersionedMessage, v1},
@@ -6229,16 +6231,15 @@ pub mod tests {
         let GenesisConfigInfo {
             mut genesis_config, ..
         } = create_genesis_config(500);
-        if enable_tx_v1_8k {
-            genesis_utils::activate_feature(
-                &mut genesis_config,
-                agave_feature_set::enable_tx_v1_8k::id(),
-            );
-        } else {
-            genesis_utils::deactivate_features(
-                &mut genesis_config,
-                &vec![agave_feature_set::enable_tx_v1_8k::id()],
-            );
+        for (on, id) in [
+            (enable_tx_v1, agave_feature_set::enable_tx_v1::id()),
+            (enable_tx_v1_8k, agave_feature_set::enable_tx_v1_8k::id()),
+        ] {
+            if on {
+                genesis_utils::activate_feature(&mut genesis_config, id);
+            } else {
+                genesis_utils::deactivate_features(&mut genesis_config, &vec![id]);
+            }
         }
         let bank = Bank::new_for_tests(&genesis_config);
         assert_eq!(
@@ -6246,9 +6247,10 @@ pub mod tests {
                 .is_active(&agave_feature_set::enable_tx_v1_8k::id()),
             enable_tx_v1_8k
         );
+        let budget_on = enable_tx_v1 || enable_tx_v1_8k;
         assert_eq!(
             bank.read_cost_tracker().unwrap().get_block_tx_bytes_limit(),
-            enable_tx_v1_8k.then_some(MAX_BLOCK_TX_BYTES)
+            budget_on.then_some(MAX_BLOCK_TX_BYTES)
         );
 
         // 8,127-byte v1 transactions (7,900 data bytes + 227 bytes of fixed
@@ -6302,7 +6304,7 @@ pub mod tests {
 
         let result = check_block_cost_limits(&bank, &tx_costs);
         let cost_tracker = bank.read_cost_tracker().unwrap();
-        if enable_tx_v1_8k {
+        if budget_on {
             assert_eq!(result, Err(TransactionError::WouldExceedMaxBlockCostLimit));
             assert_eq!(cost_tracker.transaction_count(), fits);
             assert_eq!(cost_tracker.block_tx_bytes(), fits * tx_size);

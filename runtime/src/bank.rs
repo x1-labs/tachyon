@@ -4487,10 +4487,13 @@ impl Bank {
             vote_cost_limit,
             allocated_data_size_limit,
         );
-        // enable_tx_v1_8k: bound the summed wire size of a block's
-        // transactions so 8 KiB v1 transactions cannot overflow the slot's
-        // data shreds. Gate off: no byte budget (unchanged behaviour).
-        if self.feature_set.snapshot().enable_tx_v1_8k {
+        // enable_tx_v1 (and therefore also enable_tx_v1_8k): bound the summed
+        // wire size of a block's v1 transactions so large, cheap-per-byte v1
+        // transactions cannot overflow the slot's data shreds. Legacy and v0
+        // transactions do not count, so no block without v1 transactions is
+        // affected. Gate off: no byte budget (unchanged behaviour).
+        let features = self.feature_set.snapshot();
+        if features.enable_tx_v1 || features.enable_tx_v1_8k {
             cost_tracker.set_block_tx_bytes_limit(Some(MAX_BLOCK_TX_BYTES));
         }
     }
@@ -5784,6 +5787,7 @@ impl Bank {
 
         self.apply_new_builtin_program_feature_transitions(&new_feature_activations);
         if new_feature_activations.contains(&feature_set::raise_block_limits_to_100m::id())
+            || new_feature_activations.contains(&feature_set::enable_tx_v1::id())
             || new_feature_activations.contains(&feature_set::enable_tx_v1_8k::id())
         {
             self.apply_cost_tracker_limits_for_active_features();

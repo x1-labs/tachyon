@@ -6573,16 +6573,23 @@ fn test_v1_fee_gate_does_not_change_legacy_fees() {
     assert_eq!(fees[0][1], (10_001_500, 10_001_500));
 }
 
-// enable_tx_v1_8k: the per-block transaction byte budget is set when the
-// feature activates (or is active at genesis) and inherited by child banks;
-// with the feature inactive there is no byte budget.
-#[test]
-fn test_block_tx_bytes_limit_follows_enable_tx_v1_8k() {
+// enable_tx_v1 (or enable_tx_v1_8k): the per-block v1 transaction byte
+// budget is set when the feature activates (or is active at genesis) and
+// inherited by child banks; with both features inactive there is no byte
+// budget.
+#[test_case(feature_set::enable_tx_v1::id(); "enable_tx_v1")]
+#[test_case(feature_set::enable_tx_v1_8k::id(); "enable_tx_v1_8k")]
+fn test_block_tx_bytes_limit_follows_enable_tx_v1(feature_id: Pubkey) {
     use solana_cost_model::block_cost_limits::MAX_BLOCK_TX_BYTES;
-    let feature_id = feature_set::enable_tx_v1_8k::id();
 
     let (mut genesis_config, _keypair) = create_genesis_config(100_000);
-    crate::genesis_utils::deactivate_features(&mut genesis_config, &vec![feature_id]);
+    crate::genesis_utils::deactivate_features(
+        &mut genesis_config,
+        &vec![
+            feature_set::enable_tx_v1::id(),
+            feature_set::enable_tx_v1_8k::id(),
+        ],
+    );
     let (bank0, _bank_forks) = Bank::new_with_bank_forks_for_tests(&genesis_config);
     assert!(!bank0.feature_set.is_active(&feature_id));
     assert_eq!(
