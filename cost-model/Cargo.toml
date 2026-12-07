@@ -62,9 +62,9 @@ solana-vote-program = { workspace = true }
 x1-mldsa-program = { workspace = true }
 
 [dev-dependencies]
-agave-transaction-view = { path = "../transaction-view", features = ["agave-unstable-api"] }
 agave-logger = { path = "../logger", features = ["agave-unstable-api"] }
 agave-reserved-account-keys = { path = "../reserved-account-keys", features = ["agave-unstable-api"] }
+agave-transaction-view = { path = "../transaction-view", features = ["agave-unstable-api"] }
 itertools = { workspace = true }
 rand = { workspace = true }
 # See order-crates-for-publishing.py for using this unusual `path = "."`
@@ -79,14 +79,14 @@ solana-pubkey = { workspace = true, features = ["rand"] }
 solana-runtime-transaction = { path = "../runtime-transaction", features = ["agave-unstable-api", "dev-context-only-utils"] }
 solana-signer = { workspace = true }
 solana-system-program = { path = "../programs/system", features = ["agave-unstable-api"] }
-x1-mldsa-account = { workspace = true, features = ["builder"] }
-x1-mldsa-program = { workspace = true }
 solana-system-transaction = { workspace = true }
 solana-transaction = { workspace = true, features = ["wincode"] }
 solana-vote = { path = "../vote", features = ["agave-unstable-api"] }
 static_assertions = { workspace = true }
 test-case = { workspace = true }
 wincode = { workspace = true }
+x1-mldsa-account = { workspace = true, features = ["builder"] }
+x1-mldsa-program = { workspace = true }
 
 [[bench]]
 name = "cost_tracker"

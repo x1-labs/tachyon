@@ -9,13 +9,13 @@ license = { workspace = true }
 edition = { workspace = true }
 publish = false
 
-[[bin]]
-name = "mldsa-cli"
-path = "src/main.rs"
-
 [lib]
 name = "x1_mldsa_cli"
 path = "src/lib.rs"
+
+[[bin]]
+name = "mldsa-cli"
+path = "src/main.rs"
 
 [dependencies]
 anyhow = { workspace = true }

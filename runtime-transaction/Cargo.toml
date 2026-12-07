@@ -31,12 +31,12 @@ rand = { workspace = true }
 solana-compute-budget = { workspace = true }
 solana-compute-budget-instruction = { workspace = true }
 solana-hash = { workspace = true }
-solana-sha256-hasher = { workspace = true, features = ["sha2"] }
 solana-loader-v3-interface = { workspace = true }
 solana-message = { workspace = true, features = ["blake3", "wincode"] }
 solana-program-entrypoint = { workspace = true }
 solana-pubkey = { workspace = true }
 solana-sdk-ids = { workspace = true }
+solana-sha256-hasher = { workspace = true, features = ["sha2"] }
 solana-signature = { workspace = true }
 solana-svm-transaction = { workspace = true }
 solana-transaction = { workspace = true, features = ["wincode"] }
