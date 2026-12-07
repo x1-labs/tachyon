@@ -1110,17 +1110,47 @@ mod tests {
             assert_eq!(auth_cost.num_mldsa_instruction_signatures(), 0);
         }
 
-        // Gate on: each auth instruction is priced for at most
-        // MAX_AUTH_ENTRIES (1) entry, whatever its raw count byte says.
+        // Gate on: at most MAX_AUTH_ENTRIES (1) ML-DSA signer per
+        // transaction, whatever the raw count bytes and the number of auth
+        // instructions say.
         let feature_set = FeatureSet::all_enabled();
         let auth_cost = CostModel::calculate_cost(&auth_tx, &feature_set);
         let unknown_cost = CostModel::calculate_cost(&unknown_tx, &feature_set);
         assert_eq!(
             auth_cost.signature_cost(),
-            SIGNATURE_COST + 7 * MLDSA_VERIFY_COST
+            SIGNATURE_COST + MLDSA_VERIFY_COST
         );
-        assert_eq!(auth_cost.sum(), unknown_cost.sum() + 7 * MLDSA_VERIFY_COST);
+        assert_eq!(auth_cost.sum(), unknown_cost.sum() + MLDSA_VERIFY_COST);
         // The precompile counter is unaffected.
         assert_eq!(auth_cost.num_mldsa_instruction_signatures(), 0);
+    }
+
+    /// Inherited review finding (round 2, F-2): with `enable_mldsa_precompile`
+    /// off, instructions to `MLDSASigVerify` cost exactly what an unknown
+    /// program costs (gating from #66, merged into this branch via #68).
+    #[test]
+    fn test_cost_model_mldsa_precompile_gate_off_matches_unknown_program() {
+        let (mint_keypair, start_hash) = test_setup();
+        let tx_with = |program_id: Pubkey| {
+            let instructions: Vec<_> = (0..7)
+                .map(|_| Instruction::new_with_bytes(program_id, &[255], vec![]))
+                .collect();
+            RuntimeTransaction::from_transaction_for_tests(Transaction::new_signed_with_payer(
+                &instructions,
+                Some(&mint_keypair.pubkey()),
+                &[&mint_keypair],
+                start_hash,
+            ))
+        };
+        let precompile_tx = tx_with(x1_mldsa_program::id());
+        let unknown_tx = tx_with(Pubkey::new_unique());
+        let mut gate_off = FeatureSet::all_enabled();
+        gate_off.deactivate(&agave_feature_set::enable_mldsa_precompile::id());
+        for feature_set in [FeatureSet::default(), gate_off] {
+            let precompile_cost = CostModel::calculate_cost(&precompile_tx, &feature_set);
+            let unknown_cost = CostModel::calculate_cost(&unknown_tx, &feature_set);
+            assert_eq!(precompile_cost.signature_cost(), SIGNATURE_COST);
+            assert_eq!(precompile_cost.sum(), unknown_cost.sum());
+        }
     }
 }

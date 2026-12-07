@@ -545,11 +545,23 @@ pub fn verify_transaction_signatures(
 /// Number of ML-DSA signer signatures an auth instruction is priced for by
 /// the cost and fee models: its declared `num_entries` (first data byte),
 /// capped at [`MAX_AUTH_ENTRIES`]. A transaction that executes always has
-/// exactly one entry (the verifier rejects any other count), so the cap only
-/// matters for transactions that are rejected anyway; it keeps a raw byte such
-/// as 255 from inflating their cost or fee estimate.
+/// exactly one auth instruction with exactly one entry (the verifier rejects
+/// anything else), so the cap only matters for transactions that are rejected
+/// anyway; it keeps a raw byte such as 255 from inflating their cost or fee
+/// estimate. Consumers must also cap the **total** over all instructions of a
+/// transaction, see [`add_auth_signatures`].
 pub fn num_signatures_in_auth_data(data: &[u8]) -> u64 {
     u64::from(data.first().copied().unwrap_or(0).min(MAX_AUTH_ENTRIES))
+}
+
+/// Add the signatures of one more auth instruction to a per-transaction
+/// running total, keeping the total at most [`MAX_AUTH_ENTRIES`] (one ML-DSA
+/// signer per transaction). Used by the fee model and the cost model so both
+/// price the same count.
+pub fn add_auth_signatures(total: u64, data: &[u8]) -> u64 {
+    total
+        .saturating_add(num_signatures_in_auth_data(data))
+        .min(u64::from(MAX_AUTH_ENTRIES))
 }
 
 #[cfg(test)]

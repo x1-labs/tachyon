@@ -300,12 +300,19 @@ fn get_transaction_cost(
     let mut builtin_costs = 0u64;
     let mut bpf_costs = 0u64;
     let mut has_custom_compute_limit = false;
+    // X1 native ML-DSA signers priced so far (capped per transaction).
+    let mut mldsa_account_signers = 0u64;
 
     for (program_id, instruction) in message.program_instructions_iter() {
         if fee_features.enable_mldsa_accounts && x1_mldsa_account::check_id(program_id) {
-            // X1 native ML-DSA signers: 14,400 CU per signer signature.
-            let cost = x1_mldsa_account::num_signatures_in_auth_data(instruction.data)
+            // X1 native ML-DSA signers: 14,400 CU per signer signature, at
+            // most MAX_AUTH_ENTRIES signers per transaction.
+            let total =
+                x1_mldsa_account::add_auth_signatures(mldsa_account_signers, instruction.data);
+            let cost = total
+                .saturating_sub(mldsa_account_signers)
                 .saturating_mul(x1_mldsa_account::MLDSA_SIGNER_VERIFY_COMPUTE_UNITS);
+            mldsa_account_signers = total;
             builtin_costs = builtin_costs.saturating_add(cost);
             trace!("ML-DSA account auth {program_id:?}: {cost} CU (total: {builtin_costs})");
         } else if fee_features.price_mldsa_precompile() && x1_mldsa_program::check_id(program_id) {
@@ -860,16 +867,25 @@ mod tests {
         features.enable_mldsa_accounts = enabled;
         assert_eq!(calculate_fee(&message, 5000, 0, features), expected);
 
-        // A raw count byte above MAX_AUTH_ENTRIES is capped at one signer
-        // (such a transaction is rejected before fees anyway).
+        // A raw count byte above MAX_AUTH_ENTRIES, or several auth
+        // instructions, are priced as one signer per transaction (such a
+        // transaction is rejected before fees anyway).
         let transfer = system_instruction::transfer(&payer, &Pubkey::new_unique(), 1);
         let auth = solana_instruction::Instruction::new_with_bytes(
             x1_mldsa_account::id(),
             &[255, 1],
             vec![],
         );
-        let message = new_sanitized_message(Message::new(&[transfer, auth], Some(&payer)));
+        let message = new_sanitized_message(Message::new(&[transfer, auth.clone()], Some(&payer)));
         assert_eq!(calculate_fee(&message, 5000, 0, features), expected);
+        if enabled {
+            let transfer = system_instruction::transfer(&payer, &Pubkey::new_unique(), 1);
+            let message = new_sanitized_message(Message::new(
+                &[transfer, auth.clone(), auth.clone(), auth],
+                Some(&payer),
+            ));
+            assert_eq!(calculate_fee(&message, 5000, 0, features), expected);
+        }
     }
 
     /// Build FeeFeatures with all four fee gates explicitly specified.
