@@ -722,6 +722,13 @@ impl Validator {
         const DEBUG_ASSERTION_STATUS: &str = "disabled";
         info!("debug-assertion status: {DEBUG_ASSERTION_STATUS}");
 
+        // X1: run the ML-DSA backend's start-up checks (AWS-LC: linked version
+        // + known-answer self-check, aborting on failure) now, at boot, rather
+        // than at the first ML-DSA verify mid-replay. x86_64 builds use AWS-LC,
+        // other architectures RustCrypto (see x1-mldsa-verify for the rollout
+        // precondition on mixed-backend clusters).
+        info!("ML-DSA verify backend: {}", x1_mldsa_verify::init());
+
         let ValidatorTpuConfig {
             vote_use_quic,
             tpu_connection_pool_size,

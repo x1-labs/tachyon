@@ -12,6 +12,9 @@ use {
 
 pub(crate) const NAME: &str = "rustcrypto";
 
+/// Nothing to set up or self-check: pure Rust, no foreign library.
+pub(crate) fn init() {}
+
 pub(crate) fn verify(
     level: Level,
     public_key: &[u8],

@@ -8209,6 +8209,7 @@ dependencies = [
  "tokio-util 0.7.18",
  "trees",
  "wincode",
+ "x1-mldsa-verify",
 ]
 
 [[package]]

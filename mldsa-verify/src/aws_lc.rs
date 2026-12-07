@@ -145,7 +145,7 @@ fn nid(level: Level) -> i32 {
 /// The AWS-LC version `aws-lc-sys =0.47.0` vendors (see the start-up checks).
 const PINNED_AWS_LC_VERSION: &[u8] = b"AWS-LC 5.12.0";
 
-fn init() {
+pub(crate) fn init() {
     static INIT: Once = Once::new();
     INIT.call_once(|| {
         // SAFETY: `CRYPTO_library_init` takes no arguments, is idempotent and

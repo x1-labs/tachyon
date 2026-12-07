@@ -56,9 +56,11 @@
 //! `tests/` check this against RustCrypto (always compiled into the tests as
 //! the oracle) on random, tampered, ACVP and Wycheproof inputs.
 
-// ROLLOUT PRECONDITION: no validators with different backends (AWS-LC vs
-// RustCrypto, e.g. x86_64 vs aarch64 or old vs new binaries) while any ML-DSA
-// feature is active, unless a runtime gate selects the backend cluster-wide.
+// ROLLOUT PRECONDITION: x86_64 validators run AWS-LC, every other arch runs
+// RustCrypto (and so do old binaries). A cluster mixing them relies on the two
+// being verdict-identical (differential tests only, not a proof): no
+// mixed-backend validators while any ML-DSA feature is active, unless a
+// runtime gate selects the backend cluster-wide.
 #[cfg(all(feature = "aws-lc", target_arch = "x86_64"))]
 mod aws_lc;
 #[cfg(not(all(feature = "aws-lc", target_arch = "x86_64")))]
@@ -71,6 +73,20 @@ use rustcrypto as backend;
 
 /// The backend compiled in: `"aws-lc"` or `"rustcrypto"`.
 pub const BACKEND: &str = backend::NAME;
+
+/// Run the backend's start-up checks now and return [`BACKEND`].
+///
+/// For AWS-LC: library init, the linked-version check and the known-answer
+/// self-check (see the `aws_lc` module), each aborting the process on
+/// failure. The validator calls this at boot, so a mismatched or miscompiled
+/// AWS-LC stops the node before it replays or votes on anything, not at the
+/// first ML-DSA transaction mid-replay. Idempotent and cheap after the first
+/// call; [`verify`] also calls it (a safety net for every other binary).
+/// RustCrypto has nothing to check.
+pub fn init() -> &'static str {
+    backend::init();
+    BACKEND
+}
 
 /// Maximum context string length (FIPS 204: `|ctx| ≤ 255`).
 pub const MAX_CONTEXT_LEN: usize = 255;
@@ -175,6 +191,7 @@ pub fn verify(
     if context.len() > MAX_CONTEXT_LEN {
         return Err(Error::ContextTooLong);
     }
+    // (The AWS-LC backend runs `init` itself on every call.)
     if backend::verify(level, public_key, message, context, signature) {
         Ok(())
     } else {
@@ -192,6 +209,12 @@ mod tests {
         assert_eq!(BACKEND, "rustcrypto");
         #[cfg(all(feature = "aws-lc", target_arch = "x86_64"))]
         assert_eq!(BACKEND, "aws-lc");
+    }
+
+    #[test]
+    fn init_returns_backend_and_is_idempotent() {
+        assert_eq!(init(), BACKEND);
+        assert_eq!(init(), BACKEND);
     }
 
     #[test]
