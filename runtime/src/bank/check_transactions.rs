@@ -824,7 +824,7 @@ mod tests {
 
     #[test]
     fn test_filter_mldsa_account_transactions_unsigned_simulation() {
-        // Review F-3: an unsigned native ML-DSA transaction (all-zero slot,
+        // An unsigned native ML-DSA transaction (all-zero slot,
         // as sent to simulateTransaction with sigVerify=false) is not
         // rejected just for being unsigned.
         use x1_mldsa_account::builder::{MlDsaAccountKeypair, transfer};

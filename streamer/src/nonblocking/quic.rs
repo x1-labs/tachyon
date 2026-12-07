@@ -2349,7 +2349,7 @@ pub mod test {
         assert_eq!(limiter.in_flight(), 0);
     }
 
-    /// F-5: the 1233..=4096-byte v1 class (the only large class while
+    /// The 1233..=4096-byte v1 class (the only large class while
     /// `enable_tx_v1_8k` is off) goes through the same in-flight limit as 8 KiB
     /// transactions, with a 4096-byte stream limit as well as with 8192.
     #[test]

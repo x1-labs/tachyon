@@ -254,7 +254,7 @@ rotates them before any public release.
 never-activated gates of the original PRs would have done:
 
 * v1 pricing (#66) differs from a pre-#66 binary once `enable_tx_v1` or `enable_mldsa_precompile` is active;
-* **F-1:** with `enable_mldsa_87` **inactive**, level 87 is now **rejected** by the precompile
+* with `enable_mldsa_87` **inactive**, level 87 is now **rejected** by the precompile
   (`InvalidDataOffsets`) and by `sol_mldsa_verify` (`InvalidParameterSet`). In #62 and #66 alone it was
   **accepted** under their own gates. A mixed cluster with the precompile or syscall gate active would fork on
   a level-87 instruction.

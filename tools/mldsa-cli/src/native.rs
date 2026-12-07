@@ -1,5 +1,5 @@
-//! Native ML-DSA accounts (`enable_mldsa_accounts`), wire format from
-//! `native-accounts/notes/native-wire.md`:
+//! Native ML-DSA accounts (`enable_mldsa_accounts`), wire format as in
+//! `docs/mldsa/native-accounts.md` and `x1-mldsa-account`:
 //!
 //! * ML-DSA-44 (scheme tag 1) and ML-DSA-87 (scheme tag 3) keys; tag 2
 //!   (ML-DSA-65) is reserved and not a native scheme. ML-DSA-87 objects need
@@ -300,7 +300,7 @@ pub fn verify_transaction(tx: &VersionedTransaction) -> Result<()> {
         m.header.num_required_signatures
     );
     ensure!(auth.len() == 1, "need exactly one auth instruction");
-    // Same as the validator (agent D): the auth instruction takes no accounts.
+    // Same as the validator: the auth instruction takes no accounts.
     ensure!(
         auth[0].accounts.is_empty(),
         "auth instruction must have no accounts"
@@ -743,7 +743,7 @@ mod tests {
         assert_eq!(tx.message.static_account_keys()[0], address(&k).unwrap());
         verify_transaction(&tx).unwrap();
         // Pinned vector (seed 0..31, to [3;32], 1000 lamports, blockhash [42;32]).
-        // Uses the v2 (off-curve) address. Byte-identical to agent D's round-2
+        // Uses the v2 (off-curve) address. Byte-identical to
         // `x1_mldsa_account::builder::transfer` (v2 address, slot magic at the
         // end), whose `check_transaction_signatures` accepts it and rejects
         // `tamper(..)` (checked against a copy of D's crate; the earlier

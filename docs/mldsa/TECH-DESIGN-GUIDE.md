@@ -83,7 +83,7 @@ activates all of them unless `--deactivate-feature` is given.
 | `enable_tx_v1_8k` | `AXdmPqqvmpXcrnNkeXChQR25v27ntCdPqb8Cr8HuHSXf` | v1 ≤ 8,192 B, 10 lamports/byte above 4,096, `MAX_BLOCK_TX_BYTES` 16 MiB | `enable_tx_v1` |
 | `enable_mldsa_87` | `GzxqSKRLMNGVr9CL3ZezfJBoskgeQrmoQLEMx4Na8yVB` | level 87 in the precompile, the syscall and native accounts (tag 3), priced 38,400 CU 8 KB for every ML-DSA-87 transaction that carries a signature (4,627 bytes): native, precompile, syscall verify, vault |
 
-**Gate-off behaviour that matters (F-1).** With `enable_mldsa_87` inactive, a precompile record with
+**Gate-off behaviour that matters.** With `enable_mldsa_87` inactive, a precompile record with
 parameter set 87 fails the instruction with `InvalidDataOffsets`, and `sol_mldsa_verify` with level 87 returns
 `InvalidParameterSet` (1) after charging base + variable cost. PRs #62 / #66 on their own accepted level 87
 under their own gates; the combined release rejects it until `enable_mldsa_87`. Native tag-3 signers were
@@ -1196,7 +1196,7 @@ Run `on`, `vault-on-87-syscall:11`, slot 600, v1, 7,717 bytes, fee 2,420,130, CU
 1. **Release.** Ship this combined release (it contains #62, #63, #64, #65, #66, #67, #68, #69 and #70 together;
    no release may contain the precompile or the syscall without the #66 fee/cost rules and the #70 level gate).
 2. **Wait** until every validator on the cluster runs it. All gates stay inactive until then, on mainnet,
-   testnet and every long-lived devnet (release rule; F-1, §3).
+   testnet and every long-lived devnet (release rule, §3).
 3. **Activate**, one epoch or more apart, checking metrics in between:
    1. `enable_tx_v1` with (or after) `enable_mldsa_fee_model`;
    2. `enable_mldsa_precompile`, and `enable_mldsa_verify_syscall` with it or later;

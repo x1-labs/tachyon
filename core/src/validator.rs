@@ -3392,7 +3392,7 @@ mod tests {
     }
 
     /// The boot-time ML-DSA backend check runs even when the log level is
-    /// below `info` (Fable #67 r7 F-1): only the log line is gated.
+    /// below `info`: only the log line is gated.
     #[test]
     fn test_init_mldsa_backend_runs_below_info() {
         use std::sync::atomic::{AtomicBool, Ordering};

@@ -1229,9 +1229,8 @@ mod tests {
         assert_eq!(sig(&precompile_tx, &precompile_off), SIGNATURE_COST);
     }
 
-    /// Inherited review finding (round 2, F-2): with `enable_mldsa_precompile`
-    /// off, instructions to `MLDSASigVerify` cost exactly what an unknown
-    /// program costs (gating from #66, merged into this branch via #68).
+    /// With `enable_mldsa_precompile` off, instructions to `MLDSASigVerify`
+    /// cost exactly what an unknown program costs.
     #[test]
     fn test_cost_model_mldsa_precompile_gate_off_matches_unknown_program() {
         let (mint_keypair, start_hash) = test_setup();

@@ -109,7 +109,7 @@
 //! slots are verified as Ed25519 signatures as before.
 //!
 //! Naming: the address domain is `x1-mldsa-account-v2` (off-curve address
-//! derivation, round 2) while the signing context stays
+//! derivation) while the signing context stays
 //! `x1-mldsa-account-v1` (the signed-bytes format did not change).
 //!
 //! [FIPS 204]: https://csrc.nist.gov/pubs/fips/204/final
@@ -125,6 +125,24 @@ solana_pubkey::declare_id!("MLDSAAccountAuth111111111111111111111111111");
 pub const ADDRESS_DOMAIN: &[u8] = b"x1-mldsa-account-v2";
 /// FIPS 204 context string used for every native-account ML-DSA signature.
 pub const SIGNING_CONTEXT: &[u8] = b"x1-mldsa-account-v1";
+// The precompile and the syscall refuse this context.
+const _: () = assert!(
+    SIGNING_CONTEXT.len() == x1_mldsa_program::RESERVED_CONTEXTS[0].len()
+        && const_eq(SIGNING_CONTEXT, x1_mldsa_program::RESERVED_CONTEXTS[0])
+);
+const fn const_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
 /// Parameter-set byte for ML-DSA-44 (same naming as the ML-DSA precompile).
 pub const PARAMETER_SET_MLDSA_44: u8 = 44;
 /// Parameter-set byte for ML-DSA-87 (same naming as the ML-DSA precompile).

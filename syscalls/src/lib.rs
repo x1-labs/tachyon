@@ -1035,6 +1035,13 @@ declare_builtin_function!(
         .saturating_sub(x1_mldsa_program::syscall::MLDSA_VERIFY_SYSCALL_BASE_COST);
         invoke_context.compute_meter.consume_checked(variable_cost)?;
 
+        // X1 `enable_mldsa_87`: ML-DSA-87 is an unknown parameter set until
+        // the gate is active, before any length is looked at.
+        if params.parameter_set == MlDsaParameterSet::MlDsa87 as u64
+            && !invoke_context.get_feature_set().enable_mldsa_87
+        {
+            return Ok(MlDsaVerifyError::InvalidParameterSet.into());
+        }
         let parameter_set = match x1_mldsa_program::syscall::check_lengths(
             params.parameter_set,
             params.signature_len,
@@ -1044,13 +1051,9 @@ declare_builtin_function!(
             Ok(parameter_set) => parameter_set,
             Err(error) => return Ok(error.into()),
         };
-        // X1 `enable_mldsa_87`: ML-DSA-87 is an unknown parameter set until
-        // the gate is active; once it is, it costs the extra ML-DSA-87 price
-        // (charged before the verification, whatever the outcome).
+        // ML-DSA-87 (gate checked above) costs the extra ML-DSA-87 price,
+        // charged before the verification, whatever the outcome.
         if parameter_set == MlDsaParameterSet::MlDsa87 {
-            if !invoke_context.get_feature_set().enable_mldsa_87 {
-                return Ok(MlDsaVerifyError::InvalidParameterSet.into());
-            }
             invoke_context.compute_meter.consume_checked(
                 x1_mldsa_program::syscall::MLDSA_VERIFY_SYSCALL_87_EXTRA_COST,
             )?;
@@ -1085,6 +1088,11 @@ declare_builtin_function!(
                 check_aligned,
             )?
         };
+
+        // Contexts reserved for X1 protocol signatures are refused.
+        if x1_mldsa_program::is_reserved_context(context) {
+            return Ok(MlDsaVerifyError::ReservedContext.into());
+        }
 
         // Lengths were checked against the parameter set by `check_lengths`;
         // `x1-mldsa-verify` re-checks them and rejects malformed hints and
@@ -3825,6 +3833,25 @@ mod tests {
                 }
             }
         }
+        // With the gate off, level 87 is refused before any length check:
+        // wrong lengths for 87 still give InvalidParameterSet, not a length
+        // error.
+        let (public_key, signature) = mldsa_sign(MlDsaParameterSet::MlDsa44, &message, b"");
+        let params = mldsa_params(87, signature.len(), public_key.len(), message.len(), 300);
+        let (result, _) = run_mldsa_verify_with_gate(
+            params,
+            &signature,
+            &public_key,
+            &message,
+            b"",
+            100_000,
+            false,
+        );
+        assert_eq!(
+            result.unwrap(),
+            MlDsaVerifyError::InvalidParameterSet as u64
+        );
+
         // Not enough compute units for the ML-DSA-87 extra: the program
         // aborts, nothing is verified.
         let (public_key, signature) = mldsa_sign(MlDsaParameterSet::MlDsa87, &message, b"");
@@ -3839,6 +3866,35 @@ mod tests {
             true,
         );
         assert!(result.is_err());
+    }
+
+    /// The context reserved for native ML-DSA account signatures is refused
+    /// (`ReservedContext`), even for a valid signature under it.
+    #[test]
+    fn test_syscall_mldsa_verify_reserved_context() {
+        use x1_mldsa_program::{MlDsaParameterSet, syscall::MlDsaVerifyError};
+        let message = [3u8; 32];
+        for context in x1_mldsa_program::RESERVED_CONTEXTS {
+            let (public_key, signature) =
+                mldsa_sign(MlDsaParameterSet::MlDsa44, &message, context);
+            let params = mldsa_params(44, 2420, 1312, 32, context.len());
+            let (result, _) = run_mldsa_verify(
+                params,
+                &signature,
+                &public_key,
+                &message,
+                context,
+                100_000,
+            );
+            assert_eq!(result.unwrap(), MlDsaVerifyError::ReservedContext as u64);
+        }
+        // Any other context verifies as usual.
+        let context = b"x1-mldsa-account-v2";
+        let (public_key, signature) = mldsa_sign(MlDsaParameterSet::MlDsa44, &message, context);
+        let params = mldsa_params(44, 2420, 1312, 32, context.len());
+        let (result, _) =
+            run_mldsa_verify(params, &signature, &public_key, &message, context, 100_000);
+        assert_eq!(result.unwrap(), 0);
     }
 
     #[test]

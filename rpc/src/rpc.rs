@@ -3875,7 +3875,18 @@ pub mod rpc_full {
             verify_transaction_size::<VersionedTransaction>(&wire_transaction, preflight_bank)?;
 
             check_mldsa_accounts_gate(&unsanitized_tx, preflight_bank)?;
-            // Verify before sanitizing: see `verify_transaction_signatures`.
+            // Sanitize first, so a malformed transaction is refused before
+            // any (ML-DSA) signature verification work; then verify the
+            // unsanitized form (see `verify_transaction_signatures`).
+            let transaction = sanitize_transaction(
+                unsanitized_tx.clone(),
+                preflight_bank,
+                preflight_bank.get_reserved_account_keys(),
+                preflight_bank
+                    .feature_set
+                    .snapshot()
+                    .limit_instruction_accounts,
+            )?;
             let verification_error = if skip_preflight {
                 None
             } else {
@@ -3885,16 +3896,6 @@ pub mod rpc_full {
                 )
                 .err()
             };
-
-            let transaction = sanitize_transaction(
-                unsanitized_tx,
-                preflight_bank,
-                preflight_bank.get_reserved_account_keys(),
-                preflight_bank
-                    .feature_set
-                    .snapshot()
-                    .limit_instruction_accounts,
-            )?;
             let blockhash = *transaction.message().recent_blockhash();
             let message_hash = *transaction.message_hash();
             let signature = *transaction.signature();
@@ -4054,19 +4055,20 @@ pub mod rpc_full {
             }
 
             check_mldsa_accounts_gate(&unsanitized_tx, bank)?;
-            // Verify before sanitizing: see `verify_transaction_signatures`.
+            // Sanitize first, so a malformed transaction is refused before
+            // any (ML-DSA) signature verification work; then verify the
+            // unsanitized form (see `verify_transaction_signatures`).
+            let transaction = sanitize_transaction(
+                unsanitized_tx.clone(),
+                bank,
+                bank.get_reserved_account_keys(),
+                bank.feature_set.snapshot().limit_instruction_accounts,
+            )?;
             let verification_error = if sig_verify {
                 verify_transaction_signatures(&unsanitized_tx, bank.mldsa_account_features()).err()
             } else {
                 None
             };
-
-            let transaction = sanitize_transaction(
-                unsanitized_tx,
-                bank,
-                bank.get_reserved_account_keys(),
-                bank.feature_set.snapshot().limit_instruction_accounts,
-            )?;
 
             let simulation_result = if let Some(err) = verification_error {
                 TransactionSimulationResult::new_error(err)
@@ -9264,7 +9266,7 @@ pub mod tests {
         assert_eq!(slot, 3);
     }
 
-    // #63 review F-5: the pre-decode guard follows the bank's largest
+    // The pre-decode guard follows the bank's largest
     // accepted payload; the formulas match the worst-case (all 0xff)
     // encodings exactly at the three limits and never under-estimate.
     #[test]
@@ -9325,7 +9327,7 @@ pub mod tests {
         );
     }
 
-    // #63 review F-7: trailing bytes after a v1 transaction or message are
+    // Trailing bytes after a v1 transaction or message are
     // rejected; legacy keeps upstream's tolerance.
     #[test]
     fn test_decode_and_deserialize_rejects_v1_trailing_bytes() {

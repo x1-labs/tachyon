@@ -621,7 +621,7 @@ mod tests {
         data
     }
 
-    /// F-4: buffer slots grown by 8 KiB v1 transactions do not keep that
+    /// Buffer slots grown by 8 KiB v1 transactions do not keep that
     /// capacity after the transaction is removed, rejected, or the slot is
     /// reused for a small packet.
     #[test]

@@ -421,7 +421,7 @@ fn main() {
                 );
             }
             "v1-cbix" => {
-                // Reviewer F-1/F-2 shape: precompile + SetComputeUnitLimit(0)
+                // Precompile + SetComputeUnitLimit(0)
                 // inside a v1 message (ignored for the fee under the new gates).
                 let mut data = vec![2u8];
                 data.extend_from_slice(&0u32.to_le_bytes());

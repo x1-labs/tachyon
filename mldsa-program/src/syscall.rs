@@ -186,6 +186,9 @@ pub enum MlDsaVerifyError {
     ContextTooLong = 4,
     /// The signature is malformed or does not verify.
     InvalidSignature = 5,
+    /// The context is reserved for X1 protocol signatures
+    /// ([`crate::RESERVED_CONTEXTS`]).
+    ReservedContext = 6,
 }
 
 impl MlDsaVerifyError {
@@ -196,6 +199,7 @@ impl MlDsaVerifyError {
             3 => Some(Self::InvalidPublicKeyLength),
             4 => Some(Self::ContextTooLong),
             5 => Some(Self::InvalidSignature),
+            6 => Some(Self::ReservedContext),
             _ => None,
         }
     }
@@ -215,6 +219,7 @@ impl core::fmt::Display for MlDsaVerifyError {
             Self::InvalidPublicKeyLength => "invalid ML-DSA public key length",
             Self::ContextTooLong => "ML-DSA context longer than 255 bytes",
             Self::InvalidSignature => "invalid ML-DSA signature",
+            Self::ReservedContext => "ML-DSA context reserved for X1 protocol signatures",
         })
     }
 }
@@ -383,12 +388,13 @@ mod tests {
             (3, MlDsaVerifyError::InvalidPublicKeyLength),
             (4, MlDsaVerifyError::ContextTooLong),
             (5, MlDsaVerifyError::InvalidSignature),
+            (6, MlDsaVerifyError::ReservedContext),
         ] {
             assert_eq!(u64::from(error), code);
             assert_eq!(MlDsaVerifyError::from_u64(code), Some(error));
         }
         assert_eq!(MlDsaVerifyError::from_u64(0), None);
-        assert_eq!(MlDsaVerifyError::from_u64(6), None);
+        assert_eq!(MlDsaVerifyError::from_u64(7), None);
     }
 
     #[test]

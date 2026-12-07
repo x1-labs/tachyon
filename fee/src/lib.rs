@@ -1797,7 +1797,7 @@ mod tests {
         }
     }
 
-    // F-6: billable size == wire size - config bytes for richer v1 shapes.
+    // Billable size == wire size - config bytes for richer v1 shapes.
     #[test_case(false; "no_config")]
     #[test_case(true; "full_config")]
     fn test_v1_billable_size_max_signers(with_config: bool) {
@@ -1913,7 +1913,7 @@ mod tests {
         (message, wire)
     }
 
-    // F-2: the vote fee exemption waives the compute-unit fee, not the
+    // The vote fee exemption waives the compute-unit fee, not the
     // enable_tx_v1_8k size surcharge.
     #[test]
     fn test_padded_v1_vote_pays_size_surcharge() {

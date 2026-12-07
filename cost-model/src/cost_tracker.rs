@@ -1301,7 +1301,7 @@ mod block_tx_bytes_tests {
 
     // enable_tx_v1_8k on: the byte budget rejects the transaction that would
     // push the block past it, atomically, and `remove` gives the bytes back.
-    /// F-1 with ML-DSA-87: a block of native ML-DSA-87 transfers (7,487 bytes
+    /// ML-DSA-87: a block of native ML-DSA-87 transfers (7,487 bytes
     /// each) stops at `MAX_BLOCK_TX_BYTES` when only the byte budget limits
     /// it; with the default compute-unit limits the block cost limit binds
     /// first (ML-DSA-87 signers are priced at 38,400 CU), so the byte budget

@@ -9,7 +9,11 @@
 //!   parameter-set byte (44 / 65 / 87); ML-DSA-87 only while
 //!   `enable_mldsa_87` is active (rejected as an unknown parameter set
 //!   before that);
-//! * 1..=8 signatures per instruction, every one must verify.
+//! * 1..=8 signatures per instruction, every one must verify;
+//! * the contexts in `x1_mldsa_program::RESERVED_CONTEXTS`
+//!   (`x1-mldsa-account-v1`, native ML-DSA account signatures) are refused;
+//! * v1 transactions only: the bank rejects legacy / v0 transactions with an
+//!   instruction to the precompile (`UnsupportedVersion`).
 //!
 //! Error mapping:
 //!
@@ -20,7 +24,8 @@
 //! | unknown parameter set, non-zero reserved byte,              | `InvalidDataOffsets`         |
 //! | context longer than 255 bytes, instruction index out of     |                              |
 //! | range, referenced bytes out of bounds                       |                              |
-//! | malformed signature encoding or failed verification         | `InvalidSignature`           |
+//! | reserved context, malformed signature encoding or failed    | `InvalidSignature`           |
+//! | verification                                                |                              |
 //!
 //! All offsets records are parsed and bounds-checked before any signature is
 //! verified, so malformed instructions are rejected without doing any
@@ -153,8 +158,12 @@ fn resolve<'a>(
 }
 
 /// Verifies one request through `x1-mldsa-verify` (the validator's single
-/// ML-DSA verify entry point; AWS-LC or RustCrypto by cargo feature).
+/// ML-DSA verify entry point, AWS-LC). A reserved context is refused without
+/// verifying.
 fn verify_one(request: &Request) -> Result<(), PrecompileError> {
+    if x1_mldsa_program::is_reserved_context(request.context) {
+        return Err(PrecompileError::InvalidSignature);
+    }
     let level = match request.parameter_set {
         MlDsaParameterSet::MlDsa44 => x1_mldsa_verify::Level::MlDsa44,
         MlDsaParameterSet::MlDsa65 => x1_mldsa_verify::Level::MlDsa65,
@@ -339,6 +348,25 @@ pub mod tests {
             }
             // empty message
             let (data, _, _) = single(parameter_set, b"", b"");
+            assert_eq!(run(&data, &[&data]), Ok(()));
+        }
+    }
+
+    /// The context reserved for native ML-DSA account signatures is refused,
+    /// even with a valid signature under it, at every level.
+    #[test]
+    fn test_reserved_context_refused() {
+        for parameter_set in MlDsaParameterSet::ALL {
+            for context in x1_mldsa_program::RESERVED_CONTEXTS {
+                let (data, _, _) = single(parameter_set, b"a transaction payload", context);
+                assert_eq!(
+                    run(&data, &[&data]),
+                    Err(PrecompileError::InvalidSignature),
+                    "{parameter_set:?}"
+                );
+            }
+            // A neighbouring context is an ordinary application context.
+            let (data, _, _) = single(parameter_set, b"a transaction payload", b"x1-mldsa-account-v");
             assert_eq!(run(&data, &[&data]), Ok(()));
         }
     }

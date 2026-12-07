@@ -6445,7 +6445,7 @@ fn quote_and_charge(bank: &Bank, payer: &Pubkey, tx: VersionedTransaction) -> (u
     (quoted, charged)
 }
 
-// #63 review F-1 / F-2: with `enable_tx_v1` active a v1 transaction pays for the
+// With the v1 fee rules (`enable_x1_tx_v1_fees`) a v1 transaction pays for the
 // compute-unit limit it executes with (its `TransactionConfig`), never for
 // what compute-budget instructions in it say, and `getFeeForMessage` quotes
 // exactly what is charged (config priority fee, no `SetComputeUnitPrice`).
@@ -6510,7 +6510,7 @@ fn test_v1_fee_follows_transaction_config() {
         (solana_fee::MINIMUM_BASE_FEE, solana_fee::MINIMUM_BASE_FEE)
     );
 
-    // F-2: the config priority fee is quoted and charged ...
+    // The config priority fee is quoted and charged ...
     let (quoted, charged) = quote_and_charge(
         &bank,
         &payer.pubkey(),
@@ -12577,10 +12577,10 @@ fn mldsa_fee_bank(fee_model: bool) -> (Arc<Bank>, Arc<RwLock<BankForks>>, Keypai
     (bank, bank_forks, mint_keypair)
 }
 
-// With `enable_tx_v1` and the precompile active, a v1 message is priced under
-// the v1 fee rules whether or not `enable_mldsa_fee_model` is active (that gate
-// only matters for legacy / v0, which cannot carry an ML-DSA signature).
-#[test_case(false, 144_000; "fee model off: v1 rules under enable_tx_v1")]
+// With the precompile active, a v1 message is priced under the v1 fee rules
+// whether or not `enable_mldsa_fee_model` is active (that gate only matters
+// for legacy / v0, which cannot carry an ML-DSA precompile instruction).
+#[test_case(false, 144_000; "fee model off: v1 rules under enable_x1_tx_v1_fees")]
 #[test_case(true, 144_000; "fee model on: 14,400 CU per ML-DSA signature")]
 fn test_mldsa_fee_model_gate(fee_model: bool, expected_fee: u64) {
     let (bank, _bank_forks, mint_keypair) = mldsa_fee_bank(fee_model);
@@ -13108,10 +13108,10 @@ fn mldsa44_precompile_instruction(tamper: bool, message_byte: u8) -> Instruction
     .unwrap()
 }
 
-/// Fable r2 F-1 / F-2, r3 F-4: precompile active, fee model not active. The
+/// Precompile active, fee model not active. The
 /// cost model charges 14,400 CU per ML-DSA signature (the precompile
 /// verifies), a compute-budget instruction inside the v1 message does not
-/// lower the fee, and the v1 rules (on under `enable_tx_v1`) price the
+/// lower the fee, and the v1 rules (`enable_x1_tx_v1_fees`) price the
 /// precompile per signature, exactly as with the fee model.
 #[test]
 fn test_mldsa_precompile_on_fee_model_off_cost_and_fee() {
@@ -13200,8 +13200,8 @@ fn test_mldsa_precompile_on_fee_model_off_cost_and_fee() {
 }
 
 /// The three ML-DSA gates activate mid-chain, at an epoch boundary, on a
-/// chain where `enable_tx_v1` is already active (Fable r3 F-6):
-/// * before: the `enable_tx_v1`-only state. v1 rules already apply (a
+/// chain where `enable_tx_v1` and `enable_x1_tx_v1_fees` are already active:
+/// * before: the v1-only state. v1 rules already apply (a
 ///   compute-budget instruction in a v1 message does not lower the fee); the
 ///   ML-DSA id is an ordinary missing program with no block cost; the syscall
 ///   is unresolved.
@@ -13456,7 +13456,7 @@ fn test_mldsa_native_account_fee_payer_and_transfer() {
     assert_eq!(bank.get_balance(&destination), 1_234_567);
     assert_eq!(bank.get_balance(&address), 10_000_000 - 1_234_567 - fee);
 
-    // Review F-3: simulation (sigVerify=false) of the unsigned transaction
+    // Simulation (sigVerify=false) of the unsigned transaction
     // works: same fee, no SignatureFailure, nothing committed.
     let mut unsigned = transfer(&key, &destination, 1_000, bank.last_blockhash()).unwrap();
     unsigned.signatures[0] = Signature::default();
@@ -13504,7 +13504,7 @@ fn test_mldsa_native_account_fee_payer_and_transfer() {
     );
     assert_eq!(bank.get_balance(&mint.pubkey()), 10_000_000);
 
-    // Review F-3 (simulation exception): the same transaction with an
+    // Simulation exception: the same transaction with an
     // all-zero signature slot is let through check_transactions, but it can
     // never pass signature verification, so no verifying path executes it.
     let mut zeroed = bogus;

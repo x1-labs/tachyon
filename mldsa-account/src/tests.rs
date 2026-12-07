@@ -132,7 +132,7 @@ fn test_derived_addresses_are_off_curve() {
     }
 }
 
-/// Shared vectors with the CLI / JS implementations (agent B).
+/// Shared vectors with the CLI / JS implementations.
 #[test]
 fn test_address_v2_vectors() {
     let vectors: serde_json::Value =
@@ -236,7 +236,7 @@ fn test_on_curve_address_rejected_as_signer() {
     assert_eq!(check(&tx, true), Err(SignerVerifyError::AddressMismatch(0)));
 }
 
-/// Review F-1: with two ML-DSA signers a co-signer could re-sign (new
+/// With two ML-DSA signers a co-signer could re-sign (new
 /// signature, new message hash, other signature still valid) and replay the
 /// transaction. Two entries are therefore rejected outright.
 #[test]

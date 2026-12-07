@@ -111,8 +111,8 @@
 //!
 //! # Fees
 //!
-//! A v1 message is priced under the *v1 fee rules* whenever `enable_tx_v1`
-//! (or either ML-DSA gate) is active: each ML-DSA signature costs
+//! A v1 message is priced under the *v1 fee rules* whenever
+//! `enable_x1_tx_v1_fees` (or either ML-DSA fee gate) is active: each ML-DSA signature costs
 //! [`MLDSA_VERIFY_COMPUTE_UNITS`] (14,400 CU = 144,000 lamports) once
 //! `enable_mldsa_precompile` is active (an ML-DSA-87 signature
 //! [`MLDSA_87_VERIFY_COMPUTE_UNITS`], 38,400 CU = 384,000 lamports, once
@@ -130,11 +130,10 @@
 //!
 //! # Activation and release
 //!
-//! The fee rules are tied to the gates in code, so no activation order opens a
-//! cheap window. Binaries without these fee and cost rules price v1 and
-//! ML-DSA transactions differently, so `enable_tx_v1` and
-//! `enable_mldsa_precompile` must stay inactive until every validator runs a
-//! release that has them: see `docs/mldsa/rollout.md`.
+//! The ML-DSA fee rules are tied to the ML-DSA gates in code.
+//! `enable_x1_tx_v1_fees` must be active no later than `enable_tx_v1`, and
+//! all of these gates must stay inactive until every validator runs a
+//! release that has these fee and cost rules: see `docs/mldsa/rollout.md`.
 //!
 //! [FIPS 204]: https://csrc.nist.gov/pubs/fips/204/final
 
@@ -231,6 +230,19 @@ pub const DATA_START: usize = SIGNATURE_OFFSETS_START + SIGNATURE_OFFSETS_SERIAL
 pub const MAX_SIGNATURES_PER_INSTRUCTION: u8 = 8;
 /// Maximum FIPS 204 context string length.
 pub const MAX_CONTEXT_LEN: usize = 255;
+
+/// FIPS 204 context strings reserved for X1 protocol signatures. The
+/// precompile and the `sol_mldsa_verify` syscall refuse them, so a signature
+/// made for the protocol (a native ML-DSA account authorizing a transaction,
+/// context `x1-mldsa-account-v1`, see `x1-mldsa-account`) is never accepted
+/// as an application signature, and wallets refuse to sign arbitrary
+/// messages under them.
+pub const RESERVED_CONTEXTS: &[&[u8]] = &[b"x1-mldsa-account-v1"];
+
+/// Whether `context` is one of the [`RESERVED_CONTEXTS`].
+pub fn is_reserved_context(context: &[u8]) -> bool {
+    RESERVED_CONTEXTS.contains(&context)
+}
 /// Instruction index value that refers to the precompile instruction itself.
 pub const CURRENT_INSTRUCTION_INDEX: u16 = u16::MAX;
 
