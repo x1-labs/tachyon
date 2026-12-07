@@ -292,6 +292,7 @@ impl SigVerifyWorkerPool {
                 enable_mldsa_accounts: working_bank
                     .feature_set
                     .is_active(&agave_feature_set::enable_mldsa_accounts::id()),
+                enable_mldsa_87: snapshot.enable_mldsa_87,
             }
         };
         let (_, verify_time_us) = measure_us!(sigverify::ed25519_verify_serial(
@@ -369,6 +370,7 @@ mod tests {
             enable_tx_v1,
             enable_tx_v1_8k,
             enable_mldsa_accounts: false,
+            enable_mldsa_87: false,
         };
         assert_eq!(
             features.max_v1_transaction_size(),

@@ -23,6 +23,8 @@ pub struct SigverifyFeatures {
     pub enable_tx_v1_8k: bool,
     /// X1 `enable_mldsa_accounts`: native ML-DSA signers (CPU only).
     pub enable_mldsa_accounts: bool,
+    /// X1 `enable_mldsa_87`: native ML-DSA-87 signers.
+    pub enable_mldsa_87: bool,
 }
 
 /// `agave_feature_set::enable_tx_v1_8k::MAX_TRANSACTION_SIZE` (perf does not
@@ -51,7 +53,10 @@ fn verify_packet(
     features: SigverifyFeatures,
 ) -> bool {
     let max_v1_transaction_size = features.max_v1_transaction_size();
-    let enable_mldsa_accounts = features.enable_mldsa_accounts;
+    let mldsa_features = x1_mldsa_account::AccountFeatures::new(
+        features.enable_mldsa_accounts,
+        features.enable_mldsa_87,
+    );
     // If this packet was already marked as discard, drop it
     if packet.meta().discard() {
         return false;
@@ -93,7 +98,7 @@ fn verify_packet(
                     message,
                     signatures,
                     static_account_keys,
-                    enable_mldsa_accounts,
+                    mldsa_features,
                 );
                 (is_simple_vote_tx, verified)
             }
@@ -870,8 +875,75 @@ mod tests {
             enable_tx_v1: true,
             enable_tx_v1_8k,
             enable_mldsa_accounts: true,
+            enable_mldsa_87: true,
         };
         assert!(verify_packet(&mut packet.as_mut(), false, features));
+    }
+
+    fn mldsa_87_transfer_tx() -> VersionedTransaction {
+        let key = x1_mldsa_account::builder::MlDsaAccountKeypair::from_seed_87(&[6u8; 32]);
+        x1_mldsa_account::builder::transfer(
+            &key,
+            &solana_pubkey::Pubkey::new_unique(),
+            42,
+            solana_hash::Hash::default(),
+        )
+        .unwrap()
+    }
+
+    /// X1 `enable_mldsa_87`: a native ML-DSA-87 transfer (7,487 bytes)
+    /// verifies only with `enable_mldsa_87` and `enable_tx_v1_8k` both on;
+    /// a native ML-DSA-44 transfer does not depend on either.
+    // (enable_tx_v1_8k, enable_mldsa_87, expected_87)
+    #[test_case(true, true, true; "8k_on_87_on")]
+    #[test_case(true, false, false; "8k_on_87_off")]
+    #[test_case(false, true, false; "8k_off_87_on")]
+    #[test_case(false, false, false; "8k_off_87_off")]
+    fn test_verify_packet_mldsa_87_signer(
+        enable_tx_v1_8k: bool,
+        enable_mldsa_87: bool,
+        expected_87: bool,
+    ) {
+        let features = SigverifyFeatures {
+            enable_tx_v1: true,
+            enable_tx_v1_8k,
+            enable_mldsa_accounts: true,
+            enable_mldsa_87,
+        };
+        let data87 = wincode::serialize(&mldsa_87_transfer_tx()).unwrap();
+        assert_eq!(data87.len(), 7487);
+        let mut packet = BytesPacket::from_bytes(None, data87);
+        assert_eq!(
+            verify_packet(&mut packet.as_mut(), false, features),
+            expected_87
+        );
+        let mut packet =
+            BytesPacket::from_bytes(None, wincode::serialize(&mldsa_transfer_tx()).unwrap());
+        assert!(verify_packet(&mut packet.as_mut(), false, features));
+    }
+
+    #[test]
+    fn test_verify_packet_mldsa_87_signer_tampered() {
+        let features = SigverifyFeatures {
+            enable_tx_v1: true,
+            enable_tx_v1_8k: true,
+            enable_mldsa_accounts: true,
+            enable_mldsa_87: true,
+        };
+        let mut tx = mldsa_87_transfer_tx();
+        if let VersionedMessage::V1(message) = &mut tx.message {
+            message.instructions[0].data[4] ^= 1;
+        }
+        let mut packet = BytesPacket::from_bytes(None, wincode::serialize(&tx).unwrap());
+        assert!(!verify_packet(&mut packet.as_mut(), false, features));
+        // the accounts gate off rejects it too
+        let mut packet =
+            BytesPacket::from_bytes(None, wincode::serialize(&mldsa_87_transfer_tx()).unwrap());
+        let off = SigverifyFeatures {
+            enable_mldsa_accounts: false,
+            ..features
+        };
+        assert!(!verify_packet(&mut packet.as_mut(), false, off));
     }
 
     fn mldsa_transfer_tx() -> VersionedTransaction {

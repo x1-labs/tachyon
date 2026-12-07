@@ -9254,6 +9254,7 @@ fn calculate_test_fee(message: &impl SVMMessage, fee_structure: &FeeStructure) -
             enable_mldsa_accounts: false,
             enable_mldsa_fee_model: false,
             enable_mldsa_precompile: false,
+            enable_mldsa_87: false,
             enable_tx_v1_8k: false,
             enable_tx_v1: false,
         },
@@ -13493,7 +13494,7 @@ fn test_mldsa_native_account_fee_payer_and_transfer() {
     )
     .unwrap();
     assert_eq!(
-        hashed.unverified_signatures.verify(true),
+        hashed.unverified_signatures.verify(x1_mldsa_account::AccountFeatures::all()),
         Err(TransactionError::SignatureFailure)
     );
 }
@@ -13560,4 +13561,291 @@ fn test_mldsa_native_account_transfer_with_tx_v1_8k_gate(enable_tx_v1_8k: bool) 
     );
     assert_eq!(bank.get_balance(&destination), 1_000_000);
     assert_eq!(bank.get_balance(&address), 10_000_000 - 1_000_000 - fee);
+}
+
+/// X1 `enable_mldsa_87`: a native ML-DSA-87 account funds, pays its own fee
+/// (ML-DSA-87 signer price + `enable_tx_v1_8k` size surcharge, equal to
+/// `get_fee_for_message` and the simulation fee) and transfers, with
+/// `enable_mldsa_87` and `enable_tx_v1_8k` active. With either gate off the
+/// transaction is rejected before any fee (size: `SanitizeFailure`, gate:
+/// `SignatureFailure`) while ML-DSA-44 keeps working.
+// (enable_mldsa_87, enable_tx_v1_8k)
+#[test_case(true, true; "all_on")]
+#[test_case(false, true; "mldsa_87_off")]
+#[test_case(true, false; "tx_v1_8k_off")]
+fn test_mldsa_87_native_account_transfer(enable_mldsa_87: bool, enable_tx_v1_8k: bool) {
+    use x1_mldsa_account::builder::{MlDsaAccountKeypair, transfer};
+
+    let accounts_gate = feature_set::enable_mldsa_accounts::id();
+    let GenesisConfigInfo {
+        mut genesis_config, ..
+    } = create_genesis_config_with_leader(1_000_000_000_000, &solana_pubkey::new_rand(), 42);
+    genesis_config.fee_rate_governor = FeeRateGovernor::new(5000, 0);
+    let mut inactive = vec![accounts_gate];
+    if !enable_mldsa_87 {
+        inactive.push(feature_set::enable_mldsa_87::id());
+    }
+    if !enable_tx_v1_8k {
+        inactive.push(feature_set::enable_tx_v1_8k::id());
+    }
+    crate::genesis_utils::deactivate_features(&mut genesis_config, &inactive);
+    let mut bank = Bank::new_for_tests(&genesis_config);
+    bank.activate_feature(&feature_set::enable_tx_v1::id());
+    bank.store_account(
+        &accounts_gate,
+        &feature::create_account(&Feature::default(), 42),
+    );
+    bank.compute_and_apply_new_feature_activations();
+    let (bank, bank_forks) = bank.wrap_with_bank_forks_for_tests();
+    let bank = new_from_parent_with_fork_next_slot(bank, bank_forks.as_ref());
+    assert_eq!(bank.feature_set.snapshot().enable_mldsa_87, enable_mldsa_87);
+    assert_eq!(bank.feature_set.snapshot().enable_tx_v1_8k, enable_tx_v1_8k);
+    assert_eq!(
+        bank.mldsa_account_features(),
+        x1_mldsa_account::AccountFeatures::new(true, enable_mldsa_87)
+    );
+
+    let key87 = MlDsaAccountKeypair::from_seed_87(&[87u8; 32]);
+    let key44 = MlDsaAccountKeypair::from_seed(&[87u8; 32]);
+    assert_ne!(key87.address(), key44.address());
+    let destination = Pubkey::new_unique();
+    for key in [&key87, &key44] {
+        bank.store_account(
+            &key.address(),
+            &AccountSharedData::new(10_000_000, 0, &system_program::id()),
+        );
+    }
+    let tx87 = transfer(&key87, &destination, 1_000_000, bank.last_blockhash()).unwrap();
+    let size = wincode::serialized_size(&tx87).unwrap() as usize;
+    assert_eq!(size, 7_487);
+
+    // ML-DSA-44 is unaffected by both gates.
+    let tx44 = transfer(&key44, &destination, 1_000, bank.last_blockhash()).unwrap();
+    bank.verify_transaction(tx44.clone(), TransactionVerificationMode::FullVerification)
+        .unwrap();
+
+    if !(enable_mldsa_87 && enable_tx_v1_8k) {
+        let expected = if enable_tx_v1_8k {
+            TransactionError::SignatureFailure
+        } else {
+            TransactionError::SanitizeFailure
+        };
+        for mode in [
+            TransactionVerificationMode::FullVerification,
+            TransactionVerificationMode::HashOnly,
+        ] {
+            assert_eq!(
+                bank.verify_transaction(tx87.clone(), mode).err(),
+                Some(expected.clone())
+            );
+        }
+        if !enable_mldsa_87 {
+            // Execution path without sigverify: rejected before any fee.
+            assert_eq!(
+                bank.try_process_entry_transactions(vec![tx87]).unwrap(),
+                vec![Err(TransactionError::SignatureFailure)]
+            );
+        }
+        assert_eq!(bank.get_balance(&key87.address()), 10_000_000);
+        assert_eq!(
+            bank.try_process_entry_transactions(vec![tx44]).unwrap(),
+            vec![Ok(())]
+        );
+        return;
+    }
+
+    let verified = bank
+        .verify_transaction(tx87.clone(), TransactionVerificationMode::FullVerification)
+        .unwrap();
+    assert_eq!(verified.message().fee_payer(), &key87.address());
+    let cost =
+        solana_cost_model::cost_model::CostModel::calculate_cost(&verified, &bank.feature_set);
+    assert_eq!(
+        cost.signature_cost(),
+        solana_cost_model::block_cost_limits::SIGNATURE_COST
+            + solana_cost_model::block_cost_limits::MLDSA_87_VERIFY_COST
+    );
+    // (system 150 + ML-DSA-87 signer 38,400) CU x 10 + 10 lamports per v1
+    // byte above 4096 (wire size minus the 8 config bytes)
+    let fee = bank.get_fee_for_message(verified.message()).unwrap();
+    let surcharge = (size as u64 - 8 - 4096) * 10;
+    assert_eq!(fee, (150 + 38_400) * 10 + surcharge);
+    assert_eq!(fee, 419_330);
+
+    // tampered message / wrong level fail signature verification
+    let mut tampered = tx87.clone();
+    if let VersionedMessage::V1(message) = &mut tampered.message {
+        message.instructions[0].data[4] ^= 1;
+    }
+    assert_eq!(
+        bank.verify_transaction(tampered, TransactionVerificationMode::FullVerification)
+            .err(),
+        Some(TransactionError::SignatureFailure)
+    );
+
+    // simulation quotes the same fee
+    let simulation = bank.simulate_transaction_unchecked(&verified, false);
+    assert_eq!(simulation.result, Ok(()));
+    assert_eq!(simulation.fee, Some(fee));
+
+    assert_eq!(
+        bank.try_process_entry_transactions(vec![tx87.clone()])
+            .unwrap(),
+        vec![Ok(())]
+    );
+    assert_eq!(bank.get_balance(&destination), 1_000_000);
+    assert_eq!(
+        bank.get_balance(&key87.address()),
+        10_000_000 - 1_000_000 - fee
+    );
+    // replay protection
+    assert_eq!(
+        bank.try_process_entry_transactions(vec![tx87]).unwrap(),
+        vec![Err(TransactionError::AlreadyProcessed)]
+    );
+}
+
+/// X1 `enable_mldsa_87` through `sol_mldsa_verify` (verify-example program,
+/// v0 under loader v2 and v3 under loader v3): with the gate on, an
+/// ML-DSA-87 key registers and its signatures verify (tampered message
+/// fails with `InvalidSignature`); with the gate off, Register refuses the
+/// ML-DSA-87 key and Verify against an already registered ML-DSA-87 key fails
+/// with `InvalidParameterSet`. ML-DSA-44 registration is unaffected.
+// (enable_mldsa_87, sbpf_v3)
+#[test_case(true, false; "on_v0")]
+#[test_case(false, false; "off_v0")]
+#[test_case(true, true; "on_v3")]
+#[test_case(false, true; "off_v3")]
+fn test_mldsa_verify_syscall_mldsa_87(enable_mldsa_87: bool, sbpf_v3: bool) {
+    use ml_dsa::{KeyExport, MlDsa44, MlDsa87, SigningKey};
+    use x1_mldsa_program::syscall::MlDsaVerifyError;
+    let deactivate = if enable_mldsa_87 {
+        vec![]
+    } else {
+        vec![feature_set::enable_mldsa_87::id()]
+    };
+    let (elf, upgradeable) = if sbpf_v3 {
+        (MLDSA_VERIFY_EXAMPLE_V3_ELF, true)
+    } else {
+        (MLDSA_VERIFY_EXAMPLE_ELF, false)
+    };
+    let (bank, _bank_forks, payer, program_id) =
+        mldsa_syscall_bank_with_elf(&deactivate, elf, upgradeable);
+    assert_eq!(bank.feature_set.snapshot().enable_mldsa_87, enable_mldsa_87);
+    let tx_with = |instructions: &[Instruction], extra: &[&Keypair]| {
+        let message = v1::Message::try_compile_with_config(
+            &payer.pubkey(),
+            instructions,
+            bank.last_blockhash(),
+            v1::TransactionConfig {
+                compute_unit_limit: Some(200_000),
+                loaded_accounts_data_size_limit: Some(256 * 1024),
+                ..v1::TransactionConfig::empty()
+            },
+        )
+        .unwrap();
+        let mut signers = vec![&payer];
+        signers.extend_from_slice(extra);
+        VersionedTransaction::try_new(VersionedMessage::V1(message), &signers).unwrap()
+    };
+    let register = |parameter_set: u8, public_key: &[u8]| {
+        let key_account = Keypair::new();
+        bank.store_account(
+            &key_account.pubkey(),
+            &AccountSharedData::new(
+                bank.get_minimum_balance_for_rent_exemption(8 + public_key.len()),
+                8 + public_key.len(),
+                &program_id,
+            ),
+        );
+        let mut data = vec![0u8, parameter_set];
+        data.extend_from_slice(public_key);
+        let ix = Instruction::new_with_bytes(
+            program_id,
+            &data,
+            vec![AccountMeta::new(key_account.pubkey(), true)],
+        );
+        let tx = tx_with(&[ix], &[&key_account]);
+        let result = bank.try_process_entry_transactions(vec![tx]).unwrap();
+        (key_account.pubkey(), result)
+    };
+
+    // ML-DSA-44 registration works either way.
+    let key44 = SigningKey::<MlDsa44>::from_seed(&[44u8; 32].into());
+    let (_, result) = register(44, &key44.as_ref().to_bytes());
+    assert_eq!(result, vec![Ok(())]);
+
+    let key87 = SigningKey::<MlDsa87>::from_seed(&[87u8; 32].into());
+    let pk87 = key87.as_ref().to_bytes();
+    assert_eq!(pk87.len(), 2592);
+    let (registered, result) = register(87, &pk87);
+    let key_account = if enable_mldsa_87 {
+        assert_eq!(result, vec![Ok(())]);
+        registered
+    } else {
+        assert_eq!(
+            result,
+            vec![Err(TransactionError::InstructionError(
+                0,
+                InstructionError::Custom(MlDsaVerifyError::InvalidParameterSet as u32)
+            ))]
+        );
+        // An ML-DSA-87 key account written before the gate (e.g. directly):
+        // Verify still refuses it.
+        let key_account = Pubkey::new_unique();
+        bank.store_account(
+            &key_account,
+            &AccountSharedData::from(Account {
+                lamports: bank.get_minimum_balance_for_rent_exemption(8 + pk87.len()),
+                data: x1_mldsa_program::syscall::registered_public_key_data(
+                    x1_mldsa_program::MlDsaParameterSet::MlDsa87,
+                    &pk87,
+                )
+                .unwrap(),
+                owner: program_id,
+                executable: false,
+                rent_epoch: 0,
+            }),
+        );
+        key_account
+    };
+
+    let message = [9u8; 64];
+    let signature = key87
+        .expanded_key()
+        .sign_deterministic(&message, b"")
+        .unwrap()
+        .encode();
+    assert_eq!(signature.len(), 4627);
+    let verify = |message: &[u8]| {
+        let mut data = vec![1u8];
+        data.extend_from_slice(&signature);
+        data.extend_from_slice(message);
+        let ix = Instruction::new_with_bytes(
+            program_id,
+            &data,
+            vec![AccountMeta::new_readonly(key_account, false)],
+        );
+        let tx = tx_with(&[ix], &[]);
+        // above 4096 bytes: needs enable_tx_v1_8k (active here)
+        assert!(wincode::serialized_size(&tx).unwrap() > 4096);
+        bank.try_process_entry_transactions(vec![tx]).unwrap()
+    };
+    let custom = |error: MlDsaVerifyError| {
+        vec![Err(TransactionError::InstructionError(
+            0,
+            InstructionError::Custom(error as u32),
+        ))]
+    };
+    if enable_mldsa_87 {
+        assert_eq!(verify(&message), vec![Ok(())]);
+        let mut tampered = message;
+        tampered[0] ^= 1;
+        assert_eq!(verify(&tampered), custom(MlDsaVerifyError::InvalidSignature));
+    } else {
+        assert_eq!(
+            verify(&message),
+            custom(MlDsaVerifyError::InvalidParameterSet)
+        );
+    }
 }
