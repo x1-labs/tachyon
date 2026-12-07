@@ -15,7 +15,9 @@ export const ED25519_PROGRAM_ID = 'Ed25519SigVerify111111111111111111111111111';
 export const VAULT_PROGRAM_ID = 'BRh9YB57t4HBQtUnyd8F1B24TLXVziexFdeoMnQ88cJm';
 export const SYSTEM_PROGRAM_ID = '11111111111111111111111111111111';
 export const ENABLE_MLDSA_ACCOUNTS_FEATURE = 'A27ygqEhsViuDE3TA6QzCsudfxawNsjTfoRuJpn8Pjmo';
-export const ENABLE_MLDSA_FEE_MODEL_FEATURE = '6tdHgfQSqJRzetPr9VscMEWq5Ca7JV7Phfjr8QJJeNg1';
+// Feature ids as declared in feature-set (#66 ff44cde rotated the ML-DSA fee-model and syscall keys;
+// the X1 dev team holds the keypairs).
+export const ENABLE_MLDSA_FEE_MODEL_FEATURE = 'AEWwXhYanpnSWyaiEREUVg8SwAKU8NKmUrKKg2KfUW8Q';
 
 export const VAULT_SEED_PREFIX = utf8('mldsa-vault');
 export const NATIVE_ADDRESS_DOMAIN = utf8('x1-mldsa-account-v2');

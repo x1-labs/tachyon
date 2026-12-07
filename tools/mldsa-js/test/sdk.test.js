@@ -591,3 +591,12 @@ test('round 6: the JS validity-window check is on by default (Fable r4 F-3)', as
   assert.ok(buildVaultActionTx({ ...base, uncheckedValidity: true, validUntilSlot: 1n }).size > 0);
   assert.ok(buildVaultActionTx({ ...base, currentSlot: 1000n, validUntilSlot: 1150n }).size > 0);
 });
+
+test('round 8: feature ids follow #66 (ff44cde) key rotation', async () => {
+  const sdk = await import('../src/index.js');
+  assert.equal(sdk.ENABLE_MLDSA_FEE_MODEL_FEATURE, 'AEWwXhYanpnSWyaiEREUVg8SwAKU8NKmUrKKg2KfUW8Q');
+  assert.equal(sdk.ENABLE_MLDSA_ACCOUNTS_FEATURE, 'A27ygqEhsViuDE3TA6QzCsudfxawNsjTfoRuJpn8Pjmo');
+  for (const old of ['6tdHgfQSqJRzetPr9VscMEWq5Ca7JV7Phfjr8QJJeNg1', '87ggcN6zBF9U9kBedtn31dkn5sdpn77fQHGbUTE8k4K4']) {
+    assert.ok(!Object.values(sdk).includes(old), `stale feature id ${old}`);
+  }
+});
