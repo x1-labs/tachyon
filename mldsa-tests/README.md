@@ -18,7 +18,9 @@ mldsa-tests/
   py/capture.py         getTransaction json/jsonParsed/base64 + account infos
   py/analyze.py         decode captured txs; explorer links; one example per tx type
   py/summarize_e2e.py   pass/fail per run and row
-  py/parse_unit.py      pass/fail/ignored per crate
+  py/parse_unit.py      pass/fail/ignored per crate; decides which test failures are known-OK
+  py/onchain_guide.py   per-type "how to identify it on chain" guide from the captures
+  py/selfcheck.py       checks that the result judges report failures (run.sh selfcheck)
 ```
 
 The other drivers live with their crates: `mldsa-account/examples/mldsa_e2e_full.rs`
@@ -42,10 +44,27 @@ mldsa-tests/run.sh clippy    # clippy -D warnings: workspace crates (--lib --bin
 mldsa-tests/run.sh js        # tools/mldsa-js: npm test
 mldsa-tests/run.sh fmt       # rustfmt check
 mldsa-tests/run.sh build     # release builds for the e2e
-mldsa-tests/run.sh e2e       # all six validator runs, then analyze
+mldsa-tests/run.sh e2e       # all seven validator runs, then analyze
 mldsa-tests/run.sh e2e on tx8k-off   # selected runs only
+mldsa-tests/run.sh selfcheck # the result judges report failures (no cargo, no validator)
 mldsa-tests/run.sh all
 ```
+
+**Exit status.** Every command exits 0 only if everything it ran passed, so CI can
+rely on it:
+
+* `unit` / `clippy` / `js` / `fmt`: non-zero if any cargo or npm step failed. Unit
+  test failures are judged by `py/parse_unit.py`; the only accepted failures are
+  tests that failed with `ENOMEM` in the 4-thread run and, when re-run alone,
+  passed or failed with `ENOMEM` again (see Known-OK failures). A test that fails in parallel for any other
+  reason fails the run even if it passes on the re-run (reported as FLAKY), and a
+  crashed test binary fails it. The stable workspace rustfmt check is reported
+  but not counted (`rustfmt.toml` needs nightly); with nightly installed it counts.
+* `e2e`: non-zero if any row of any run did not have its expected outcome, a
+  driver exited non-zero, a validator failed to start, or a validator is still
+  running at the end.
+* `selfcheck` feeds synthetic logs to the two judges and checks they fail and
+  pass where they should.
 
 Settings (all optional, see `lib/common.sh`):
 
@@ -81,12 +100,13 @@ SBPF v3 upgradeable at `7cj8…uBi3`) and the vault program (default build at
 | `mldsa87-off` | `enable_mldsa_87` | -44 unchanged; **level 87 rejected** by the precompile, the syscall (invalid parameter set) and native accounts (RPC names the gate); vault -87 actions fail with `SyscallFailed` (Custom 12) |
 | `tx8k-off` | `enable_tx_v1_8k` | v1 capped at 4,096 bytes: ML-DSA-44 account transfers (4,000 B) work, the 4,114-byte hybrid and every -87 tx are refused by RPC; vault -44 works except precompile mode (> 4 KB, refused); every signed vault -87 action is refused |
 | `accts-off` | `enable_mldsa_accounts` | native accounts rejected at both levels; precompile, syscall and vault unaffected |
+| `all-off` | every ML-DSA gate: `enable_mldsa_precompile`, `enable_mldsa_verify_syscall`, `enable_mldsa_fee_model`, `enable_mldsa_accounts`, `enable_mldsa_87`, `enable_tx_v1_8k` (`enable_tx_v1` stays on) | the state this release ships in, apart from v1. First the validator is started with all programs and must refuse to start (`Unresolved symbol (sol_mldsa_verify)`: programs that call the syscall cannot be loaded while it does not exist). Then, with only the default-build vault loaded: native ML-DSA transfers refused at both levels (RPC names the gate for -44; -87 is over 4,096 bytes), the precompile refused (`ProgramAccountNotFound`, charged like an unknown program), Ed25519 legacy and v1 transfers work at 1,500 lamports as before, and the default-build vault (own ML-DSA-44 verifier, needs only v1) still works |
 | `register-on` | – | verify-example Register + syscall verify for -44/-87 on v0 and v3 programs |
 | `register-mldsa87-off` | `enable_mldsa_87` | Register of a level-87 key rejected (level gate on Register); -44 unaffected |
 
 Each driver marks every step with the expected outcome for the run's gates
 (`pass` = outcome as expected, including expected rejections). Expected counts
-(all passing, at the PR head; 611 in total):
+(all passing, at the PR head; 709 in total):
 
 | run | accounts | localnet tool | vault |
 |---|---|---|---|
@@ -94,11 +114,26 @@ Each driver marks every step with the expected outcome for the run's gates
 | `mldsa87-off` | 36 | 6 | -44 syscall 56, -87 19 |
 | `tx8k-off` | 36 | 6 | -44 default 56, -87 19 |
 | `accts-off` | 37 | 4 | -44 syscall 56, -87 19 |
+| `all-off` | 39 | 2 (+1 start-up check) | -44 default 56 |
 | `register-on` | – | 8 | – |
 | `register-mldsa87-off` | – | 4 | – |
 
 (Vault counts include the state-check rows. See `out/e2e-summary.txt` for the
 exact numbers of a run.)
+
+## Not covered by the matrix
+
+* Single-gate-off runs for `enable_mldsa_precompile`, `enable_mldsa_verify_syscall`,
+  `enable_mldsa_fee_model` and `enable_tx_v1`, and a run with `enable_tx_v1` off as
+  well as every ML-DSA gate. With v1 off every ML-DSA transaction is refused before
+  any ML-DSA code runs (unsupported version or too large); those paths and each
+  gate's off behaviour are covered by unit and bank tests (`solana-fee`,
+  `solana-cost-model`, `agave-precompiles`, `solana-syscalls`, `solana-runtime`,
+  `solana-rpc`), not by a validator run.
+* The `syscall` build of the vault and verify-example in `all-off`: neither can be
+  loaded without `sol_mldsa_verify`; the run checks that the validator refuses
+  them, instead of running their instructions.
+* A mixed-binary cluster (v4.1 validators next to this release).
 
 ## Reading the results
 
@@ -122,10 +157,14 @@ out/
 
 ## Known-OK failures
 
-* Two snapshot tests in `solana-runtime` fail with `ENOMEM` under a small memlock
-  limit (io_uring; e.g. an 8 MB sandbox): `snapshot_bank_utils::tests::test_bank_fields_from_snapshot::storageaccess_file_expects`
-  and `snapshot_bank_utils::tests::test_incremental_snapshots_handle_zero_lamport_accounts`.
+* Snapshot tests in `solana-runtime` (`accounts_lt_hash::tests::test_snapshots*`,
+  `test_verify_accounts_lt_hash_at_startup*`, `snapshot_bank_utils::tests::*snapshot*`,
+  `snapshot_minimizer::tests::*`) fail with `ENOMEM` under a small memlock limit
+  (io_uring; e.g. an 8 MB sandbox), most of them only under parallel threads;
+  `test_bank_fields_from_snapshot::storageaccess_file_expects` can fail even alone.
   v4.1 fails them identically there; they pass with a normal memlock limit.
+  `unit.sh` re-runs them with 1 thread and accepts them only if the failure is
+  `ENOMEM` (any other failure, in either run, counts).
 * `solana-core`'s `tests/snapshots.rs` can hang under parallel test threads;
   `unit.sh` runs it on its own with `--test-threads=1`.
 * `cargo fmt --check` on stable prints warnings for the nightly-only options in

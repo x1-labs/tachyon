@@ -28,6 +28,11 @@ for f in sorted(glob.glob(f"{e2e}/tool-*.jsonl")):
         if "summary" in d or "pass" not in d:
             continue
         add(run, f"tool {d.get('validator', '?')}", d["pass"] is True)
+for f in sorted(glob.glob(f"{e2e}/checks-*.jsonl")):
+    run = os.path.basename(f)[len("checks-"):-len(".jsonl")]
+    for line in open(f):
+        d = json.loads(line)
+        add(run, "checks (e2e.sh)", d["pass"] is True)
 for f in sorted(glob.glob(f"{e2e}/vault-*/results.json")):
     name = os.path.basename(os.path.dirname(f))[len("vault-"):]
     doc = json.load(open(f))
@@ -37,9 +42,15 @@ for f in sorted(glob.glob(f"{e2e}/vault-*/results.json")):
 # Rows whose driver produced no results at all count as a failure.
 for log in glob.glob(f"{e2e}/rows.log"):
     for line in open(log):
+        parts = line.split()
+        if len(parts) > 1 and parts[1].startswith("[") and parts[1].endswith("]"):
+            # "<ts> [run] <label> ...": drop the run tag (older logs have none).
+            parts = parts[:1] + parts[2:]
         if "exit=" in line and not line.rstrip().endswith("exit=0"):
-            parts = line.split()
             add(parts[1], f"driver exit: {' '.join(parts[2:])}", False)
+        elif line.rstrip().endswith("validator failed"):
+            # The run never started: none of its drivers produced rows.
+            add(parts[1], "validator failed to start", False)
 
 tot = [0, 0]
 out = []

@@ -4,8 +4,10 @@
 # getTransaction capture (json / jsonParsed / base64) of every landed tx.
 #
 # Usage: mldsa-tests/e2e.sh [run ...]
-#   runs: on mldsa87-off tx8k-off accts-off register-on register-mldsa87-off
-#   (default: all six). Build first with mldsa-tests/build.sh.
+#   runs: on mldsa87-off tx8k-off accts-off all-off register-on register-mldsa87-off
+#   (default: all seven). Build first with mldsa-tests/build.sh.
+# Exit status: 0 only if every row of every run passed (summarize_e2e.py) and
+# no validator is left running.
 # Env: see lib/common.sh (X1_MLDSA_E2E_LOCK serializes validators per host).
 set -uo pipefail
 . "$(dirname "$0")/lib/common.sh"
@@ -15,7 +17,7 @@ if [ -n "$X1_MLDSA_E2E_LOCK" ] && [ -z "${X1_MLDSA_E2E_LOCKED:-}" ]; then
   exec flock "$X1_MLDSA_E2E_LOCK" "$0" "$@"
 fi
 
-RUNS=${*:-"on mldsa87-off tx8k-off accts-off register-on register-mldsa87-off"}
+RUNS=${*:-"on mldsa87-off tx8k-off accts-off all-off register-on register-mldsa87-off"}
 OUT="$X1_MLDSA_OUT/e2e"
 EXPLORER="$X1_MLDSA_OUT/explorer"
 mkdir -p "$OUT" "$EXPLORER" "$X1_MLDSA_LEDGER_ROOT"
@@ -31,6 +33,9 @@ PROGS=(--bpf-program "$V0" "$VERIFY_EXAMPLE_DIR/x1_mldsa_verify_example.so"
        --upgradeable-program "$V3" "$VERIFY_EXAMPLE_DIR/x1_mldsa_verify_example_v3.so" "$UPGRADE_AUTH"
        --upgradeable-program "$VAULT_DEFAULT_ID" "$VAULT_SO_DEFAULT" "$UPGRADE_AUTH"
        --upgradeable-program "$VAULT_SYSCALL_ID" "$VAULT_SO_SYSCALL" "$UPGRADE_AUTH")
+
+PROGS_DEFAULT_VAULT_ONLY=(--upgradeable-program "$VAULT_DEFAULT_ID" "$VAULT_SO_DEFAULT" "$UPGRADE_AUTH")
+RUN_PROGS=("${PROGS[@]}")
 
 PID=
 stop_validator() {
@@ -48,13 +53,13 @@ start_validator() { # run-label [validator args]
   local label=$1; shift
   LEDGER="$X1_MLDSA_LEDGER_ROOT/$label"
   rm -rf "$LEDGER"; mkdir -p "$LEDGER"
-  echo "tachyon-test-validator --ledger <ledger> --bind-address 127.0.0.1 --rpc-port $X1_MLDSA_RPC_PORT ... ${PROGS[*]} $*" \
+  echo "tachyon-test-validator --ledger <ledger> --bind-address 127.0.0.1 --rpc-port $X1_MLDSA_RPC_PORT ... ${RUN_PROGS[*]} $*" \
     | sed "s#$REPO/##g; s#$X1_MLDSA_SBF_TARGET_DIR#<sbf-target>#g" > "$OUT/validator-cmd-$label.txt"
   RUST_LOG="warn,solana_metrics=info,solana_cost_model=info" \
   "$VALIDATOR_BIN" --ledger "$LEDGER" --bind-address 127.0.0.1 \
     --rpc-port "$X1_MLDSA_RPC_PORT" --faucet-port "$X1_MLDSA_FAUCET_PORT" --gossip-port "$X1_MLDSA_GOSSIP_PORT" \
     --dynamic-port-range "$X1_MLDSA_DYNAMIC_PORTS" --limit-ledger-size 200000 \
-    "${PROGS[@]}" "$@" > "$OUT/validator-$label.out" 2>&1 &
+    "${RUN_PROGS[@]}" "$@" > "$OUT/validator-$label.out" 2>&1 &
   PID=$!
   for _ in $(seq 1 180); do
     if rpc getHealth | grep -q '"ok"'; then echo "[$(ts)] [$label] validator up"; sleep 3; return 0; fi
@@ -73,7 +78,33 @@ collect() { # run-label
   done > "$OUT/features-$1.txt" 2>&1 || true
 }
 
-status() { echo "$(ts) $*" >> "$OUT/rows.log"; }
+RUN=
+status() { echo "$(ts) [$RUN] $*" >> "$OUT/rows.log"; }
+
+check() { # run-label id pass(0/1) scenario expect details: one checked row in checks-<run>.jsonl
+  python3 -c 'import json,sys; print(json.dumps({"id": sys.argv[1], "pass": sys.argv[2] == "1", "scenario": sys.argv[3], "expect": sys.argv[4], "details": sys.argv[5]}))' \
+    "$2" "$3" "$4" "$5" "$6" >> "$OUT/checks-$1.jsonl"
+}
+
+# Start a validator that is expected to refuse to start; pass if it exits
+# within 120 s and its output contains <needle>. It is never left running.
+expect_start_failure() { # run-label id needle scenario [validator args]
+  local run=$1 id=$2 needle=$3 scenario=$4; shift 4
+  local label="$run-$id"
+  LEDGER="$X1_MLDSA_LEDGER_ROOT/$label"; rm -rf "$LEDGER"; mkdir -p "$LEDGER"
+  "$VALIDATOR_BIN" --ledger "$LEDGER" --bind-address 127.0.0.1 \
+    --rpc-port "$X1_MLDSA_RPC_PORT" --faucet-port "$X1_MLDSA_FAUCET_PORT" --gossip-port "$X1_MLDSA_GOSSIP_PORT" \
+    --dynamic-port-range "$X1_MLDSA_DYNAMIC_PORTS" "${RUN_PROGS[@]}" "$@" > "$OUT/validator-$label.out" 2>&1 &
+  PID=$!
+  local exited=0
+  for _ in $(seq 1 120); do kill -0 "$PID" 2>/dev/null || { exited=1; break; }; sleep 1; done
+  stop_validator
+  local found=0; grep -qF "$needle" "$OUT/validator-$label.out" && found=1
+  local line; line=$(grep -F "$needle" "$OUT/validator-$label.out" | head -1 | cut -c1-200)
+  check "$run" "$id" "$([ $exited = 1 ] && [ $found = 1 ] && echo 1 || echo 0)" "$scenario" \
+    "validator refuses to start with: $needle" "exited=$exited; $line"
+  status "$run $id expected-start-failure exited=$exited found=$found"
+}
 
 accounts() { # run-label mode
   "$E2E_ACCOUNTS" --url "$URL" --mode "$2" --keys-dir "$X1_MLDSA_KEYS_DIR/$1" --out "$OUT/accounts-$1.jsonl" \
@@ -109,7 +140,9 @@ CU_DEFAULT=1400000
 CU_SYSCALL=200000
 
 for RUN in $RUNS; do
-  TOOL_OUT="$OUT/tool-$RUN.jsonl"; rm -f "$TOOL_OUT" "${TOOL_OUT%.jsonl}.log" "$OUT/accounts-$RUN".*
+  TOOL_OUT="$OUT/tool-$RUN.jsonl"; rm -f "$TOOL_OUT" "${TOOL_OUT%.jsonl}.log" "$OUT/accounts-$RUN".* "$OUT/checks-$RUN.jsonl"
+  # Forget this run's rows from an earlier invocation.
+  [ -f "$OUT/rows.log" ] && sed -i "/ \[$RUN\] /d" "$OUT/rows.log"
   rm -rf "$OUT/vault-$RUN-"* "$EXPLORER/$RUN"
   case $RUN in
     on)
@@ -148,6 +181,32 @@ for RUN in $RUNS; do
       vault accts-off 44-syscall "$VAULT_SYSCALL_ID" $CU_SYSCALL
       vault accts-off 87-syscall "$VAULT_SYSCALL_ID" $CU_SYSCALL --scenario mldsa87
       ;;
+    all-off)
+      # Every ML-DSA gate off (precompile, syscall, fee model, accounts, -87,
+      # 8 KB); enable_tx_v1 stays on so each ML-DSA gate has to refuse on its
+      # own (with v1 off too, every ML-DSA transaction is refused earlier as
+      # an unsupported version or too large; bank and RPC tests cover that).
+      ALLOFF=(--deactivate-feature "$G_PRECOMPILE" --deactivate-feature "$G_SYSCALL"
+              --deactivate-feature "$G_FEE_MODEL" --deactivate-feature "$G_ACCOUNTS"
+              --deactivate-feature "$G_MLDSA_87" --deactivate-feature "$G_TX_V1_8K")
+      # 1. Programs that call sol_mldsa_verify (verify-example, the vault's
+      #    syscall build) cannot be loaded while the syscall does not exist:
+      #    the validator refuses its genesis programs.
+      RUN_PROGS=("${PROGS[@]}")
+      expect_start_failure all-off S1 "Unresolved symbol (sol_mldsa_verify)" \
+        "all ML-DSA gates OFF: genesis programs that call sol_mldsa_verify are refused" "${ALLOFF[@]}"
+      # 2. The run proper, with only the default-build vault (its own
+      #    ML-DSA-44 verifier; it needs v1 transactions, no ML-DSA gate).
+      RUN_PROGS=("${PROGS_DEFAULT_VAULT_ONLY[@]}")
+      start_validator all-off "${ALLOFF[@]}" || { status "all-off validator failed"; stop_validator; RUN_PROGS=("${PROGS[@]}"); continue; }
+      RUN_PROGS=("${PROGS[@]}")
+      accounts all-off all-off
+      # The precompile scenario is a precompile instruction alone (no program).
+      tool alloff-44 "$V0" 44 precompile --expect-reject
+      tool alloff-87 "$V0" 87 precompile --expect-reject
+      # Precompile-mode step is > 4 KB and refused, as with tx8k-off.
+      vault all-off 44-default "$VAULT_DEFAULT_ID" $CU_DEFAULT --tx-8k off
+      ;;
     register-on)
       start_validator register-on || { status "register-on validator failed"; stop_validator; continue; }
       tool reg-on-v0-44 "$V0" 44 register,syscall-only
@@ -170,5 +229,9 @@ for RUN in $RUNS; do
 done
 rm -rf "$X1_MLDSA_KEYS_DIR"
 python3 "$MLDSA_TESTS_DIR/py/summarize_e2e.py" "$X1_MLDSA_OUT" | tee "$X1_MLDSA_OUT/e2e-summary.txt"
-pgrep -f tachyon-test-validator >/dev/null && echo "WARNING: a tachyon-test-validator is still running"
-echo "e2e finished"
+rc=${PIPESTATUS[0]}
+if pgrep -f tachyon-test-validator >/dev/null; then
+  echo "WARNING: a tachyon-test-validator is still running"; rc=1
+fi
+echo "e2e finished (exit $rc)"
+exit "$rc"

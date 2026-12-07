@@ -830,8 +830,8 @@ fn main() {
     let url = arg(&args, "--url");
     let mode = arg(&args, "--mode");
     assert!(
-        ["on", "mldsa87-off", "tx8k-off", "accts-off"].contains(&mode.as_str()),
-        "--mode on|mldsa87-off|tx8k-off|accts-off"
+        ["on", "mldsa87-off", "tx8k-off", "accts-off", "all-off"].contains(&mode.as_str()),
+        "--mode on|mldsa87-off|tx8k-off|accts-off|all-off"
     );
     let keys_dir = arg(&args, "--keys-dir");
     std::fs::create_dir_all(&keys_dir).unwrap();
@@ -1092,6 +1092,59 @@ fn main() {
                 1_000_000,
                 false,
             );
+        }
+        "all-off" => {
+            // Every ML-DSA gate inactive (precompile, syscall, fee model,
+            // accounts, -87, 8 KB); enable_tx_v1 stays on. Native ML-DSA
+            // signers are refused at both levels, Ed25519 transfers work
+            // and cost what they cost without this release (150 CU x 10).
+            let tx = e.build(&Who::Ml(&k44[1]), &ed2.pubkey(), 1_000_000, false);
+            e.rejected(
+                "H1-44",
+                "all ML-DSA gates OFF: ML-DSA-44 transfer (4,000 bytes)",
+                &tx,
+                &[k44[1].address(), ed2.pubkey()],
+                Some("enable_mldsa_accounts"),
+            );
+            let tx = e.build(&Who::Ml(&k87[1]), &ed2.pubkey(), 1_000_000, false);
+            e.rejected(
+                "H1-87",
+                "all ML-DSA gates OFF: ML-DSA-87 transfer (7,487 bytes, over 4,096)",
+                &tx,
+                &[k87[1].address(), ed2.pubkey()],
+                None,
+            );
+            let bh = e.rpc.get_latest_blockhash().unwrap();
+            let mut tx = builder::transfer(&k44[1], &ed2.pubkey(), 1000, bh).unwrap();
+            tx.signatures[0] = Signature::default();
+            let sim = e.simulate(&tx, false);
+            e.row(
+                "H1-44s",
+                "all ML-DSA gates OFF: unsigned ML-DSA-44 simulation",
+                "error (auth program missing)",
+                !sim["err"].is_null() || sim.get("rejected").is_some(),
+                sim,
+            );
+            for (id, legacy, what) in [
+                ("H2", true, "legacy"),
+                ("H3", false, "v1"),
+            ] {
+                let (ok, fee) = e.transfer(
+                    id,
+                    &format!("all ML-DSA gates OFF control: Ed25519 {what} transfer"),
+                    &Who::Ed(&ed2),
+                    &funder.pubkey(),
+                    1_000_000,
+                    legacy,
+                );
+                e.row(
+                    &format!("{id}f"),
+                    &format!("all ML-DSA gates OFF: Ed25519 {what} transfer fee"),
+                    "1,500 lamports (system program 150 CU x 10), as without this release",
+                    ok && fee == 1_500,
+                    json!({"fee": fee}),
+                );
+            }
         }
         _ => unreachable!(),
     }
