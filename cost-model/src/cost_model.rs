@@ -126,7 +126,7 @@ impl CostModel {
         data_bytes_cost: u16,
         feature_set: &FeatureSet,
     ) -> TransactionCost<'a, Tx> {
-        let signature_cost = Self::get_signature_cost(transaction);
+        let signature_cost = Self::get_signature_cost(transaction, feature_set);
         let write_lock_cost = Self::get_write_lock_cost(num_write_locks);
 
         let allocated_accounts_data_size =
@@ -145,9 +145,26 @@ impl CostModel {
         TransactionCost::Transaction(usage_cost_details)
     }
 
+    /// Whether ML-DSA precompile signatures count toward the signature cost.
+    ///
+    /// They are charged whenever `enable_mldsa_precompile` is active, i.e.
+    /// whenever validators actually verify them; this is independent of the
+    /// fee model (`enable_mldsa_fee_model` only changes the fee). Before the
+    /// precompile is active a validator computes exactly the block cost of a
+    /// validator without ML-DSA support (where an instruction to the ML-DSA
+    /// program id carries no signature cost).
+    pub fn mldsa_signature_cost_enabled(feature_set: &FeatureSet) -> bool {
+        feature_set.is_active(&agave_feature_set::enable_mldsa_precompile::id())
+    }
+
     /// Returns signature details and the total signature cost
-    fn get_signature_cost(transaction: &impl TransactionMeta) -> u64 {
+    fn get_signature_cost(transaction: &impl TransactionMeta, feature_set: &FeatureSet) -> u64 {
         let signatures_count_detail = transaction.signature_details();
+        let num_mldsa_signatures = if Self::mldsa_signature_cost_enabled(feature_set) {
+            transaction.num_mldsa_instruction_signatures()
+        } else {
+            0
+        };
 
         signatures_count_detail
             .num_transaction_signatures()
@@ -167,11 +184,7 @@ impl CostModel {
                     .num_secp256r1_instruction_signatures()
                     .saturating_mul(SECP256R1_VERIFY_COST),
             )
-            .saturating_add(
-                transaction
-                    .num_mldsa_instruction_signatures()
-                    .saturating_mul(MLDSA_VERIFY_COST),
-            )
+            .saturating_add(num_mldsa_signatures.saturating_mul(MLDSA_VERIFY_COST))
     }
 
     /// Returns the total write-lock cost.
@@ -838,7 +851,7 @@ mod tests {
                 start_hash,
             ));
 
-        let tx_cost = CostModel::calculate_cost(&tx, &FeatureSet::default());
+        let tx_cost = CostModel::calculate_cost(&tx, &FeatureSet::all_enabled());
         assert_eq!(tx_cost.num_mldsa_instruction_signatures(), 3);
         assert_eq!(
             tx_cost.signature_cost(),
@@ -1007,6 +1020,100 @@ mod tests {
         assert_eq!(
             CostModel::calculate_loaded_accounts_data_size_cost(bytes, &FeatureSet::default()),
             CostModel::calculate_pages_cost(3)
+        );
+    }
+
+    #[test]
+    fn test_cost_model_mldsa_signature_cost_gate_off() {
+        // With `enable_mldsa_precompile` inactive an instruction to the ML-DSA
+        // program id carries no signature cost, exactly as on a validator
+        // without ML-DSA support; with it active every declared signature is
+        // priced.
+        let (mint_keypair, start_hash) = test_setup();
+        let instructions = [
+            Instruction::new_with_bytes(x1_mldsa_program::id(), &[2, 0], vec![]),
+            Instruction::new_with_bytes(solana_sdk_ids::ed25519_program::id(), &[1, 0], vec![]),
+            Instruction::new_with_bytes(x1_mldsa_program::id(), &[1, 0], vec![]),
+        ];
+        let tx =
+            RuntimeTransaction::from_transaction_for_tests(Transaction::new_signed_with_payer(
+                &instructions,
+                Some(&mint_keypair.pubkey()),
+                &[&mint_keypair],
+                start_hash,
+            ));
+
+        assert!(CostModel::mldsa_signature_cost_enabled(
+            &FeatureSet::all_enabled()
+        ));
+        let all_on = CostModel::calculate_cost(&tx, &FeatureSet::all_enabled());
+        assert_eq!(
+            all_on.signature_cost(),
+            SIGNATURE_COST + ED25519_VERIFY_STRICT_COST + 3 * MLDSA_VERIFY_COST
+        );
+
+        let mut gate_off = FeatureSet::all_enabled();
+        gate_off.deactivate(&agave_feature_set::enable_mldsa_precompile::id());
+        let gate_off_cost = CostModel::calculate_cost(&tx, &gate_off);
+        assert_eq!(all_on.sum() - gate_off_cost.sum(), 3 * MLDSA_VERIFY_COST);
+        for feature_set in [gate_off, FeatureSet::default()] {
+            assert!(!CostModel::mldsa_signature_cost_enabled(&feature_set));
+            let tx_cost = CostModel::calculate_cost(&tx, &feature_set);
+            // Still counted, but not priced.
+            assert_eq!(tx_cost.num_mldsa_instruction_signatures(), 3);
+            assert_eq!(
+                tx_cost.signature_cost(),
+                SIGNATURE_COST + ED25519_VERIFY_STRICT_COST
+            );
+        }
+    }
+
+    #[test]
+    fn test_cost_model_mldsa_gate_off_replay_cost() {
+        // An instruction to the ML-DSA program id adds no signature cost on the
+        // replay path while `enable_mldsa_precompile` is inactive, however
+        // many signatures it declares: such a transaction costs exactly what
+        // it costs on a validator without ML-DSA support.
+        let (mint_keypair, start_hash) = test_setup();
+        let mldsa_instructions =
+            vec![Instruction::new_with_bytes(x1_mldsa_program::id(), &[u8::MAX], vec![]); 17];
+        // The same transaction shape with an ordinary (unknown) program id.
+        let other_program = Pubkey::new_unique();
+        let other_instructions =
+            vec![Instruction::new_with_bytes(other_program, &[u8::MAX], vec![]); 17];
+        let make_tx = |instructions: &[Instruction]| {
+            RuntimeTransaction::from_transaction_for_tests(Transaction::new_signed_with_payer(
+                instructions,
+                Some(&mint_keypair.pubkey()),
+                &[&mint_keypair],
+                start_hash,
+            ))
+        };
+        let mldsa_tx = make_tx(&mldsa_instructions);
+        let other_tx = make_tx(&other_instructions);
+        assert_eq!(mldsa_tx.num_mldsa_instruction_signatures(), 17 * 255);
+
+        for feature_set in [FeatureSet::default(), {
+            let mut feature_set = FeatureSet::all_enabled();
+            feature_set.deactivate(&agave_feature_set::enable_mldsa_precompile::id());
+            feature_set
+        }] {
+            let mldsa_cost =
+                CostModel::calculate_cost_for_executed_transaction(&mldsa_tx, 0, 0, &feature_set);
+            let other_cost =
+                CostModel::calculate_cost_for_executed_transaction(&other_tx, 0, 0, &feature_set);
+            assert_eq!(mldsa_cost.signature_cost(), SIGNATURE_COST);
+            assert_eq!(mldsa_cost.sum(), other_cost.sum());
+            assert!(mldsa_cost.sum() < MAX_BLOCK_UNITS);
+        }
+
+        // Gate on: every declared signature is priced.
+        let feature_set = FeatureSet::all_enabled();
+        let mldsa_cost =
+            CostModel::calculate_cost_for_executed_transaction(&mldsa_tx, 0, 0, &feature_set);
+        assert_eq!(
+            mldsa_cost.signature_cost(),
+            SIGNATURE_COST + 17 * 255 * MLDSA_VERIFY_COST
         );
     }
 }
