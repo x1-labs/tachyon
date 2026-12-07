@@ -505,7 +505,7 @@ fn zz_totals() {
 /// `OPENSSL_ia32cap='~0x0:~0xffffffffffffffff' X1_MLDSA_EXPECT_PORTABLE=1`
 /// therefore differential-tests AWS-LC's portable C ML-DSA (no AVX2 / AVX-512 /
 /// BMI) against RustCrypto.
-#[cfg(all(feature = "aws-lc", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn aws_lc_cpu_dispatch_probe() {
     unsafe extern "C" {

@@ -17,20 +17,21 @@
 //!    also for an empty context (length 0 is valid and selects `ctx = ""`).
 //! 4. `EVP_DigestVerify(md, sig, msg)` -- one-shot verify, returns 1 iff valid.
 //!
-//! # Reject vs. abort: which failures depend on the input (AWS-LC 5.12.0)
+//! # Reject, log, never abort (AWS-LC 5.12.0)
 //!
-//! A verdict must be a pure function of `(level, pk, msg, ctx, sig)`, identical
-//! on every validator. A node-local failure (allocation failure, internal
-//! error) must therefore never become "invalid signature": that would make
-//! this node reject what the rest of the cluster accepts (for
-//! `sol_mldsa_verify`, even commit different account state). Such failures
-//! **abort the process** (fail-stop), exactly as Rust's allocator does on OOM
-//! and hence as the RustCrypto backend does. Only input-dependent failures are
-//! a reject. With the inputs [`verify`] has already validated (known NID,
-//! exact public key and signature length, context ≤ 255 bytes, non-NULL
-//! pointers), reading the aws-lc-sys 0.47.0 sources gives:
+//! A verdict must be a pure function of `(level, pk, msg, ctx, sig)`. With the
+//! inputs [`verify`] has already validated (known NID, exact public key and
+//! signature length, context ≤ 255 bytes, non-NULL pointers), the only
+//! input-dependent failure is an invalid signature. Everything else (an
+//! allocation failure or an unexpected AWS-LC error) is node-local. Once the
+//! process is running, such a failure is **treated as a rejection and logged**
+//! (`log::error!`), never as an abort: a validator must not crash in the
+//! middle of replay, sigverify or RPC because of a transaction. Process aborts
+//! are reserved for the start-up checks (linked version and known-answer
+//! self-check, below), which run before the first verdict. Reading the
+//! aws-lc-sys 0.47.0 sources gives:
 //!
-//! | call | input-dependent failure | everything else (→ abort) |
+//! | call | input-dependent failure | everything else (→ reject + log) |
 //! |---|---|---|
 //! | `EVP_PKEY_pqdsa_new_raw_public_key` (`p_pqdsa.c`, `pqdsa.c`) | **none**: it only rejects a NULL pointer, an unknown NID and a wrong length (all excluded), then `memdup`s the key; key *content* is never examined (FIPS 204 pkDecode cannot fail) | `EVP_PKEY_new` / `PQDSA_KEY_new` / `OPENSSL_memdup` allocation failure |
 //! | `EVP_MD_CTX_new` | none | allocation failure |
@@ -38,12 +39,13 @@
 //! | `EVP_PKEY_CTX_set1_signature_context_string` (`evp.c`, `p_pqdsa.c` ctrl) | **none**: only rejects `len > 255` or NULL params (excluded); copies into a fixed 255-byte buffer | internal state |
 //! | `EVP_DigestVerify` → `pkey_pqdsa_verify_generic` → `ml_dsa_NN_verify` → mldsa-native `mld_sign_verify` | **invalid signature**: returns 0 and queues exactly one error, `ERR_PACK(ERR_LIB_EVP, EVP_R_INVALID_SIGNATURE)`; mldsa-native returns `MLD_ERR_INVALID_SIGNATURE` (malformed hints, `‖z‖∞` bound, challenge mismatch) and queues nothing itself | any other return value or queued error. mldsa-native's `MLD_ERR_OUT_OF_MEMORY` is unreachable (AWS-LC builds it with stack `MLD_ALLOC`), `MLD_ERR_INVALID_ARG` only for `ctx > 255` (excluded); "no key set" / "not initialized" are internal |
 //!
-//! So steps 1-3 abort on any failure, and step 4 is a reject only when it
-//! returns exactly 0 with exactly that one error queued (the queue is cleared
-//! right before the call, see below); every other outcome aborts. The
-//! differential tests (well-sized garbage keys and signatures, ~140k tampered
-//! signatures, Wycheproof, ACVP) exercise the reject path and would crash on
-//! any misclassification.
+//! So a failure in steps 1-3, or step 4 returning anything but 1 without
+//! exactly that one error queued (the queue is cleared right before the call,
+//! see below), is an unexpected failure: rejected and logged with the step
+//! and the AWS-LC error code. The differential tests (well-sized garbage keys
+//! and signatures, ~140k tampered signatures, Wycheproof, ACVP) exercise the
+//! reject path; `invalid_signature_error_code` pins the expected error code
+//! so a classification change in a future AWS-LC shows up as a test failure.
 //!
 //! # FFI hygiene (checked for every call below)
 //!
@@ -61,8 +63,8 @@
 //!   to a static byte (never a dangling pointer), with length 0. Every pointer
 //!   returned by AWS-LC is NULL-checked before use.
 //! * **Return codes.** Every `int` result is compared to exactly `1` (success);
-//!   for `EVP_DigestVerify` exactly `0` (plus the queued reason above) is the
-//!   only reject; anything else aborts.
+//!   anything else is a reject (logged unless it is the expected
+//!   invalid-signature outcome of `EVP_DigestVerify`).
 //! * **Ownership.** The `EVP_PKEY` and the `EVP_MD_CTX` are owned by RAII
 //!   guards and freed exactly once on every path, including early returns. The
 //!   `EVP_PKEY_CTX` set by `EVP_DigestVerifyInit` is owned by the `EVP_MD_CTX`
@@ -74,8 +76,7 @@
 //!   accumulates on a thread). The verdict reads the queue only to classify a
 //!   step-4 failure, as described above.
 //! * **Panics.** No Rust callback is passed to C, so no panic can unwind
-//!   across the FFI boundary; nothing in this module panics (internal failures
-//!   abort, they do not unwind).
+//!   across the FFI boundary; nothing in this module panics.
 //!
 //! # Start-up checks (`init`, once per process, before the first verdict)
 //!
@@ -90,8 +91,9 @@
 //!    signature (tcId 1), a signature with hints in reverse order
 //!    (`InvalidHintsEncoding`, tcId 15 / 16 / 18) and an `‖z‖∞` bound
 //!    violation (`InfinityNormViolation`, tcId 81 / 84 / 77). They run on the
-//!    CPU path AWS-LC dispatched to on this machine; a wrong verdict aborts
-//!    before any transaction is verified. Cost: nine verifies, once.
+//!    CPU path AWS-LC dispatched to on this machine (x86_64 AVX2 or portable
+//!    C, aarch64 NEON, ...); a wrong verdict aborts before any transaction is
+//!    verified. Cost: nine verifies, once.
 //!
 //! These run on the first [`crate::init`] or [`crate::verify`] call, whichever
 //! comes first. The validator calls `crate::init` at boot
@@ -167,7 +169,7 @@ fn linked_version() -> &'static [u8] {
     // NUL-terminated string; it is NULL-checked anyway.
     let version = unsafe { sys::OpenSSL_version(sys::OPENSSL_VERSION) };
     if version.is_null() {
-        internal_failure("OpenSSL_version", 0);
+        startup_failure("OpenSSL_version", 0);
     }
     // SAFETY: non-NULL, static, NUL-terminated (above).
     unsafe { std::ffi::CStr::from_ptr(version) }.to_bytes()
@@ -290,17 +292,28 @@ fn clear_error_queue() {
     unsafe { sys::ERR_clear_error() }
 }
 
-/// Node-local failure inside AWS-LC (allocation failure / internal error):
-/// fail-stop instead of returning a verdict (see module docs). Best-effort
-/// message to stderr (a failed write is ignored), then abort -- no unwinding.
+/// Failure of the start-up checks only: best-effort message to stderr (a
+/// failed write is ignored), then abort -- no unwinding.
 #[cold]
-fn internal_failure(step: &str, detail: u64) -> ! {
+fn startup_failure(step: &str, detail: u64) -> ! {
     let _ = writeln!(
         std::io::stderr(),
-        "x1-mldsa-verify: AWS-LC internal failure in {step} ({detail:#x}); aborting instead of \
-         returning a verdict that other validators would not compute"
+        "x1-mldsa-verify: AWS-LC start-up failure in {step} ({detail:#x}); aborting"
     );
     std::process::abort()
+}
+
+/// Unexpected (node-local) AWS-LC failure during a verification: the
+/// signature is rejected and the failure logged (see module docs). Never
+/// aborts.
+#[cold]
+fn unexpected_failure(level: Level, step: &str, detail: u64) -> bool {
+    log::error!(
+        "x1-mldsa-verify: unexpected AWS-LC failure in {step} ({detail:#x}) verifying an \
+         ML-DSA-{} signature; treated as an invalid signature",
+        level.as_u8()
+    );
+    false
 }
 
 /// Owns an `EVP_PKEY`, frees it on drop.
@@ -331,7 +344,7 @@ impl Drop for MdCtx {
 }
 
 /// Verify; see the module docs for the FFI contract. An invalid signature is
-/// `false`; an internal AWS-LC failure aborts the process.
+/// `false`; so is an unexpected AWS-LC failure (logged).
 pub(crate) fn verify(
     level: Level,
     public_key: &[u8],
@@ -341,7 +354,7 @@ pub(crate) fn verify(
 ) -> bool {
     // Re-check what `crate::verify` already checked: this module never
     // relies on its caller for the lengths it passes to C, and the
-    // reject/abort classification above assumes these hold.
+    // reject classification above assumes these hold.
     if public_key.len() != level.public_key_size()
         || signature.len() != level.signature_size()
         || context.len() > MAX_CONTEXT_LEN
@@ -382,16 +395,16 @@ fn verify_inner(
     let pkey = unsafe {
         sys::EVP_PKEY_pqdsa_new_raw_public_key(nid(level), c_ptr(public_key), public_key.len())
     };
-    // NULL cannot be input-dependent here (module docs): internal failure.
+    // NULL cannot be input-dependent here (module docs): unexpected failure.
     let Some(pkey) = ptr::NonNull::new(pkey).map(PKey) else {
-        internal_failure("EVP_PKEY_pqdsa_new_raw_public_key", 0);
+        return unexpected_failure(level, "EVP_PKEY_pqdsa_new_raw_public_key", 0);
     };
 
     // SAFETY: no arguments; returns a new context or NULL on allocation
     // failure.
     let md = unsafe { sys::EVP_MD_CTX_new() };
     let Some(md) = ptr::NonNull::new(md).map(MdCtx) else {
-        internal_failure("EVP_MD_CTX_new", 0);
+        return unexpected_failure(level, "EVP_MD_CTX_new", 0);
     };
 
     let mut pctx: *mut sys::EVP_PKEY_CTX = ptr::null_mut();
@@ -411,7 +424,7 @@ fn verify_inner(
     };
     // No input-dependent failure exists for this call (module docs).
     if rc != 1 || pctx.is_null() {
-        internal_failure("EVP_DigestVerifyInit", rc as u64);
+        return unexpected_failure(level, "EVP_DigestVerifyInit", rc as u64);
     }
 
     // SAFETY: `pctx` is the non-NULL context just attached to `md` (alive
@@ -424,7 +437,11 @@ fn verify_inner(
     };
     // No input-dependent failure exists for this call (module docs).
     if rc != 1 {
-        internal_failure("EVP_PKEY_CTX_set1_signature_context_string", rc as u64);
+        return unexpected_failure(
+            level,
+            "EVP_PKEY_CTX_set1_signature_context_string",
+            rc as u64,
+        );
     }
 
     // SAFETY: `md` is valid and was initialized for verification above;
@@ -452,10 +469,10 @@ fn verify_inner(
             if first == INVALID_SIGNATURE_ERROR && last == INVALID_SIGNATURE_ERROR {
                 false
             } else {
-                internal_failure("EVP_DigestVerify", u64::from(first));
+                unexpected_failure(level, "EVP_DigestVerify", u64::from(first))
             }
         }
-        other => internal_failure("EVP_DigestVerify", other as u64),
+        other => unexpected_failure(level, "EVP_DigestVerify", other as u64),
     }
     // Drop order: `md` (declared last) first, then `pkey`.
 }
@@ -478,7 +495,7 @@ mod tests {
     }
 
     /// Well-sized garbage public keys and signatures are an input-dependent
-    /// failure: they must REJECT (return false), never take the abort path.
+    /// failure: they must REJECT (return false).
     #[test]
     fn well_sized_garbage_rejects() {
         let mut x = 0x2545_f491_4f6c_dd1d_u64;
@@ -511,7 +528,7 @@ mod tests {
 
     /// Pins the classification: an invalid signature queues exactly
     /// `ERR_PACK(ERR_LIB_EVP, EVP_R_INVALID_SIGNATURE)`. If a future AWS-LC
-    /// changed this, this test fails (instead of validators aborting). Covers
+    /// changed this, this test fails (instead of validators logging unexpected failures). Covers
     /// all three parameter sets and every kind of invalid signature: garbage,
     /// a malformed hint encoding, an `‖z‖∞` bound violation, plus a valid
     /// signature over the wrong message and a valid one with the wrong
@@ -556,6 +573,14 @@ mod tests {
         }
     }
 
+    /// An unexpected AWS-LC failure is a rejection, never an abort.
+    #[test]
+    fn unexpected_failure_rejects() {
+        for level in Level::ALL {
+            assert!(!unexpected_failure(level, "EVP_DigestVerify", 0x1234));
+        }
+    }
+
     /// A failed verification leaves nothing in the thread's error queue.
     #[test]
     fn error_queue_is_cleared() {
@@ -568,7 +593,7 @@ mod tests {
         assert_eq!(unsafe { sys::ERR_peek_error() }, 0);
     }
 
-    /// N-6: the linked AWS-LC is the vendored, symbol-prefixed build that
+    /// The linked AWS-LC is the vendored, symbol-prefixed build that
     /// aws-lc-sys =0.47.0 pins (AWS-LC 5.12.0), not some other libcrypto: the
     /// runtime version string of the library actually linked (resolved through
     /// the `aws_lc_0_47_0_` prefixed symbol) must equal the one the bindings

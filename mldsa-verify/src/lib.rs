@@ -17,61 +17,30 @@
 //! external-mu interfaces are not exposed.
 //!
 //! [`verify`] checks the exact public key and signature lengths of the
-//! parameter set and the context length before calling the backend, so both
-//! backends only ever see well-sized input. Everything else (malformed hint
+//! parameter set and the context length before calling the backend, so the
+//! backend only ever sees well-sized input. Everything else (malformed hint
 //! encoding, `‖z‖∞ ≥ γ1 − β`, a wrong challenge) is a plain
 //! [`Error::InvalidSignature`].
 //!
-//! # Backend selection
+//! # Backend
 //!
-//! Chosen at compile time by ONE additive cargo feature and the target
-//! architecture:
+//! AWS-LC (via `aws-lc-sys`, pinned to `=0.47.0` / AWS-LC 5.12.0) is the one
+//! consensus backend, on every architecture (x86_64, aarch64, ...). There is
+//! no feature or target switch: every validator binary verifies with the same
+//! library, so verdicts cannot depend on the CPU architecture or on cargo
+//! feature unification. Each process runs a known-answer self-check at
+//! start-up (see the `aws_lc` module) and aborts if it fails.
 //!
-//! | `aws-lc` feature            | `x86_64`   | any other arch (e.g. `aarch64`) |
-//! |-----------------------------|------------|---------------------------------|
-//! | on (the default)            | AWS-LC     | RustCrypto `ml-dsa =0.1.2`      |
-//! | off (`default-features = false` everywhere in the build graph) | RustCrypto | RustCrypto |
-//!
-//! AWS-LC is used on `x86_64` only, where both of the code paths it can
-//! dispatch to are differentially tested against RustCrypto (AVX2 and the
-//! portable C path, the latter by masking AVX2 with `OPENSSL_ia32cap`). On
-//! every other architecture AWS-LC would run code no test here has compared
-//! (e.g. its aarch64 NEON path), so those targets keep RustCrypto **until an
-//! aarch64 differential CI job exists**; `aws-lc-sys` is then not even built
-//! there. Each AWS-LC process also runs a known-answer self-check at start-up
-//! (see the `aws_lc` module).
-//!
-//! There is deliberately no "rustcrypto" feature: with cargo's feature
-//! unification, an opt-in feature that *replaced* the default backend could be
-//! switched on silently by any crate anywhere in the graph (or by
-//! `--all-features`). Here, enabling a feature can only ever select AWS-LC
-//! (the shipped backend), and RustCrypto is reachable only by turning
-//! `aws-lc` off for the whole graph, i.e. by editing the workspace dependency
-//! to `default-features = false`. Every feature combination compiles
-//! (`cargo hack check --each-feature`, `--no-default-features`,
-//! `--all-features`). [`BACKEND`] names the backend compiled in.
-//!
-//! Both backends must accept and reject exactly the same inputs: validators
-//! running different backends would otherwise fork. The differential tests in
-//! `tests/` check this against RustCrypto (always compiled into the tests as
-//! the oracle) on random, tampered, ACVP and Wycheproof inputs.
+//! RustCrypto `ml-dsa` is only a dev-dependency: the differential tests in
+//! `tests/` compare AWS-LC against it on random, tampered, ACVP and
+//! Wycheproof inputs (CI: `ci/test-mldsa-differential.sh`, also with AWS-LC's
+//! SIMD paths masked to exercise its portable C code).
 
-// ROLLOUT PRECONDITION: x86_64 validators run AWS-LC, every other arch runs
-// RustCrypto (and so do old binaries). A cluster mixing them relies on the two
-// being verdict-identical (differential tests only, not a proof): no
-// mixed-backend validators while any ML-DSA feature is active, unless a
-// runtime gate selects the backend cluster-wide.
-#[cfg(all(feature = "aws-lc", target_arch = "x86_64"))]
 mod aws_lc;
-#[cfg(not(all(feature = "aws-lc", target_arch = "x86_64")))]
-mod rustcrypto;
 
-#[cfg(all(feature = "aws-lc", target_arch = "x86_64"))]
 use aws_lc as backend;
-#[cfg(not(all(feature = "aws-lc", target_arch = "x86_64")))]
-use rustcrypto as backend;
 
-/// The backend compiled in: `"aws-lc"` or `"rustcrypto"`.
+/// The backend compiled in: always `"aws-lc"`.
 pub const BACKEND: &str = backend::NAME;
 
 /// Run the backend's start-up checks now and return [`BACKEND`].
@@ -82,7 +51,6 @@ pub const BACKEND: &str = backend::NAME;
 /// AWS-LC stops the node before it replays or votes on anything, not at the
 /// first ML-DSA transaction mid-replay. Idempotent and cheap after the first
 /// call; [`verify`] also calls it (a safety net for every other binary).
-/// RustCrypto has nothing to check.
 pub fn init() -> &'static str {
     backend::init();
     BACKEND
@@ -204,10 +172,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn backend_selection() {
-        #[cfg(not(all(feature = "aws-lc", target_arch = "x86_64")))]
-        assert_eq!(BACKEND, "rustcrypto");
-        #[cfg(all(feature = "aws-lc", target_arch = "x86_64"))]
+    fn backend_is_aws_lc_on_every_arch() {
         assert_eq!(BACKEND, "aws-lc");
     }
 

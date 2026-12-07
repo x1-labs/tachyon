@@ -13689,6 +13689,7 @@ version = "4.1.3"
 dependencies = [
  "aws-lc-sys",
  "hex",
+ "log",
  "ml-dsa",
  "serde_json",
 ]

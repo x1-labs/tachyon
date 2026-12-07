@@ -1,15 +1,11 @@
-//! ML-DSA verify microbenchmark through `x1-mldsa-verify` (whichever backend
-//! is compiled in), with the Ed25519 precompile measured in the same run as an
-//! anchor.
+//! ML-DSA verify microbenchmark through `x1-mldsa-verify` (AWS-LC), with the
+//! Ed25519 precompile measured in the same run as an anchor.
 //!
 //! ```text
 //! cargo run --release -p agave-precompiles --example mldsa_verify_bench   # AWS-LC
 //! ```
 //!
-//! For the RustCrypto backend, turn the `aws-lc` feature off for the whole
-//! graph: set `default-features = false` on the `x1-mldsa-verify` workspace
-//! dependency in the root `Cargo.toml` (don't commit that) and rerun. To time
-//! AWS-LC's portable C path instead of AVX2, run with
+//! To time AWS-LC's portable C path instead of AVX2 (x86_64), run with
 //! `OPENSSL_ia32cap='~0x0:~0xffffffffffffffff'`.
 //!
 //! Each row: 64 distinct keys/signatures cycled, `ROUNDS` timed batches of 64
