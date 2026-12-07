@@ -1733,6 +1733,12 @@ pub mod committed_update {
     }
 }
 
+pub mod enable_mldsa_precompile {
+    //! X1: enable the ML-DSA (FIPS 204) signature verification precompile
+    //! (`MLDSASigVerify11111111111111111111111111111`, see `x1-mldsa-program`).
+    solana_pubkey::declare_id!("7SRDB38VRAiYsUmFEgroXDQPzvmRVouGbmyj7ms8ferb");
+}
+
 pub static FEATURE_NAMES: LazyLock<AHashMap<Pubkey, &'static str>> = LazyLock::new(|| {
     [
         (secp256k1_program_enabled::id(), "secp256k1 program"),
@@ -2830,6 +2836,10 @@ pub static FEATURE_NAMES: LazyLock<AHashMap<Pubkey, &'static str>> = LazyLock::n
             "Apply a minimum loaded data size to loader-v3 ProgramData accounts",
         ),
         (committed_update::id(), "X1: apply a committed update"),
+        (
+            enable_mldsa_precompile::id(),
+            "X1: enable ML-DSA (FIPS 204) signature verification precompile",
+        ),
     ]
     .iter()
     .cloned()

@@ -51,6 +51,7 @@ members = [
     "measure",
     "merkle-tree",
     "metrics",
+    "mldsa-program",
     "net-utils",
     "notifier",
     "perf",
@@ -107,6 +108,7 @@ members = [
     "test-validator",
     "tls-utils",
     "tokens",
+    "tools/mldsa-cli",
     "tps-client",
     "tpu-client",
     "tpu-client-next",
@@ -298,6 +300,7 @@ lz4 = "1.28.1"
 memmap2 = "0.9.10"
 memoffset = "0.9.1"
 min-max-heap = "1.3.0"
+ml-dsa = { version = "=0.1.2", default-features = false }
 mockall = "0.14.0"
 modular-bitfield = "0.13.1"
 nix = "0.31.2"
@@ -577,6 +580,7 @@ url = "2.5.8"
 winapi = "0.3.8"
 wincode = { version = "0.5.3", features = ["derive"] }
 winreg = "0.55"
+x1-mldsa-program = { path = "mldsa-program", version = "=4.1.3" }
 x509-parser = "0.18.1"
 zstd = "0.13.3"
 

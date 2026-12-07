@@ -148,6 +148,15 @@ impl<Tx: TransactionMeta> TransactionCost<'_, Tx> {
                 .num_secp256r1_instruction_signatures(),
         }
     }
+
+    pub fn num_mldsa_instruction_signatures(&self) -> u64 {
+        match self {
+            Self::SimpleVote { .. } => 0,
+            Self::Transaction(usage_cost) => {
+                usage_cost.transaction.num_mldsa_instruction_signatures()
+            }
+        }
+    }
 }
 
 // costs are stored in number of 'compute unit's
@@ -313,6 +322,10 @@ impl solana_runtime_transaction::transaction_meta::TransactionMeta for WritableK
 
     fn instruction_data_len(&self) -> u16 {
         unimplemented!("WritableKeysTransaction::instruction_data_len")
+    }
+
+    fn num_mldsa_instruction_signatures(&self) -> u64 {
+        0
     }
 }
 

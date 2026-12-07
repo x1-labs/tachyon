@@ -6,6 +6,9 @@ pub struct PrecompileSignatureDetails {
     pub num_secp256k1_instruction_signatures: u64,
     pub num_ed25519_instruction_signatures: u64,
     pub num_secp256r1_instruction_signatures: u64,
+    /// Number of ML-DSA (FIPS 204) precompile signatures. Tracked separately
+    /// because `solana_message::TransactionSignatureDetails` has no slot for it.
+    pub num_mldsa_instruction_signatures: u64,
 }
 
 pub(crate) struct PrecompileSignatureDetailsBuilder {
@@ -21,6 +24,7 @@ impl Default for PrecompileSignatureDetailsBuilder {
                 num_secp256k1_instruction_signatures: 0,
                 num_ed25519_instruction_signatures: 0,
                 num_secp256r1_instruction_signatures: 0,
+                num_mldsa_instruction_signatures: 0,
             },
         }
     }
@@ -47,6 +51,12 @@ impl PrecompileSignatureDetailsBuilder {
                 self.value.num_secp256r1_instruction_signatures = self
                     .value
                     .num_secp256r1_instruction_signatures
+                    .wrapping_add(get_num_signatures_in_instruction(instruction));
+            }
+            ProgramIdStatus::MlDsa => {
+                self.value.num_mldsa_instruction_signatures = self
+                    .value
+                    .num_mldsa_instruction_signatures
                     .wrapping_add(get_num_signatures_in_instruction(instruction));
             }
         }
@@ -79,6 +89,7 @@ enum ProgramIdStatus {
     Secp256k1,
     Ed25519,
     Secp256r1,
+    MlDsa,
 }
 
 struct SignatureDetailsFilter {
@@ -116,6 +127,8 @@ impl SignatureDetailsFilter {
             ProgramIdStatus::Ed25519
         } else if program_id == &solana_sdk_ids::secp256r1_program::ID {
             ProgramIdStatus::Secp256r1
+        } else if program_id == &x1_mldsa_program::ID {
+            ProgramIdStatus::MlDsa
         } else {
             ProgramIdStatus::NotSignature
         }
@@ -187,6 +200,7 @@ mod tests {
         assert_eq!(signature_details.num_secp256k1_instruction_signatures, 6);
         assert_eq!(signature_details.num_ed25519_instruction_signatures, 5);
         assert_eq!(signature_details.num_secp256r1_instruction_signatures, 7);
+        assert_eq!(signature_details.num_mldsa_instruction_signatures, 0);
     }
 
     #[test]
@@ -224,5 +238,28 @@ mod tests {
         assert_eq!(signature_details.num_secp256k1_instruction_signatures, 2);
         assert_eq!(signature_details.num_ed25519_instruction_signatures, 3);
         assert_eq!(signature_details.num_secp256r1_instruction_signatures, 4);
+    }
+
+    #[test]
+    fn test_get_signature_details_mldsa() {
+        let program_ids = [
+            Pubkey::new_unique(),
+            x1_mldsa_program::ID,
+            solana_sdk_ids::ed25519_program::ID,
+        ];
+        let instructions = [
+            make_instruction(&program_ids, 1, &[1, 0]),
+            make_instruction(&program_ids, 2, &[2]),
+            make_instruction(&program_ids, 0, &[9]),
+            make_instruction(&program_ids, 1, &[3]),
+            // missing num_signatures counts as zero
+            make_instruction(&program_ids, 1, &[]),
+        ];
+
+        let signature_details = get_precompile_signature_details(instructions.into_iter());
+        assert_eq!(signature_details.num_mldsa_instruction_signatures, 4);
+        assert_eq!(signature_details.num_ed25519_instruction_signatures, 2);
+        assert_eq!(signature_details.num_secp256k1_instruction_signatures, 0);
+        assert_eq!(signature_details.num_secp256r1_instruction_signatures, 0);
     }
 }
