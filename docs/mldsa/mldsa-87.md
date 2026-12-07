@@ -33,7 +33,7 @@ The scheme tag sits in the marker slot and in the auth entry:
 | tag | scheme | native accounts |
 |---|---|---|
 | 1 | ML-DSA-44 | yes (`enable_mldsa_accounts`) |
-| 2 | reserved for ML-DSA-65 | rejected (`UnknownScheme`) |
+| 2 | reserved for ML-DSA-65 | rejected (`UnsupportedScheme`) |
 | 3 | ML-DSA-87 | yes (`enable_mldsa_accounts` + `enable_mldsa_87`) |
 
 ### Address
@@ -91,16 +91,46 @@ These negative cross-level tests exist:
 
 | object | `enable_mldsa_87` off | on |
 |---|---|---|
-| Precompile record with parameter set 87 | instruction fails (`InvalidDataOffsets`) | verified |
-| `sol_mldsa_verify` level 87 | returns `InvalidParameterSet` (1) after base + variable cost | verified, plus 24,000 CU |
-| Registered key, verify-example `Register` level 87 | `Custom(1)` (the program probes the syscall) | registered |
+| Precompile record with parameter set 87 | instruction fails (`InvalidDataOffsets`); **a change from #62, which accepted it** | verified |
+| `sol_mldsa_verify` level 87 | returns `InvalidParameterSet` (1) after base + variable cost; **a change from #66, which verified it** | verified, plus 24,000 CU |
+| Registered key, verify-example `Register` level 87 | `Custom(1)` (the program probes the syscall, for level 87 only) | registered |
 | Native signer slot with tag 3 | sigverify drops it; bank / replay `SignatureFailure` (no fee); RPC `InvalidParams` "transaction has a native ML-DSA-87 signer but feature enable_mldsa_87 (…) is not active" | verified |
 | Auth instruction with a scheme-3 entry | instruction fails (`InvalidInstructionDataSize`) | structure re-checked |
 | Fee and cost of ML-DSA-87 signatures | priced like ML-DSA-44 (as before the gate) | per-level price (below) |
 
-With the gate off, ML-DSA-44 and ML-DSA-65 behave exactly as before. Pricing
-also stays exactly as before, which matters because a binary without this
-change must compute the same fees and block costs until activation.
+With the gate off, ML-DSA-44 and ML-DSA-65 behave exactly as before, and
+pricing stays exactly as before.
+
+**ML-DSA-87 is not "as before" with the gate off.** #62 (precompile) and #66
+(`sol_mldsa_verify`) accepted parameter set 87 under their own gates. This PR
+rejects it until `enable_mldsa_87` is active, because the owner asked for
+ML-DSA-87 behind a new gate.
+
+- A cluster with `enable_mldsa_precompile` or `enable_mldsa_verify_syscall`
+  active, running a mix of binaries with and without this change, would
+  therefore fork on a level-87 instruction.
+- The release rule in `rollout.md` rules this out: this PR ships together
+  with #62/#66/#67, and those gates stay inactive until every validator runs
+  it.
+- Tests pin the gate-off rejection: `precompiles` `test_mldsa_87_feature_gate`,
+  `syscalls` `test_syscall_mldsa_verify_87_gate`, and the bank test
+  `test_mldsa_verify_syscall_mldsa_87` (v0 and v3).
+
+Native tag 3 was rejected before this PR as well (`UnsupportedScheme`), and
+it is still rejected with the gate off (`MlDsa87Disabled`). Both map to
+`SignatureFailure` on every verifying path.
+
+One difference appears on paths that skip signature verification, such as
+replay with verification disabled and test helpers. There, a tag-3
+transaction is now rejected in `check_transactions` with `SignatureFailure`
+(no fee). Before, it reached execution and failed in the auth precompile,
+paying a fee. Verifying validators agree either way. Ledger tools that replay
+without verification across the binary change can see the different result.
+
+The verify-example `Register` instruction calls `sol_mldsa_verify` (the gate
+probe) only for an ML-DSA-87 key. ML-DSA-44 registration does not call the
+syscall and costs what it did before (~760 CU; bank test
+`test_mldsa_verify_syscall_mldsa_87` asserts < 2,000).
 
 ## Price per level
 
@@ -181,10 +211,10 @@ lamports, with no surcharge (4,000 bytes).
 | transaction | bytes | `enable_tx_v1` (4,096) | `enable_tx_v1_8k` (8,192) |
 |---|---|---|---|
 | native ML-DSA-44 transfer | 4,000 | fits | fits |
-| native ML-DSA-44 + Ed25519 co-signer (hybrid) | 4,114 | too large | fits |
+| native ML-DSA-44 + Ed25519 co-signer (hybrid; size depends on the instructions: 4,096 with one Ed25519 → new-account transfer, 4,114 in the `mldsa-account` test, 4,146 with two transfers) | 4,096–4,146 | too large | fits |
 | ML-DSA-44 precompile verify + send | 3,970 | fits | fits |
 | native ML-DSA-87 transfer | 7,487 | too large | fits (705 bytes headroom) |
-| native ML-DSA-87 + Ed25519 co-signer (hybrid) | 7,601 | too large | fits |
+| native ML-DSA-87 + Ed25519 co-signer (hybrid; 7,583 in the e2e run, 7,601 in the `mldsa-account` test) | 7,583–7,601 | too large | fits |
 | ML-DSA-87 precompile verify (7,275 B instruction data, one Ed25519 payer) | ~7,400 | too large | fits |
 | `sol_mldsa_verify` level 87 (signature + message, key in account) | > 4,096 | too large | fits |
 

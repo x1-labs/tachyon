@@ -56,6 +56,27 @@ The X1 dev team holds the feature keys of `enable_mldsa_fee_model` (`AEWwXhYanpn
 
 `enable_mldsa_87` (`CHeGhZ2gGUW8hM9LMbvpQ8nRrLpF7C9MVUBZ8DfTKQ6Q`) is held the same way.
 
+### Release rule for #70 (`enable_mldsa_87`)
+
+#70 changes what two existing gates do. With `enable_mldsa_87` inactive:
+
+- `enable_mldsa_precompile` (#62) now rejects ML-DSA-87 records.
+- `enable_mldsa_verify_syscall` (#66) now returns `InvalidParameterSet` for
+  level 87.
+
+Binaries with and without #70 therefore disagree on any level-87 instruction
+once either older gate is active. So:
+
+1. **#70 ships in the same release as #62, #66 and #67.** No release contains
+   the ML-DSA precompile or `sol_mldsa_verify` without the #70 level gate.
+2. **`enable_mldsa_precompile` and `enable_mldsa_verify_syscall` stay
+   inactive on every cluster until all validators run a release containing
+   #70.** This covers mainnet, testnet and every long-lived devnet. All these
+   gate keys are X1 dev-team keys, and none of them is activated on any
+   cluster.
+3. `enable_mldsa_87` itself is activated only after every validator runs that
+   release (rule below).
+
 ### `enable_mldsa_87` activation
 
 `enable_mldsa_87` changes fees and block cost of ML-DSA-87 signatures only once active (inactive: priced exactly as before), so it follows the same release rule: activate it only after every validator runs a release containing it. Activate it with or after `enable_mldsa_accounts` and `enable_tx_v1_8k`; before `enable_tx_v1_8k` a native ML-DSA-87 transaction is simply too large.
