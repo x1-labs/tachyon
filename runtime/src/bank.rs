@@ -3341,13 +3341,13 @@ impl Bank {
             .map(|(i, tx_result)| match tx_result {
                 Ok(()) => {
                     // `HashSet::insert()` returns `true` when the value does *not* already exist
-                    if !batch_message_hashes.insert(txs[i].message_hash()) {
-                        Err(TransactionError::AlreadyProcessed)
-                    } else if dedup_mldsa_payloads
-                        && txs[i]
-                            .mldsa_signing_payload_hash()
-                            .is_some_and(|payload_hash| !batch_payload_hashes.insert(payload_hash))
-                    {
+                    let duplicate =
+                        !batch_message_hashes.insert(txs[i].message_hash())
+                            || (dedup_mldsa_payloads
+                                && txs[i].mldsa_signing_payload_hash().is_some_and(
+                                    |payload_hash| !batch_payload_hashes.insert(payload_hash),
+                                ));
+                    if duplicate {
                         Err(TransactionError::AlreadyProcessed)
                     } else {
                         Ok(())

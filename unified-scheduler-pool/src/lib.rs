@@ -2774,7 +2774,10 @@ mod tests {
             Some((Err(TransactionError::AlreadyProcessed), _))
         );
         assert_eq!(bank.get_balance(&destination), 1_000);
-        assert_eq!(bank.transaction_count(), transaction_count + 1);
+        assert_eq!(
+            bank.transaction_count().checked_sub(transaction_count),
+            Some(1)
+        );
     }
 
     fn do_test_scheduler_schedule_execution_failure(extra_tx_after_failure: bool) {
