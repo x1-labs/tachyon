@@ -134,9 +134,25 @@ anchor_show() { # -> "<anchored> <current> <level> <sequence>"
   "$MLDSA_CLI" identity-anchor-show --url "$URL" --vote-account "$VOTE" --json \
     | python3 -c 'import sys,json; v=json.load(sys.stdin); print(v["anchored"], v["current"], v["level"], v["sequence"])'
 }
-anchor_slot() { # -> slot of the record's last change (the block that executed it)
+anchor_slot() { # -> the record's anchored slot (the block that executed the set; kept by rotations)
   "$MLDSA_CLI" identity-anchor-show --url "$URL" --vote-account "$VOTE" --json \
-    | python3 -c 'import sys,json; print(json.load(sys.stdin)["slot"])'
+    | python3 -c 'import sys,json; print(json.load(sys.stdin)["anchored_slot"])'
+}
+tx_slot() { # json-file -> slot the transaction landed in
+  python3 -c 'import sys,json; print(json.load(open(sys.argv[1]))["slot"])' "$1" 2>/dev/null
+}
+change_cli() { # run-label row-label subcommand [args]: identity-change / vote-close tx, exit code
+  local run=$1 row=$2 cmd=$3; shift 3
+  "$MLDSA_CLI" "$cmd" --url "$URL" --vote-account "$VOTE" "$@" --json \
+    > "$OUT/anchor-$run-$row.json" 2> "$OUT/anchor-$run-$row.err"
+  echo $?
+}
+needs_sig() { # run-label row-label -> 1 if the tx was refused for a missing (ML-DSA) signature
+  grep -qi "missing required signature" "$OUT/anchor-$1-$2.err" "$OUT/anchor-$1-$2.json" 2>/dev/null && echo 1 || echo 0
+}
+simulate_b64() { # base64 tx -> RPC simulateTransaction err (null = would succeed)
+  rpc simulateTransaction "[\"$1\",{\"encoding\":\"base64\",\"sigVerify\":true,\"commitment\":\"confirmed\"}]" \
+    | python3 -c 'import sys,json; v=json.load(sys.stdin); print(json.dumps(v["result"]["value"]["err"]) if "result" in v else "rpc-error")'
 }
 wait_slots() { # n: wait until the cluster advanced n slots
   local start now; start=$(rpc getSlot | python3 -c 'import sys,json; print(json.load(sys.stdin)["result"])')
@@ -330,6 +346,10 @@ for RUN in $RUNS; do
       #   and rotated; the leader's later slots carry no signature, so replay
       #   rejects the first one: exactly the block after the anchor's block
       #   (dead: missing ML-DSA slot signature).
+      # anchor-on / anchor-nokey A6: the anchored vote account's node
+      #   identity change and close need the anchored key (refused without
+      #   it, with the rotated-away key, or tampered; the signed identity
+      #   change simulates clean; nothing lands).
       # anchor-off: both gates off, --mldsa-identity: no signature sets, the
       #   anchor instruction is an unknown vote instruction, ledger replays.
       mkdir -p -m 700 "$X1_MLDSA_KEYS_DIR"
@@ -380,12 +400,28 @@ for RUN in $RUNS; do
         # A3: rotation signed by the anchored key, then its replay.
         r_rot=$(anchor_cli "$RUN" rotate "${ID[@]}" --key "$K1" --new-key "$K2")
         read -r _ _ level3 seq3 <<< "$(anchor_show)"
-        ROT_SLOT=$(anchor_slot)
+        ROT_SLOT=$(tx_slot "$OUT/anchor-$RUN-rotate.json")
+        ANCHORED_SLOT=$(anchor_slot)
         r_rot_replay=$(anchor_cli "$RUN" replay-rotate "${ID[@]}" --key "$K1" --new-key "$K2" --sequence 1)
         read -r _ _ _ seq4 <<< "$(anchor_show)"
-        check "$RUN" A3 "$([ "$r_rot" = 0 ] && [ "$seq3" = 2 ] && [ "$r_rot_replay" != 0 ] && [ "$seq4" = 2 ] && echo 1 || echo 0)" \
+        check "$RUN" A3 "$([ "$r_rot" = 0 ] && [ "$seq3" = 2 ] && [ "$r_rot_replay" != 0 ] && [ "$seq4" = 2 ] && [ "$ANCHORED_SLOT" = "$SET_SLOT" ] && [ -n "$ROT_SLOT" ] && echo 1 || echo 0)" \
           "rotation: the anchored key signs the successor's commitment; replay of it" \
-          "rotated (sequence 2), replay refused" "rotate exit=$r_rot sequence=$seq3 level=$level3; replay exit=$r_rot_replay sequence=$seq4"
+          "rotated (sequence 2), anchored slot kept (pin), replay refused" "rotate exit=$r_rot slot=$ROT_SLOT sequence=$seq3 level=$level3 anchored-slot=$ANCHORED_SLOT (set $SET_SLOT); replay exit=$r_rot_replay sequence=$seq4"
+        # A6: identity change / close of the anchored vote account (owner
+        # decision 2): withdrawer = the vote keypair (genesis).
+        WD=(--withdrawer "$LEDGER/vote-account-keypair.json" --payer "$IDKP")
+        c_nokey=$(change_cli "$RUN" change-nokey identity-change "${WD[@]}" --new-identity "$EDOTHER")
+        c_oldkey=$(change_cli "$RUN" change-oldkey identity-change "${WD[@]}" --new-identity "$EDOTHER" --key "$K1")
+        c_tamper=$(change_cli "$RUN" change-tampered identity-change "${WD[@]}" --new-identity "$EDOTHER" --key "$K2" --tamper)
+        c_close=$(change_cli "$RUN" close-nokey vote-close "${WD[@]}" --recipient "$("$MLDSA_CLI" ed25519-keygen --show "$IDKP")")
+        change_cli "$RUN" change-signed identity-change "${WD[@]}" --new-identity "$EDOTHER" --key "$K2" --dry-run > /dev/null
+        sim=$(simulate_b64 "$(python3 -c 'import sys,json; print(json.load(open(sys.argv[1]))["base64"])' "$OUT/anchor-$RUN-change-signed.json" 2>/dev/null)")
+        read -r _ current6 _ seq6 <<< "$(anchor_show)"
+        why="$(needs_sig "$RUN" change-nokey)$(needs_sig "$RUN" change-oldkey)$(needs_sig "$RUN" close-nokey)"
+        check "$RUN" A6 "$([ "$c_nokey" != 0 ] && [ "$c_oldkey" != 0 ] && [ "$c_tamper" != 0 ] && [ "$c_close" != 0 ] && [ "$why" = 111 ] && [ "$sim" = null ] && [ "$current6" = True ] && [ "$seq6" = 2 ] && echo 1 || echo 0)" \
+          "anchored vote account: UpdateValidatorIdentity without ML-DSA, with the rotated-away key, tampered; full withdraw without ML-DSA; signed by the anchored key (simulated)" \
+          "all refused, record unchanged (sequence 2); the signed identity change simulates clean" \
+          "exits=$c_nokey/$c_oldkey/$c_tamper/$c_close missing-signature=$why simulate-signed=$sim current=$current6 sequence=$seq6"
         wait_slots 8 > /dev/null
         line=$(signed_line)
         if [ "$RUN" = anchor-on ]; then

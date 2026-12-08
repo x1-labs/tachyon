@@ -18,6 +18,9 @@
 //!   signature and is dead on the other nodes, within the same epoch (no
 //!   epoch stake snapshot involved); none after `a` is rooted, its slots
 //!   before `a` were. The cluster keeps rooting on node 0 and node 1.
+//! * an identity change of node 1's anchored vote account is refused
+//!   without the anchored key's ML-DSA signature and accepted with it
+//!   (simulated: nothing changes on chain);
 //! * gate off: the same anchors land, but no node produces or requires a
 //!   signature set; node 2's slots keep being rooted.
 //!
@@ -57,7 +60,10 @@ use {
     },
     x1_mldsa_identity::{
         Level, MlDsaIdentityKeypair,
-        anchor::{AnchorRecord, rotate_anchor_instructions, set_anchor_instructions},
+        anchor::{
+            AnchorRecord, identity_change_authorization, rotate_anchor_instructions,
+            set_anchor_instructions,
+        },
     },
 };
 
@@ -116,7 +122,8 @@ macro_rules! anchor_message {
 /// Set the anchor of `vote` to `key`, signed by the node identity `node`
 /// (also the fee payer); returns the slot it landed in (finalized).
 fn set_anchor(rpc: &RpcClient, node: &Keypair, vote: &Pubkey, key: &MlDsaIdentityKeypair) -> u64 {
-    let ixs = set_anchor_instructions(key, vote, &node.pubkey(), 0).unwrap();
+    let genesis = rpc.get_genesis_hash().unwrap().to_bytes();
+    let ixs = set_anchor_instructions(key, &genesis, vote, &node.pubkey(), 0).unwrap();
     send_anchor(rpc, node, anchor_message!(rpc, node, &ixs))
 }
 
@@ -128,7 +135,8 @@ fn rotate_anchor(
     old: &MlDsaIdentityKeypair,
     new: &MlDsaIdentityKeypair,
 ) -> u64 {
-    let ixs = rotate_anchor_instructions(old, new, vote, &node.pubkey(), 1).unwrap();
+    let genesis = rpc.get_genesis_hash().unwrap().to_bytes();
+    let ixs = rotate_anchor_instructions(old, new, &genesis, vote, &node.pubkey(), 1).unwrap();
     send_anchor(rpc, node, anchor_message!(rpc, node, &ixs))
 }
 
@@ -273,7 +281,7 @@ fn run(slot_signatures: bool) {
         let record = AnchorRecord::for_identity(&data, &nodes[i]).unwrap();
         assert_eq!(record.sequence, 1);
         // The record names the block that executed it: anchor_slot.
-        assert_eq!(record.slot, slot);
+        assert_eq!(record.anchored_slot, slot);
         info!("node {i} anchored in slot {slot}");
         anchor_slots.push(slot);
     }
@@ -293,6 +301,62 @@ fn run(slot_signatures: bool) {
         &next_key,
     );
     info!("node 0 rotated in slot {rotated}");
+    // A rotation keeps the anchored slot (the pin).
+    let record =
+        AnchorRecord::for_identity(&rpc.get_account(&votes[0]).unwrap().data, &nodes[0]).unwrap();
+    assert_eq!(
+        (record.sequence, record.anchored_slot),
+        (2, anchor_slots[0])
+    );
+
+    // R7 owner decision: node 1's vote account is anchored, so changing its
+    // node identity needs the anchored key's ML-DSA signature (simulated
+    // against the cluster; nothing lands). The withdrawer is the vote
+    // keypair (genesis), the new identity signs too.
+    let new_identity = Keypair::new();
+    let update = solana_vote_interface::instruction::update_validator_identity(
+        &votes[1],
+        &keys[1].vote_keypair.pubkey(),
+        &new_identity.pubkey(),
+    );
+    let record =
+        AnchorRecord::for_identity(&rpc.get_account(&votes[1]).unwrap().data, &nodes[1]).unwrap();
+    let authorization = identity_change_authorization(
+        &id_keys[1],
+        &rpc.get_genesis_hash().unwrap().to_bytes(),
+        &votes[1],
+        &record,
+        &new_identity.pubkey(),
+    )
+    .unwrap();
+    let simulate = |ixs: &[_]| {
+        let message = anchor_message!(rpc, keys[1].node_keypair, ixs);
+        let tx = VersionedTransaction::try_new(
+            VersionedMessage::V1(message),
+            &[&keys[1].node_keypair, &keys[1].vote_keypair, &new_identity],
+        )
+        .unwrap();
+        rpc.simulate_transaction_with_config(
+            &tx,
+            RpcSimulateTransactionConfig {
+                sig_verify: true,
+                commitment: Some(CommitmentConfig::confirmed()),
+                ..RpcSimulateTransactionConfig::default()
+            },
+        )
+        .unwrap()
+        .value
+        .err
+    };
+    let without = simulate(std::slice::from_ref(&update));
+    let with = simulate(&[authorization, update]);
+    info!("identity change of an anchored vote account: without ML-DSA {without:?}, with {with:?}");
+    let without = format!("{without:?}");
+    assert!(
+        without.contains("InstructionError(0, MissingRequiredSignature)"),
+        "{without}"
+    );
+    assert_eq!(with, None);
 
     // Phase 2: wait for enough rooted slots after the anchors.
     let root = wait_for_root(&rpc, rotated.max(anchored) + 80, Duration::from_secs(300));

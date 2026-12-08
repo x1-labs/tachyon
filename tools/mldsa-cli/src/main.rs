@@ -87,6 +87,49 @@ enum Cmd {
         #[command(flatten)]
         txo: TxArgs,
     },
+    /// Change the node identity of a vote account (UpdateValidatorIdentity,
+    /// signed by the withdrawer and the new identity). If the account holds
+    /// an active ML-DSA identity anchor, the anchored key must sign too
+    /// (--key; enable_mldsa_identity_anchor) and the record is retired.
+    IdentityChange {
+        #[command(flatten)]
+        net: NetArgs,
+        #[arg(long)]
+        vote_account: Pubkey,
+        /// The vote account's authorized withdrawer keypair (Ed25519).
+        #[arg(long)]
+        withdrawer: PathBuf,
+        /// The new node identity keypair (Ed25519).
+        #[arg(long)]
+        new_identity: PathBuf,
+        /// The anchored ML-DSA identity key (needed while the account is
+        /// anchored).
+        #[arg(long)]
+        key: Option<PathBuf>,
+        #[command(flatten)]
+        txo: TxArgs,
+    },
+    /// Withdraw the whole balance of a vote account (closing it), signed by
+    /// the withdrawer; if the account holds an active ML-DSA identity anchor
+    /// the anchored key must sign too (--key; enable_mldsa_identity_anchor).
+    VoteClose {
+        #[command(flatten)]
+        net: NetArgs,
+        #[arg(long)]
+        vote_account: Pubkey,
+        /// The vote account's authorized withdrawer keypair (Ed25519).
+        #[arg(long)]
+        withdrawer: PathBuf,
+        /// Recipient of the balance.
+        #[arg(long)]
+        recipient: Pubkey,
+        /// The anchored ML-DSA identity key (needed while the account is
+        /// anchored).
+        #[arg(long)]
+        key: Option<PathBuf>,
+        #[command(flatten)]
+        txo: TxArgs,
+    },
     /// Show the ML-DSA identity anchor record of a vote account.
     IdentityAnchorShow {
         #[arg(long, default_value = "http://127.0.0.1:18899")]
@@ -293,6 +336,44 @@ fn rpc(url: &str) -> RpcClient {
     RpcClient::new_with_commitment(url.to_string(), CommitmentConfig::confirmed())
 }
 
+/// The anchored key's authorization instruction for an identity change or
+/// close of `vote_account` if `key` is given (empty otherwise): reads the
+/// vote account's active record and the cluster's genesis hash.
+fn anchor_authorized(
+    net: &NetArgs,
+    vote_account: &Pubkey,
+    key: Option<&PathBuf>,
+    build: impl FnOnce(
+        &x1_mldsa_identity::MlDsaIdentityKeypair,
+        &[u8; 32],
+        &x1_mldsa_identity::anchor::AnchorRecord,
+    ) -> std::result::Result<
+        solana_instruction::Instruction,
+        x1_mldsa_identity::IdentityError,
+    >,
+) -> Result<Vec<solana_instruction::Instruction>> {
+    let Some(path) = key else {
+        return Ok(vec![]);
+    };
+    let key = x1_mldsa_identity::MlDsaIdentityKeypair::read_key_file(path)
+        .map_err(|e| anyhow!("reading ML-DSA identity key {}: {e}", path.display()))?;
+    let client = rpc(&net.url);
+    let account = client
+        .get_account(vote_account)
+        .with_context(|| format!("reading vote account {vote_account}"))?;
+    let node = x1_mldsa_program::identity_anchor::vote_account_node_identity(&account.data)
+        .ok_or_else(|| anyhow!("{vote_account} is not a V4 vote account"))?;
+    let record = x1_mldsa_identity::anchor::AnchorRecord::for_identity(&account.data, &node)
+        .ok_or_else(|| anyhow!("{vote_account} has no active ML-DSA identity anchor"))?;
+    let genesis_hash = client
+        .get_genesis_hash()
+        .with_context(|| format!("getGenesisHash from {}", net.url))?
+        .to_bytes();
+    Ok(vec![build(&key, &genesis_hash, &record).map_err(|e| {
+        anyhow!("building the ML-DSA authorization: {e}")
+    })?])
+}
+
 fn run_send(
     net: &NetArgs,
     txo: &TxArgs,
@@ -445,6 +526,11 @@ fn run(cli: Cli) -> Result<()> {
             let identity = read_payer(&identity)?;
             let key = read_key(&key)?;
             let new_key = new_key.as_ref().map(read_key).transpose()?;
+            // The signed message carries the cluster's genesis hash.
+            let genesis_hash = rpc(&net.url)
+                .get_genesis_hash()
+                .with_context(|| format!("getGenesisHash from {}", net.url))?
+                .to_bytes();
             let sequence = match sequence {
                 Some(sequence) => sequence,
                 None => {
@@ -455,10 +541,17 @@ fn run(cli: Cli) -> Result<()> {
                 }
             };
             let instructions = match &new_key {
-                None => set_anchor_instructions(&key, &vote_account, &identity.pubkey(), sequence),
+                None => set_anchor_instructions(
+                    &key,
+                    &genesis_hash,
+                    &vote_account,
+                    &identity.pubkey(),
+                    sequence,
+                ),
                 Some(new_key) => rotate_anchor_instructions(
                     &key,
                     new_key,
+                    &genesis_hash,
                     &vote_account,
                     &identity.pubkey(),
                     sequence,
@@ -483,6 +576,89 @@ fn run(cli: Cli) -> Result<()> {
                 tx::build_v1_signed(payer, &[&identity], &instructions, bh, &opts)
             })?;
         }
+        Cmd::IdentityChange {
+            net,
+            vote_account,
+            withdrawer,
+            new_identity,
+            key,
+            txo,
+        } => {
+            let withdrawer = read_payer(&withdrawer)?;
+            let new_identity = read_payer(&new_identity)?;
+            let update = solana_vote_interface::instruction::update_validator_identity(
+                &vote_account,
+                &withdrawer.pubkey(),
+                &new_identity.pubkey(),
+            );
+            let instructions = anchor_authorized(&net, &vote_account, key.as_ref(), |k, g, r| {
+                x1_mldsa_identity::anchor::identity_change_authorization(
+                    k,
+                    g,
+                    &vote_account,
+                    r,
+                    &new_identity.pubkey(),
+                )
+            })?
+            .into_iter()
+            .chain([update])
+            .collect::<Vec<_>>();
+            eprintln!(
+                "identity-change: vote account {vote_account} -> node identity {}{}",
+                new_identity.pubkey(),
+                if instructions.len() > 1 {
+                    " (with the anchored ML-DSA key)"
+                } else {
+                    ""
+                }
+            );
+            let opts = txo.options(IDENTITY_ANCHOR_CU, PRECOMPILE_LOADED);
+            run_send(
+                &net,
+                &txo,
+                "identity-change",
+                &[&withdrawer, &new_identity],
+                |payer, bh| {
+                    tx::build_v1_signed(
+                        payer,
+                        &[&withdrawer, &new_identity],
+                        &instructions,
+                        bh,
+                        &opts,
+                    )
+                },
+            )?;
+        }
+        Cmd::VoteClose {
+            net,
+            vote_account,
+            withdrawer,
+            recipient,
+            key,
+            txo,
+        } => {
+            let withdrawer = read_payer(&withdrawer)?;
+            let balance = rpc(&net.url)
+                .get_balance(&vote_account)
+                .with_context(|| format!("reading the balance of {vote_account}"))?;
+            let withdraw = solana_vote_interface::instruction::withdraw(
+                &vote_account,
+                &withdrawer.pubkey(),
+                balance,
+                &recipient,
+            );
+            let instructions = anchor_authorized(&net, &vote_account, key.as_ref(), |k, g, r| {
+                x1_mldsa_identity::anchor::close_authorization(k, g, &vote_account, r, &recipient)
+            })?
+            .into_iter()
+            .chain([withdraw])
+            .collect::<Vec<_>>();
+            eprintln!("vote-close: vote account {vote_account}, {balance} lamports to {recipient}");
+            let opts = txo.options(IDENTITY_ANCHOR_CU, PRECOMPILE_LOADED);
+            run_send(&net, &txo, "vote-close", &[&withdrawer], |payer, bh| {
+                tx::build_v1_signed(payer, &[&withdrawer], &instructions, bh, &opts)
+            })?;
+        }
         Cmd::IdentityAnchorShow {
             url,
             vote_account,
@@ -494,7 +670,9 @@ fn run(cli: Cli) -> Result<()> {
             let node = x1_mldsa_program::identity_anchor::vote_account_node_identity(&account.data);
             let record =
                 x1_mldsa_identity::anchor::AnchorRecord::from_vote_account_data(&account.data);
-            let current = matches!((&record, &node), (Some(r), Some(n)) if r.node_identity == *n);
+            let current = node.is_some_and(|n| {
+                x1_mldsa_identity::anchor::AnchorRecord::for_identity(&account.data, &n).is_some()
+            });
             if json {
                 println!(
                     "{}",
@@ -505,7 +683,8 @@ fn run(cli: Cli) -> Result<()> {
                         "current": current,
                         "level": record.map(|r| r.level),
                         "sequence": record.map(|r| r.sequence),
-                        "slot": record.map(|r| r.slot),
+                        "retired": record.map(|r| r.retired),
+                        "anchored_slot": record.map(|r| r.anchored_slot),
                         "commitment": record.map(|r| hex::encode(r.commitment)),
                     })
                 );
@@ -513,13 +692,15 @@ fn run(cli: Cli) -> Result<()> {
                 println!("vote account: {vote_account}");
                 println!("level:        ML-DSA-{}", r.level);
                 println!("sequence:     {}", r.sequence);
-                println!("set in slot:  {}", r.slot);
+                println!("anchored in:  slot {}", r.anchored_slot);
                 println!("commitment:   {}", hex::encode(r.commitment));
                 println!(
                     "identity:     {}{}",
                     r.node_identity,
                     if current {
                         ""
+                    } else if r.retired {
+                        " (retired: the node identity was changed)"
                     } else {
                         " (stale: not the current node identity)"
                     }

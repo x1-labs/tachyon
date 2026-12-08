@@ -109,13 +109,13 @@ SBPF v3 upgradeable at `7cj8…uBi3`) loaded at genesis.
 | `register-mldsa87-off` | `enable_mldsa_87` | Register of a level-87 key rejected (level gate on Register); -44 unaffected |
 | `identity-on` | – (started with `--mldsa-identity`, key from `mldsa-cli identity-keygen`) | an Ed25519 keypair file as `--mldsa-identity` stops the validator at start-up; the ML-DSA-87 identity key is loaded, its binding is published in gossip, read back, verified and cached (validator log); native-account rows as in `on` |
 | `identity-off` | `enable_mldsa_identity_binding` (started with `--mldsa-identity`) | key loaded and checked, nothing published or accepted; native-account rows as in `on` |
-| `anchor-on` | – (started with `--mldsa-identity K1 --mldsa-identity-next K2`) | the identity anchor is set in the vote account (`mldsa-cli identity-anchor`); replayed, tampered, non-anchored-key and wrong-identity anchors refused; rotated K1 -> K2; the leader's slots carry the signature FEC set and switch to K2 in the block right after the rotation's block (one-block activation); `agave-ledger-tool verify` replays the ledger from genesis |
-| `anchor-nokey` | – (no `--mldsa-identity`) | anchor set and rotated, replayed rotation refused; no signature sets, and the ledger replay rejects exactly the block after the anchor's block (one-block activation) |
+| `anchor-on` | – (started with `--mldsa-identity K1 --mldsa-identity-next K2`) | the identity anchor is set in the vote account (`mldsa-cli identity-anchor`); replayed, tampered, non-anchored-key and wrong-identity anchors refused; rotated K1 -> K2 (anchored slot kept: the pin); the anchored vote account's identity change and close refused without the anchored key, with the rotated-away key or tampered, and the signed identity change simulates clean (`mldsa-cli identity-change`, `vote-close`); the leader's slots carry the signature FEC set and switch to K2 in the block right after the rotation's block (one-block activation); `agave-ledger-tool verify` replays the ledger from genesis |
+| `anchor-nokey` | – (no `--mldsa-identity`) | anchor set and rotated, replayed rotation refused; identity change and close need the anchored key (as in `anchor-on`); no signature sets, and the ledger replay rejects exactly the block after the anchor's block (one-block activation) |
 | `anchor-off` | `enable_mldsa_identity_anchor`, `enable_mldsa_slot_signatures` (started with `--mldsa-identity`) | the anchor instruction is refused (invalid instruction data), no signature sets, the ledger replays |
 
 Each driver marks every step with the expected outcome for the run's gates
 (`pass` = outcome as expected, including expected rejections). Expected counts
-(all passing, at the PR head; 541 in total over fifteen runs):
+(all passing, at the PR head; 543 in total over fifteen runs):
 
 | run | accounts | localnet tool | checked rows |
 |---|---|---|---|
@@ -131,8 +131,8 @@ Each driver marks every step with the expected outcome for the run's gates
 | `register-mldsa87-off` | – | 4 | – |
 | `identity-on` | 93 | – | 4 (start-up refusal, key loaded, binding published, binding verified) |
 | `identity-off` | 93 | – | 3 (start-up refusal, key loaded, nothing published) |
-| `anchor-on` | – | – | 6 (anchor set, negatives, rotation, signature sets, key switch one block after the rotation, ledger replay) |
-| `anchor-nokey` | – | – | 5 (anchor set, negatives, rotation, no signature sets, replay rejects the block after the anchor) |
+| `anchor-on` | – | – | 7 (anchor set, negatives, rotation, identity change and close need the anchored key, signature sets, key switch one block after the rotation, ledger replay) |
+| `anchor-nokey` | – | – | 6 (anchor set, negatives, rotation, identity change and close need the anchored key, no signature sets, replay rejects the block after the anchor) |
 | `anchor-off` | – | – | 3 (anchor refused, no signature sets, ledger replay) |
 
 See `out/e2e-summary.txt` for the exact numbers of a run.
