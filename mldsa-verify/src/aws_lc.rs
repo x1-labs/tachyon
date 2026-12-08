@@ -24,8 +24,10 @@
 //! signature length, context ≤ 255 bytes, non-NULL pointers), the only
 //! input-dependent failure is an invalid signature. Everything else (an
 //! allocation failure or an unexpected AWS-LC error) is node-local. Once the
-//! process is running, such a failure is **treated as a rejection and logged**
-//! (`log::error!`), never as an abort: a validator must not crash in the
+//! process is running, such a failure is **treated as a rejection, counted
+//! and logged** (`crate::unexpected_failure_count`; `log::error!`,
+//! rate-limited to the first 16 failures and then every power of two), never
+//! as an abort: a validator must not crash in the
 //! middle of replay, sigverify or RPC because of a transaction. Process aborts
 //! are reserved for the start-up checks (linked version and known-answer
 //! self-check, below), which run before the first verdict. Reading the
@@ -105,7 +107,14 @@
 use {
     crate::{Level, MAX_CONTEXT_LEN},
     aws_lc_sys as sys,
-    std::{io::Write, ptr, sync::Once},
+    std::{
+        io::Write,
+        ptr,
+        sync::{
+            Once,
+            atomic::{AtomicU64, Ordering},
+        },
+    },
 };
 
 pub(crate) const NAME: &str = "aws-lc";
@@ -303,16 +312,32 @@ fn startup_failure(step: &str, detail: u64) -> ! {
     std::process::abort()
 }
 
+/// Unexpected AWS-LC failures since start-up (`crate::unexpected_failure_count`).
+static UNEXPECTED_FAILURES: AtomicU64 = AtomicU64::new(0);
+
+/// Log the first this-many unexpected failures, then only every power of two.
+const UNEXPECTED_FAILURE_LOG_ALL: u64 = 16;
+
+pub(crate) fn unexpected_failure_count() -> u64 {
+    UNEXPECTED_FAILURES.load(Ordering::Relaxed)
+}
+
 /// Unexpected (node-local) AWS-LC failure during a verification: the
-/// signature is rejected and the failure logged (see module docs). Never
-/// aborts.
+/// signature is rejected, counted and logged, rate-limited (see module
+/// docs). Never aborts.
 #[cold]
 fn unexpected_failure(level: Level, step: &str, detail: u64) -> bool {
-    log::error!(
-        "x1-mldsa-verify: unexpected AWS-LC failure in {step} ({detail:#x}) verifying an \
-         ML-DSA-{} signature; treated as an invalid signature",
-        level.as_u8()
-    );
+    let count = UNEXPECTED_FAILURES
+        .fetch_add(1, Ordering::Relaxed)
+        .saturating_add(1);
+    if count <= UNEXPECTED_FAILURE_LOG_ALL || count.is_power_of_two() {
+        log::error!(
+            "x1-mldsa-verify: unexpected AWS-LC failure in {step} ({detail:#x}) verifying an \
+             ML-DSA-{} signature; treated as an invalid signature ({count} since start-up; \
+             this node's verdict may differ from the cluster's, see docs/mldsa/rollout.md)",
+            level.as_u8()
+        );
+    }
     false
 }
 
@@ -576,9 +601,12 @@ mod tests {
     /// An unexpected AWS-LC failure is a rejection, never an abort.
     #[test]
     fn unexpected_failure_rejects() {
+        let before = crate::unexpected_failure_count();
         for level in Level::ALL {
             assert!(!unexpected_failure(level, "EVP_DigestVerify", 0x1234));
         }
+        // Counted (tests run in parallel, so at least these three).
+        assert!(crate::unexpected_failure_count().saturating_sub(before) >= 3);
     }
 
     /// A failed verification leaves nothing in the thread's error queue.

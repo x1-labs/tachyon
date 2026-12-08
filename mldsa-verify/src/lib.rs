@@ -56,6 +56,16 @@ pub fn init() -> &'static str {
     BACKEND
 }
 
+/// Number of unexpected (node-local) AWS-LC failures since the process
+/// started. Each one rejected a signature that the rest of the cluster may
+/// have accepted; any non-zero value needs an operator's attention (see
+/// `docs/mldsa/rollout.md`, "Not gated"). The matching
+/// `x1-mldsa-verify: unexpected AWS-LC failure` log line is rate-limited
+/// (the first 16 failures, then every power of two), this counter is not.
+pub fn unexpected_failure_count() -> u64 {
+    backend::unexpected_failure_count()
+}
+
 /// Maximum context string length (FIPS 204: `|ctx| ≤ 255`).
 pub const MAX_CONTEXT_LEN: usize = 255;
 
