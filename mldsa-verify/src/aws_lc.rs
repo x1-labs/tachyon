@@ -198,7 +198,8 @@ fn check_linked_version() {
     if linked != PINNED_AWS_LC_VERSION || !bindings_version_matches(linked) {
         let _ = writeln!(
             std::io::stderr(),
-            "x1-mldsa-verify: linked {:?}, expected {:?}; refusing to verify with an unpinned AWS-LC",
+            "x1-mldsa-verify: linked {:?}, expected {:?}; refusing to verify with an unpinned \
+             AWS-LC",
             String::from_utf8_lossy(linked),
             String::from_utf8_lossy(PINNED_AWS_LC_VERSION),
         );
@@ -333,8 +334,8 @@ fn unexpected_failure(level: Level, step: &str, detail: u64) -> bool {
     if count <= UNEXPECTED_FAILURE_LOG_ALL || count.is_power_of_two() {
         log::error!(
             "x1-mldsa-verify: unexpected AWS-LC failure in {step} ({detail:#x}) verifying an \
-             ML-DSA-{} signature; treated as an invalid signature ({count} since start-up; \
-             this node's verdict may differ from the cluster's, see docs/mldsa/rollout.md)",
+             ML-DSA-{} signature; treated as an invalid signature ({count} since start-up; this \
+             node's verdict may differ from the cluster's, see docs/mldsa/rollout.md)",
             level.as_u8()
         );
     }

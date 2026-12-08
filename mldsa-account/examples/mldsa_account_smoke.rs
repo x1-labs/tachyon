@@ -39,8 +39,8 @@ use {
 
 fn usage() -> ! {
     eprintln!(
-        "usage: mldsa_account_smoke <keygen|address|airdrop|balance|transfer> [--out F] [--key \
-         F] [--url U] [--to PK] [--lamports N] [--seed-hex H] [--level 44|87] [--tamper] \
+        "usage: mldsa_account_smoke <keygen|address|airdrop|balance|transfer> [--out F] [--key F] \
+         [--url U] [--to PK] [--lamports N] [--seed-hex H] [--level 44|87] [--tamper] \
          [--skip-preflight] [--no-confirm]"
     );
     exit(2)
@@ -71,8 +71,8 @@ fn load_key(path: &str) -> MlDsaAccountKeypair {
     let stored = v["address"].as_str().unwrap_or_default();
     if !stored.is_empty() && stored != key.address().to_string() {
         eprintln!(
-            "warning: {path}: stored address {stored} is not the v2 (off-curve) address {}; \
-             using the derived address",
+            "warning: {path}: stored address {stored} is not the v2 (off-curve) address {}; using \
+             the derived address",
             key.address()
         );
     }

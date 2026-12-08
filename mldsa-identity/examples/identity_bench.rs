@@ -54,8 +54,8 @@ fn main() {
         });
         let _ = t;
         println!(
-            "ML-DSA-{}: slot-root sign {} ns, slot-root verify {} ns, binding assemble+decode+verify \
-             {} ns, binding {} B in {} chunks, slot signature {} B",
+            "ML-DSA-{}: slot-root sign {} ns, slot-root verify {} ns, binding \
+             assemble+decode+verify {} ns, binding {} B in {} chunks, slot signature {} B",
             level.as_u8(),
             sign_ns,
             verify_ns,

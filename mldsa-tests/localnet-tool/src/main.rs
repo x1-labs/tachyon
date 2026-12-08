@@ -303,7 +303,9 @@ fn main() {
     let program = Pubkey::from_str(&arg(&args, "--program").expect("--program")).unwrap();
     let out = arg(&args, "--out").expect("--out");
     let scenarios = arg(&args, "--scenarios").unwrap_or_else(|| {
-        "precompile,precompile+consumer,hybrid-precompile-32,register,hybrid-syscall,hybrid-syscall-bad-sig,syscall-only".into()
+        "precompile,precompile+consumer,hybrid-precompile-32,register,hybrid-syscall,\
+         hybrid-syscall-bad-sig,syscall-only"
+            .into()
     });
     let level: u8 = arg(&args, "--level")
         .map(|l| l.parse().expect("--level 44|87"))
@@ -395,7 +397,13 @@ fn main() {
                     config(10_000),
                     &[],
                 );
-                ctx.run(scenario, &tx, true, "old path: Ed25519 + ML-DSA-44 precompiles over a 32-byte message + consumer (key inline)");
+                ctx.run(
+                    scenario,
+                    &tx,
+                    true,
+                    "old path: Ed25519 + ML-DSA-44 precompiles over a 32-byte message + consumer \
+                     (key inline)",
+                );
             }
             "zero-sig" => {
                 // ML-DSA precompile ix declaring 0 signatures: rejected by the
@@ -431,7 +439,13 @@ fn main() {
                     vec![],
                 );
                 let tx = ctx.v1_tx(&[mldsa_inline.clone(), cb], config(10_000), &[]);
-                ctx.run(scenario, &tx, true, "ML-DSA-44 precompile + SetComputeUnitLimit(0) ix in the v1 message, v1 CU limit 10,000");
+                ctx.run(
+                    scenario,
+                    &tx,
+                    true,
+                    "ML-DSA-44 precompile + SetComputeUnitLimit(0) ix in the v1 message, v1 CU \
+                     limit 10,000",
+                );
             }
             "register" => {
                 let rent = ctx
@@ -457,7 +471,8 @@ fn main() {
                 let cu = if ctx.level == 87 { 100_000 } else { 20_000 };
                 let tx = ctx.v1_tx(&[create, register], config(cu), &[&key_account]);
                 let note = format!(
-                    "create + register a {key_account_len}-byte ML-DSA-44 key account (one v1 tx over RPC)"
+                    "create + register a {key_account_len}-byte ML-DSA-44 key account (one v1 tx \
+                     over RPC)"
                 );
                 ctx.run(scenario, &tx, true, &note);
             }
@@ -486,16 +501,20 @@ fn main() {
                 let tx = ctx.v1_tx(&ixs, config(ctx.syscall_cu()), &[]);
                 let note = match scenario {
                     "syscall-only" => {
-                        "ML-DSA-44 via sol_mldsa_verify, key from account; tx carries sig + 32-byte msg only"
+                        "ML-DSA-44 via sol_mldsa_verify, key from account; tx carries sig + \
+                         32-byte msg only"
                     }
                     "hybrid-syscall" => {
-                        "Ed25519 precompile + ML-DSA-44 via sol_mldsa_verify (key from account) over a 32-byte message + consumer ix"
+                        "Ed25519 precompile + ML-DSA-44 via sol_mldsa_verify (key from account) \
+                         over a 32-byte message + consumer ix"
                     }
                     "syscall-only-bad-sig" => {
-                        "syscall-only with a tampered ML-DSA signature (expected to fail, Custom(5))"
+                        "syscall-only with a tampered ML-DSA signature (expected to fail, \
+                         Custom(5))"
                     }
                     _ => {
-                        "same as hybrid-syscall with a tampered ML-DSA signature (expected to fail, Custom(5))"
+                        "same as hybrid-syscall with a tampered ML-DSA signature (expected to \
+                         fail, Custom(5))"
                     }
                 };
                 ctx.run(scenario, &tx, !bad, note);
@@ -530,7 +549,13 @@ fn main() {
                 )
                 .unwrap();
                 let tx = ctx.v1_tx(&[ix], config(10_000), &[]);
-                ctx.run(scenario, &tx, false, "ML-DSA-44 precompile: valid signature over a different message (expected to fail)");
+                ctx.run(
+                    scenario,
+                    &tx,
+                    false,
+                    "ML-DSA-44 precompile: valid signature over a different message (expected to \
+                     fail)",
+                );
             }
             "hybrid-precompile-bad-mldsa" | "hybrid-precompile-bad-ed" => {
                 let mut ms = mldsa_sig.clone();
@@ -554,7 +579,13 @@ fn main() {
                     &ctx.payer.pubkey().to_bytes(),
                 );
                 let tx = ctx.v1_tx(&[eix, mix, ctx.consume_ix()], config(10_000), &[]);
-                ctx.run(scenario, &tx, false, "Ed25519 + ML-DSA-44 precompiles with one tampered signature (expected to fail)");
+                ctx.run(
+                    scenario,
+                    &tx,
+                    false,
+                    "Ed25519 + ML-DSA-44 precompiles with one tampered signature (expected to \
+                     fail)",
+                );
             }
             "syscall-wrong-message" => {
                 let mut data = vec![1u8];
@@ -566,7 +597,13 @@ fn main() {
                     vec![AccountMeta::new_readonly(key_account.pubkey(), false)],
                 );
                 let tx = ctx.v1_tx(&[verify], config(ctx.syscall_cu()), &[]);
-                ctx.run(scenario, &tx, false, "sol_mldsa_verify with a valid signature over a different message (expected to fail)");
+                ctx.run(
+                    scenario,
+                    &tx,
+                    false,
+                    "sol_mldsa_verify with a valid signature over a different message (expected \
+                     to fail)",
+                );
             }
             "legacy-precompile" | "v0-precompile" => {
                 // The ML-DSA precompile is v1-only: with the precompile gate
@@ -598,7 +635,8 @@ fn main() {
                     scenario,
                     &tx,
                     false,
-                    "ML-DSA precompile instruction in a legacy / v0 transaction (expected to be rejected: v1 only)",
+                    "ML-DSA precompile instruction in a legacy / v0 transaction (expected to be \
+                     rejected: v1 only)",
                 );
             }
             "reserved-context" => {
@@ -633,7 +671,8 @@ fn main() {
                     scenario,
                     &tx,
                     false,
-                    "ML-DSA-44 precompile, valid signature under the reserved context x1-mldsa-account-v1 (expected to fail)",
+                    "ML-DSA-44 precompile, valid signature under the reserved context \
+                     x1-mldsa-account-v1 (expected to fail)",
                 );
             }
             other => println!("unknown scenario {other}"),

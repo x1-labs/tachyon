@@ -483,8 +483,8 @@ impl E {
         self.row(
             id,
             label,
-            "account exists, exact balance, system-owned, empty, address == v2 derivation for \
-             its level, off-curve",
+            "account exists, exact balance, system-owned, empty, address == v2 derivation for its \
+             level, off-curve",
             pass,
             json!({"level": key.parameter_set(), "address": short(&addr), "bump": bump,
                    "off_curve": off_curve, "lamports": acct.as_ref().map(|a| a.lamports),
@@ -845,8 +845,8 @@ fn suite_on(e: &mut E, level: u8, keys: &[MlDsaAccountKeypair], ed2: &Keypair) {
         e.rejected(
             &id("N5"),
             &format!(
-                "fee would push the account below the rent-exempt minimum: balance 1,000,000, \
-                 fee {fee}, send 1,000"
+                "fee would push the account below the rent-exempt minimum: balance 1,000,000, fee \
+                 {fee}, send 1,000"
             ),
             &tx,
             &[kpoor.address(), ed2.pubkey()],

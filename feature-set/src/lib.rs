@@ -3057,7 +3057,8 @@ pub static FEATURE_NAMES: LazyLock<AHashMap<Pubkey, &'static str>> = LazyLock::n
         (committed_update::id(), "X1: apply a committed update"),
         (
             enable_x1_tx_v1_fees::id(),
-            "X1: v1 fee rules (configured CU limit, compute-budget instructions ignored, minimum fee)",
+            "X1: v1 fee rules (configured CU limit, compute-budget instructions ignored, minimum \
+             fee)",
         ),
         (
             enable_mldsa_precompile::id(),

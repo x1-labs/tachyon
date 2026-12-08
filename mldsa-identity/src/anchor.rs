@@ -2,6 +2,7 @@
 //! identity anchor (`x1_mldsa_program::identity_anchor`; vote-program
 //! instruction behind `enable_mldsa_identity_anchor`).
 
+pub use x1_mldsa_program::identity_anchor::{ANCHOR_CONTEXT, AnchorRecord};
 use {
     crate::{IdentityError, MlDsaIdentityKeypair},
     solana_instruction::Instruction,
@@ -11,8 +12,6 @@ use {
         identity_anchor::{AnchorInstruction, OP_ROTATE, OP_SET, anchor_instructions, commitment},
     },
 };
-
-pub use x1_mldsa_program::identity_anchor::{ANCHOR_CONTEXT, AnchorRecord};
 
 fn parameter_set(key: &MlDsaIdentityKeypair) -> Result<MlDsaParameterSet, IdentityError> {
     MlDsaParameterSet::from_u8(key.level().as_u8())

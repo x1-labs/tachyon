@@ -274,9 +274,8 @@ pub fn check_wire_size(size: usize) -> Result<()> {
     if size > MAX_V1_TX_SIZE_8K {
         bail!(
             "transaction is {size} bytes, over the {MAX_V1_TX_SIZE_8K}-byte v1 limit \
-             (enable_tx_v1_8k) by {} bytes (shorten the message or the instruction data; \
-             the v1 config fields cost only 4-8 bytes each and are needed for a non-zero \
-             budget)",
+             (enable_tx_v1_8k) by {} bytes (shorten the message or the instruction data; the v1 \
+             config fields cost only 4-8 bytes each and are needed for a non-zero budget)",
             size - MAX_V1_TX_SIZE_8K
         );
     }

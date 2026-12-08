@@ -33,8 +33,8 @@ use {
     solana_runtime::bank_forks::BankForks,
     solana_time_utils::timestamp,
     solana_vote::vote_account::VoteAccountsHashMap,
-    std::collections::HashMap,
     std::{
+        collections::HashMap,
         path::Path,
         sync::{
             Arc, RwLock,

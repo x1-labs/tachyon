@@ -13810,8 +13810,10 @@ fn test_mldsa_87_native_account_transfer(enable_mldsa_87: bool, enable_tx_v1_8k:
 #[test_case(true, true; "on_v3")]
 #[test_case(false, true; "off_v3")]
 fn test_mldsa_verify_syscall_mldsa_87(enable_mldsa_87: bool, sbpf_v3: bool) {
-    use ml_dsa::{KeyExport, MlDsa44, MlDsa87, SigningKey};
-    use x1_mldsa_program::syscall::MlDsaVerifyError;
+    use {
+        ml_dsa::{KeyExport, MlDsa44, MlDsa87, SigningKey},
+        x1_mldsa_program::syscall::MlDsaVerifyError,
+    };
     let deactivate = if enable_mldsa_87 {
         vec![]
     } else {

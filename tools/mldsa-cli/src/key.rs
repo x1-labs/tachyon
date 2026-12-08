@@ -117,8 +117,8 @@ impl MlDsaKeypair {
     pub fn sign(&self, message: &[u8], context: &[u8]) -> Result<Vec<u8>> {
         anyhow::ensure!(
             !is_reserved_signing_context(context),
-            "context {:?} is reserved for protocol use (native-account transactions or \
-             validator identity records)",
+            "context {:?} is reserved for protocol use (native-account transactions or validator \
+             identity records)",
             String::from_utf8_lossy(context)
         );
         self.sign_any_context(message, context)
