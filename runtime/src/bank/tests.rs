@@ -14233,13 +14233,15 @@ fn test_mldsa_resigned_copy_in_same_batch_is_already_processed(level: u8) {
     );
 }
 
-/// With `enable_mldsa_accounts` off the in-batch check is the upstream one
-/// (message hash only): native ML-DSA transactions are invalid, so the
-/// payload key never applies, and ordinary transactions in one batch keep
-/// their upstream results (distinct ones lock normally, an exact duplicate is
-/// `AlreadyProcessed`).
+/// With `enable_mldsa_accounts` off: a native ML-DSA transaction cannot be
+/// verified at all, so none can enter a batch, and ordinary transactions in
+/// one batch keep their upstream results (distinct ones lock normally, an
+/// exact duplicate is `AlreadyProcessed`). This test does not reach the
+/// signing-payload branch of `Bank::try_lock_accounts_with_results`; that
+/// the branch is inert with the gate off rests on its short-circuit
+/// (`dedup_mldsa_payloads && ...`, read from the gate once per batch).
 #[test]
-fn test_mldsa_in_batch_payload_check_gate_off() {
+fn test_mldsa_accounts_gate_off_in_batch_upstream_results() {
     let (bank, _bank_forks) = mldsa_resign_test_bank(false);
     let key = x1_mldsa_account::builder::MlDsaAccountKeypair::from_seed_44(&[33u8; 32]);
     let tx = x1_mldsa_account::builder::transfer(
