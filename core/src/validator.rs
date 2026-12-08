@@ -1420,6 +1420,14 @@ impl Validator {
             Some(stats_reporter_sender.clone()),
             exit.clone(),
         );
+        // X1: the broadcast stage signs this node's slots with its ML-DSA
+        // identity key once `enable_mldsa_slot_signatures` is active.
+        cluster_info.set_mldsa_slot_signer(config.mldsa_identity.clone().map(|key| {
+            solana_gossip::cluster_info::MlDsaSlotSigner {
+                key,
+                vote_account: *vote_account,
+            }
+        }));
         let mldsa_identity_service = MlDsaIdentityService::new(
             cluster_info.clone(),
             bank_forks.clone(),

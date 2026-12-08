@@ -37,4 +37,15 @@ pub enum BlockError {
 
     #[error("duplicate block")]
     DuplicateBlock,
+
+    /// X1 (`enable_mldsa_slot_signatures`): the slot leader has an ML-DSA
+    /// identity anchor in its vote account but the slot carries no ML-DSA
+    /// slot signature.
+    #[error("missing ML-DSA slot signature")]
+    MissingMlDsaSlotSignature,
+
+    /// X1 (`enable_mldsa_slot_signatures`): the slot's ML-DSA slot signature
+    /// is malformed, does not verify, or is not by the leader's anchored key.
+    #[error("invalid ML-DSA slot signature")]
+    InvalidMlDsaSlotSignature,
 }

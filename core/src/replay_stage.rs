@@ -3488,7 +3488,22 @@ impl ReplayStage {
             }
 
             assert_eq!(bank_slot, bank.slot());
-            if bank.is_complete() {
+            // X1: with `enable_mldsa_slot_signatures`, a replayed (not our
+            // own) bank is frozen only once its slot is full and its ML-DSA
+            // slot signature passed (the final tick is no longer the last
+            // shred of the slot).
+            let mldsa_slot_signature_pending = bank.leader_id() != my_pubkey
+                && blockstore_processor::mldsa_slot_signatures_active(bank)
+                && !progress
+                    .get(&bank.slot())
+                    .map(|p| {
+                        p.replay_progress
+                            .read()
+                            .unwrap()
+                            .mldsa_slot_signature_checked
+                    })
+                    .unwrap_or(false);
+            if bank.is_complete() && !mldsa_slot_signature_pending {
                 let mut bank_complete_time = Measure::start("bank_complete_time");
                 let bank_progress = progress
                     .get_mut(&bank.slot())
@@ -5429,9 +5444,19 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn test_dead_fork_invalid_last_tick() {
-        let res = check_dead_fork(|_keypair, bank| {
+    // X1: with `enable_mldsa_slot_signatures` the final tick need not be
+    // last-in-slot (the slot may end with the ML-DSA slot signature FEC
+    // set): the bank is complete but held (not frozen) until the slot is
+    // full. Without the gate, the old rule: InvalidLastTick.
+    #[test_case(false; "mldsa_slot_signatures_off")]
+    #[test_case(true; "mldsa_slot_signatures_on")]
+    fn test_dead_fork_invalid_last_tick(mldsa_slot_signatures: bool) {
+        let inactive = if mldsa_slot_signatures {
+            vec![]
+        } else {
+            vec![agave_feature_set::enable_mldsa_slot_signatures::id()]
+        };
+        let res = check_dead_fork_with_inactive_features(&inactive, |_keypair, bank| {
             let blockhash = bank.last_blockhash();
             let slot = bank.slot();
             let hashes_per_tick = bank.hashes_per_tick().unwrap_or(0);
@@ -5444,7 +5469,9 @@ pub(crate) mod tests {
             )
         });
 
-        if let Err(BlockstoreProcessorError::InvalidBlock(block_error)) = res {
+        if mldsa_slot_signatures {
+            assert!(res.is_ok(), "{res:?}");
+        } else if let Err(BlockstoreProcessorError::InvalidBlock(block_error)) = res {
             assert_eq!(block_error, BlockError::InvalidLastTick);
         } else {
             panic!();
@@ -5699,6 +5726,16 @@ pub(crate) mod tests {
     where
         F: Fn(&Keypair, Arc<Bank>) -> Vec<Shred>,
     {
+        check_dead_fork_with_inactive_features(&[], shred_to_insert)
+    }
+
+    fn check_dead_fork_with_inactive_features<F>(
+        inactive_features: &[Pubkey],
+        shred_to_insert: F,
+    ) -> result::Result<(), BlockstoreProcessorError>
+    where
+        F: Fn(&Keypair, Arc<Bank>) -> Vec<Shred>,
+    {
         let ledger_path = get_tmp_ledger_path!();
         let res = {
             let ReplayBlockstoreComponents {
@@ -5717,7 +5754,10 @@ pub(crate) mod tests {
             let bank0 = bank_forks.read().unwrap().get(0).unwrap();
             assert!(bank0.is_frozen());
             assert_eq!(bank0.tick_height(), bank0.max_tick_height());
-            let bank1 = Bank::new_from_parent(bank0, SlotLeader::default(), 1);
+            let mut bank1 = Bank::new_from_parent(bank0, SlotLeader::default(), 1);
+            for feature in inactive_features {
+                bank1.deactivate_feature(feature);
+            }
             bank_forks.write().unwrap().insert(bank1);
             let bank1 = bank_forks.read().unwrap().get_with_scheduler(1).unwrap();
             let bank1_progress = progress.entry(bank1.slot()).or_insert_with(|| {

@@ -173,7 +173,22 @@ pub struct ClusterInfo {
     /// identity binding chunks are neither produced, nor accepted, nor
     /// forwarded.
     mldsa_identity_binding_active: AtomicBool,
+    /// X1: this node's ML-DSA slot signer (identity key and vote account),
+    /// shared with the broadcast stage, which signs the slots this node leads
+    /// once `enable_mldsa_slot_signatures` is active.
+    mldsa_slot_signer: MlDsaSlotSignerHandle,
 }
+
+/// X1: the key a leader signs its slots with (`--mldsa-identity`) and the
+/// vote account whose identity anchor commits to it.
+#[derive(Clone)]
+pub struct MlDsaSlotSigner {
+    pub key: Arc<x1_mldsa_identity::MlDsaIdentityKeypair>,
+    pub vote_account: Pubkey,
+}
+
+/// X1: shared, replaceable [`MlDsaSlotSigner`].
+pub type MlDsaSlotSignerHandle = Arc<RwLock<Option<MlDsaSlotSigner>>>;
 
 impl ClusterInfo {
     pub fn new(
@@ -204,6 +219,7 @@ impl ClusterInfo {
             socket_addr_space,
             bind_ip_addrs: Arc::new(BindIpAddrs::default()),
             mldsa_identity_binding_active: AtomicBool::new(false),
+            mldsa_slot_signer: MlDsaSlotSignerHandle::default(),
         };
         me.refresh_my_gossip_contact_info();
         me
@@ -809,6 +825,16 @@ impl ClusterInfo {
             .lock()
             .unwrap()
             .push(message);
+    }
+
+    /// X1: set (or clear) the ML-DSA slot signer used by the broadcast stage.
+    pub fn set_mldsa_slot_signer(&self, signer: Option<MlDsaSlotSigner>) {
+        *self.mldsa_slot_signer.write().unwrap() = signer;
+    }
+
+    /// X1: the handle the broadcast stage reads the ML-DSA slot signer from.
+    pub fn mldsa_slot_signer(&self) -> MlDsaSlotSignerHandle {
+        self.mldsa_slot_signer.clone()
     }
 
     /// X1: record whether `enable_mldsa_identity_binding` is active.

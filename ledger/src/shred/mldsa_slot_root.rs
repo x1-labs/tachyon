@@ -10,9 +10,27 @@
 //! the signature against the key bound to the slot leader in gossip
 //! ([`x1_mldsa_identity::MlDsaIdentityCache`]).
 //!
-//! This module is the signing and verification library. Carrying the
-//! signature from the leader to the cluster (and acting on it in replay) is
-//! not part of this release; see `docs/mldsa/IDENTITY-KEYS.md`.
+//! # Transport (`enable_mldsa_slot_signatures`)
+//!
+//! The signature travels in a dedicated trailing FEC set: the leader
+//! shreds the slot's last entries (ending with the final tick) without the
+//! last-in-slot flag, signs the merkle root of that last entry FEC set, and
+//! then shreds one more data payload, the [`SlotSignatureRecord`], as the
+//! slot's final FEC set (last-in-slot). Its chained merkle root is the
+//! signed root. The payload is shaped like an (empty) block-marker batch so
+//! that no entry decoder can mistake it for entries:
+//!
+//! ```text
+//! 0u64 (entry count 0) || 0x5831 (u16 LE, X1 marker version; not a
+//! VersionedBlockMarker version) || record version (1) || level (44 | 87)
+//! || vote account (32) || ML-DSA public key || ML-DSA signature
+//! ```
+//!
+//! 7,263 bytes at ML-DSA-87, 3,776 at ML-DSA-44. The signature is over the
+//! [`SlotRootSignature`] payload (version, slot, leader, root) with context
+//! `x1-mldsa-slot-root-v1`. Replay checks it against the vote account's
+//! identity anchor (`x1_mldsa_program::identity_anchor`), which is on-chain
+//! and therefore the same on every node.
 
 use {
     crate::shred::Shred,
@@ -22,7 +40,7 @@ use {
     std::collections::BTreeMap,
     thiserror::Error,
     x1_mldsa_identity::{
-        IdentityError, MlDsaIdentityCache, MlDsaIdentityKeypair, SlotRootSignature,
+        IdentityError, Level, MlDsaIdentityCache, MlDsaIdentityKeypair, SlotRootSignature,
     },
 };
 
@@ -149,6 +167,176 @@ pub fn verify_slot(
         });
     }
     signature.verify(slot_leader, cache)?;
+    Ok(())
+}
+
+/// Marker version of the slot signature payload (u16 LE after the zero
+/// entry count): `0x5831`, "1X". Not a `VersionedBlockMarker` version.
+pub const SLOT_SIGNATURE_MARKER: u16 = 0x5831;
+/// Record version.
+pub const SLOT_SIGNATURE_RECORD_VERSION: u8 = 1;
+const HEADER_LEN: usize = 8 + 2 + 1 + 1 + 32;
+
+/// The ML-DSA slot signature carried in a slot's trailing FEC set.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlotSignatureRecord {
+    pub level: Level,
+    /// Vote account whose identity anchor commits to `public_key`
+    /// (`Pubkey::default()` if the leader has none).
+    pub vote_account: Pubkey,
+    pub public_key: Vec<u8>,
+    pub signature: Vec<u8>,
+}
+
+/// Errors of the slot signature transport.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum SlotSignatureError {
+    #[error("malformed slot signature record")]
+    Malformed,
+    #[error("slot signature does not verify")]
+    InvalidSignature,
+    #[error("slot signature key is not the leader's anchored ML-DSA key")]
+    NotAnchoredKey,
+    #[error("slot leader has an ML-DSA identity anchor but the slot has no signature")]
+    Missing,
+}
+
+/// Whether a deshredded data payload is a slot signature record (by its
+/// header; [`SlotSignatureRecord::decode`] checks the rest).
+pub fn is_slot_signature_payload(payload: &[u8]) -> bool {
+    payload.get(0..8) == Some(&[0u8; 8][..])
+        && payload.get(8..10) == Some(&SLOT_SIGNATURE_MARKER.to_le_bytes()[..])
+}
+
+impl SlotSignatureRecord {
+    /// Sign the root of `slot`'s last entry FEC set as `leader`.
+    pub fn sign(
+        key: &MlDsaIdentityKeypair,
+        leader: Pubkey,
+        slot: Slot,
+        root: Hash,
+        vote_account: Pubkey,
+    ) -> Self {
+        let signed = SlotRootSignature::sign(key, leader, slot, root.to_bytes());
+        Self {
+            level: key.level(),
+            vote_account,
+            public_key: key.public_key().to_vec(),
+            signature: signed.signature,
+        }
+    }
+
+    pub const fn encoded_len(level: Level) -> usize {
+        HEADER_LEN
+            .saturating_add(level.public_key_size())
+            .saturating_add(level.signature_size())
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(Self::encoded_len(self.level));
+        out.extend_from_slice(&[0u8; 8]);
+        out.extend_from_slice(&SLOT_SIGNATURE_MARKER.to_le_bytes());
+        out.push(SLOT_SIGNATURE_RECORD_VERSION);
+        out.push(self.level.as_u8());
+        out.extend_from_slice(self.vote_account.as_ref());
+        out.extend_from_slice(&self.public_key);
+        out.extend_from_slice(&self.signature);
+        out
+    }
+
+    /// Strict decode (exact length for the level).
+    pub fn decode(payload: &[u8]) -> Result<Self, SlotSignatureError> {
+        if !is_slot_signature_payload(payload)
+            || payload.get(10) != Some(&SLOT_SIGNATURE_RECORD_VERSION)
+        {
+            return Err(SlotSignatureError::Malformed);
+        }
+        let level = payload
+            .get(11)
+            .and_then(|l| x1_mldsa_identity::identity_level(*l))
+            .ok_or(SlotSignatureError::Malformed)?;
+        if payload.len() != Self::encoded_len(level) {
+            return Err(SlotSignatureError::Malformed);
+        }
+        let pk_end = HEADER_LEN.saturating_add(level.public_key_size());
+        Ok(Self {
+            level,
+            vote_account: Pubkey::try_from(&payload[12..HEADER_LEN])
+                .map_err(|_| SlotSignatureError::Malformed)?,
+            public_key: payload[HEADER_LEN..pk_end].to_vec(),
+            signature: payload[pk_end..].to_vec(),
+        })
+    }
+
+    /// Verify the signature over (`slot`, `leader`, `root`) with the
+    /// record's own key (AWS-LC).
+    pub fn verify_signature(
+        &self,
+        slot: Slot,
+        leader: &Pubkey,
+        root: &Hash,
+    ) -> Result<(), SlotSignatureError> {
+        SlotRootSignature {
+            slot,
+            leader: *leader,
+            merkle_root: root.to_bytes(),
+            level: self.level,
+            signature: self.signature.clone(),
+        }
+        .verify_with_key(self.level, &self.public_key)
+        .map_err(|_| SlotSignatureError::InvalidSignature)
+    }
+
+    /// The identity-anchor commitment of the record's key for `leader`.
+    pub fn commitment(&self, leader: &Pubkey) -> [u8; 32] {
+        x1_mldsa_program::identity_anchor::commitment(
+            self.level.as_u8(),
+            &self.public_key,
+            leader,
+            &self.vote_account,
+        )
+    }
+}
+
+/// Anchored keys of a slot leader: `(vote account, level, commitment)`.
+pub type LeaderAnchors = Vec<(Pubkey, u8, [u8; 32])>;
+
+/// Replay's rule for a full slot once `enable_mldsa_slot_signatures` is
+/// active. `root` is the chained merkle root of the slot's final FEC set
+/// (the root of the FEC set before it); `anchors` are the leader's identity
+/// anchors (on-chain, identical on every node).
+///
+/// * no record and no anchor: accepted (leaders without an anchor are not
+///   required to sign in this phase);
+/// * no record but an anchor: [`SlotSignatureError::Missing`];
+/// * a record: its signature must verify, and if the leader has an anchor,
+///   its key must be the anchored one (same vote account, level and
+///   commitment).
+pub fn check_slot_signature(
+    record: Option<&[u8]>,
+    slot: Slot,
+    leader: &Pubkey,
+    root: Option<&Hash>,
+    anchors: &LeaderAnchors,
+) -> Result<(), SlotSignatureError> {
+    let Some(payload) = record else {
+        return if anchors.is_empty() {
+            Ok(())
+        } else {
+            Err(SlotSignatureError::Missing)
+        };
+    };
+    let record = SlotSignatureRecord::decode(payload)?;
+    let root = root.ok_or(SlotSignatureError::Malformed)?;
+    record.verify_signature(slot, leader, root)?;
+    if !anchors.is_empty() {
+        let commitment = record.commitment(leader);
+        if !anchors.iter().any(|(vote, level, c)| {
+            *vote == record.vote_account && *level == record.level.as_u8() && *c == commitment
+        }) {
+            return Err(SlotSignatureError::NotAnchoredKey);
+        }
+    }
     Ok(())
 }
 
@@ -364,5 +552,205 @@ mod tests {
             verify_slot(&sig, &shreds, &leader.pubkey(), &cache),
             Err(SlotRootError::Identity(IdentityError::LevelMismatch))
         );
+    }
+
+    /// Shreds of a slot whose entry FEC sets are not last-in-slot, followed
+    /// by the trailing slot signature FEC set (as broadcast emits it with
+    /// `enable_mldsa_slot_signatures`). Returns (shreds, signed root).
+    fn make_signed_slot(
+        leader: &Keypair,
+        key: &MlDsaIdentityKeypair,
+        slot: Slot,
+        vote_account: Pubkey,
+    ) -> (Vec<Shred>, Hash) {
+        let shredder = Shredder::new(slot, slot - 1, 0, 42).unwrap();
+        let cache = ReedSolomonCache::default();
+        let entries = vec![Entry::new(&Hash::default(), 1, vec![])];
+        let (data, code) = shredder.entries_to_merkle_shreds_for_tests(
+            leader,
+            &entries,
+            false,
+            Hash::new_from_array([0xcc; 32]),
+            0,
+            0,
+            &cache,
+            &mut ProcessShredsStats::default(),
+        );
+        let root = data[0].merkle_root().unwrap();
+        let record = SlotSignatureRecord::sign(key, leader.pubkey(), slot, root, vote_account);
+        let next_data = data.last().unwrap().index() + 1;
+        let next_code = code.last().unwrap().index() + 1;
+        let mut shreds: Vec<Shred> = data.into_iter().chain(code).collect();
+        shreds.extend(
+            shredder
+                .make_shreds_from_data_slice(
+                    leader,
+                    &record.encode(),
+                    true,
+                    root,
+                    next_data,
+                    next_code,
+                    &cache,
+                    &mut ProcessShredsStats::default(),
+                )
+                .unwrap(),
+        );
+        (shreds, root)
+    }
+
+    fn anchors_for(
+        key: &MlDsaIdentityKeypair,
+        leader: &Pubkey,
+        vote_account: &Pubkey,
+    ) -> LeaderAnchors {
+        vec![(
+            *vote_account,
+            key.level().as_u8(),
+            x1_mldsa_program::identity_anchor::commitment(
+                key.level().as_u8(),
+                key.public_key(),
+                leader,
+                vote_account,
+            ),
+        )]
+    }
+
+    #[test]
+    fn slot_signature_record_roundtrip_sizes_and_header() {
+        for (level, size) in [(Level::MlDsa87, 7263), (Level::MlDsa44, 3776)] {
+            let key = MlDsaIdentityKeypair::from_seed(level, &[1; 32]).unwrap();
+            let vote = Pubkey::new_unique();
+            let record =
+                SlotSignatureRecord::sign(&key, Pubkey::new_unique(), 5, Hash::new_unique(), vote);
+            let bytes = record.encode();
+            assert_eq!(bytes.len(), size);
+            assert_eq!(SlotSignatureRecord::encoded_len(level), size);
+            assert!(is_slot_signature_payload(&bytes));
+            assert_eq!(SlotSignatureRecord::decode(&bytes).unwrap(), record);
+            assert_eq!(
+                SlotSignatureRecord::decode(&bytes[..size - 1]),
+                Err(SlotSignatureError::Malformed)
+            );
+            let mut extra = bytes.clone();
+            extra.push(0);
+            assert_eq!(
+                SlotSignatureRecord::decode(&extra),
+                Err(SlotSignatureError::Malformed)
+            );
+            let mut bad_version = bytes.clone();
+            bad_version[10] = 2;
+            assert_eq!(
+                SlotSignatureRecord::decode(&bad_version),
+                Err(SlotSignatureError::Malformed)
+            );
+        }
+        // Entry batches and block markers are not slot signature payloads.
+        let entries = vec![Entry::new(&Hash::default(), 1, vec![])];
+        assert!(!is_slot_signature_payload(
+            &wincode::serialize(&entries).unwrap()
+        ));
+        let mut marker = vec![0u8; 8];
+        marker.extend_from_slice(&1u16.to_le_bytes());
+        assert!(!is_slot_signature_payload(&marker));
+    }
+
+    #[test]
+    fn signature_fec_set_roundtrip_and_checks() {
+        for level in [Level::MlDsa87, Level::MlDsa44] {
+            let (leader, key, _) = setup(level);
+            let vote = Pubkey::new_unique();
+            let slot = 11;
+            let (shreds, root) = make_signed_slot(&leader, &key, slot, vote);
+            // The signature set is one FEC set, last in slot, chained to the
+            // signed root, Ed25519-signed by the leader like every shred.
+            let last = shreds
+                .iter()
+                .find(|s| s.is_data() && s.last_in_slot())
+                .unwrap();
+            let sig_set: Vec<_> = shreds
+                .iter()
+                .filter(|s| s.fec_set_index() == last.fec_set_index())
+                .collect();
+            assert!(
+                sig_set
+                    .iter()
+                    .all(|s| s.chained_merkle_root().unwrap() == root)
+            );
+            assert!(sig_set.iter().all(|s| s.verify(&leader.pubkey())));
+            let num_data = sig_set.iter().filter(|s| s.is_data()).count();
+            let num_code = sig_set.len() - num_data;
+            // One full FEC set at either level (merkle FEC sets are padded
+            // to 32 data shreds): 32 x 1,203 + 32 x 1,228 = 77,792 bytes.
+            assert_eq!((num_data, num_code), (32, 32));
+            let mut data: Vec<_> = sig_set.iter().filter(|s| s.is_data()).collect();
+            data.sort_by_key(|s| s.index());
+            let payload = Shredder::deshred(data.iter().map(|s| s.payload())).unwrap();
+            assert!(is_slot_signature_payload(&payload));
+
+            let anchors = anchors_for(&key, &leader.pubkey(), &vote);
+            let check = |payload: Option<&[u8]>, root: &Hash, anchors: &LeaderAnchors| {
+                check_slot_signature(payload, slot, &leader.pubkey(), Some(root), anchors)
+            };
+            // Valid, with and without an anchor.
+            assert_eq!(check(Some(&payload), &root, &anchors), Ok(()));
+            assert_eq!(check(Some(&payload), &root, &vec![]), Ok(()));
+            // Missing: rejected only if the leader has an anchor.
+            assert_eq!(
+                check(None, &root, &anchors),
+                Err(SlotSignatureError::Missing)
+            );
+            assert_eq!(check(None, &root, &vec![]), Ok(()));
+            // Another root (e.g. other entries), slot or leader.
+            assert_eq!(
+                check(Some(&payload), &Hash::new_unique(), &anchors),
+                Err(SlotSignatureError::InvalidSignature)
+            );
+            assert_eq!(
+                check_slot_signature(
+                    Some(&payload),
+                    slot + 1,
+                    &leader.pubkey(),
+                    Some(&root),
+                    &anchors
+                ),
+                Err(SlotSignatureError::InvalidSignature)
+            );
+            assert_eq!(
+                check_slot_signature(
+                    Some(&payload),
+                    slot,
+                    &Pubkey::new_unique(),
+                    Some(&root),
+                    &vec![]
+                ),
+                Err(SlotSignatureError::InvalidSignature)
+            );
+            // Tampered signature or key bytes.
+            for at in [payload.len() - 1, 44, 12] {
+                let mut tampered = payload.clone();
+                tampered[at] ^= 1;
+                assert!(
+                    check(Some(&tampered), &root, &anchors).is_err(),
+                    "byte {at}"
+                );
+            }
+            // A valid signature by a key that is not the anchored one.
+            let other = MlDsaIdentityKeypair::from_seed(level, &[9; 32]).unwrap();
+            let other_payload =
+                SlotSignatureRecord::sign(&other, leader.pubkey(), slot, root, vote).encode();
+            assert_eq!(
+                check(Some(&other_payload), &root, &anchors),
+                Err(SlotSignatureError::NotAnchoredKey)
+            );
+            assert_eq!(check(Some(&other_payload), &root, &vec![]), Ok(()));
+            // The anchored key, but naming another vote account.
+            let other_vote =
+                SlotSignatureRecord::sign(&key, leader.pubkey(), slot, root, Pubkey::new_unique())
+                    .encode();
+            assert_eq!(
+                check(Some(&other_vote), &root, &anchors),
+                Err(SlotSignatureError::NotAnchoredKey)
+            );
+        }
     }
 }

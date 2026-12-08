@@ -9,12 +9,14 @@ use {
     agave_votor::event::VotorEventSender,
     agave_votor_messages::migration::MigrationStatus,
     solana_entry::block_component::BlockComponent,
+    solana_gossip::cluster_info::{MlDsaSlotSigner, MlDsaSlotSignerHandle},
     solana_hash::Hash,
     solana_keypair::Keypair,
     solana_ledger::shred::{
         MAX_CODE_SHREDS_PER_SLOT, MAX_DATA_SHREDS_PER_SLOT, ProcessShredsStats, ReedSolomonCache,
-        Shred, ShredType, Shredder, merkle_tree::MerkleTree,
+        Shred, ShredType, Shredder, merkle_tree::MerkleTree, mldsa_slot_root::SlotSignatureRecord,
     },
+    solana_pubkey::Pubkey,
     solana_runtime::bank::Bank,
     solana_sha256_hasher::hashv,
     solana_time_utils::AtomicInterval,
@@ -47,6 +49,10 @@ pub struct StandardBroadcastRun {
     votor_event_sender: VotorEventSender,
     max_data_shreds_per_slot: u32,
     max_code_shreds_per_slot: u32,
+    /// X1: ML-DSA slot signer (`enable_mldsa_slot_signatures`).
+    mldsa_slot_signer: MlDsaSlotSignerHandle,
+    /// X1: the first signed slot has been logged.
+    mldsa_slot_signature_logged: bool,
 }
 
 #[derive(Debug)]
@@ -87,7 +93,90 @@ impl StandardBroadcastRun {
             votor_event_sender,
             max_data_shreds_per_slot: MAX_DATA_SHREDS_PER_SLOT as u32,
             max_code_shreds_per_slot: MAX_CODE_SHREDS_PER_SLOT as u32,
+            mldsa_slot_signer: MlDsaSlotSignerHandle::default(),
+            mldsa_slot_signature_logged: false,
         }
+    }
+
+    /// X1: sign the slots this node leads with the ML-DSA key in `signer`
+    /// once `enable_mldsa_slot_signatures` is active.
+    pub(super) fn with_mldsa_slot_signer(mut self, signer: MlDsaSlotSignerHandle) -> Self {
+        self.mldsa_slot_signer = signer;
+        self
+    }
+
+    /// X1: the slot's trailing ML-DSA slot signature FEC set
+    /// (`solana_ledger::shred::mldsa_slot_root`): the leader's ML-DSA
+    /// signature over the merkle root of the slot's last entry FEC set
+    /// (`self.chained_merkle_root`), shredded as the slot's last FEC set.
+    fn mldsa_slot_signature_shreds(
+        &mut self,
+        keypair: &Keypair,
+        signer: &MlDsaSlotSigner,
+        leader: Pubkey,
+        reference_tick: u8,
+        process_stats: &mut ProcessShredsStats,
+    ) -> std::result::Result<Vec<Shred>, BroadcastError> {
+        let sign_start = Instant::now();
+        let record = SlotSignatureRecord::sign(
+            &signer.key,
+            leader,
+            self.slot,
+            self.chained_merkle_root,
+            signer.vote_account,
+        );
+        let sign_us = sign_start.elapsed().as_micros();
+        let shreds: Vec<_> =
+            Shredder::new(self.slot, self.parent, reference_tick, self.shred_version)
+                .unwrap()
+                .make_shreds_from_data_slice(
+                    keypair,
+                    &record.encode(),
+                    true, // is_last_in_slot
+                    self.chained_merkle_root,
+                    self.next_shred_index,
+                    self.next_code_index,
+                    &self.reed_solomon_cache,
+                    process_stats,
+                )
+                .map_err(|_| BroadcastError::TooManyShreds)?
+                .inspect(|shred| {
+                    process_stats.record_shred(shred);
+                    let next_index = match shred.shred_type() {
+                        ShredType::Code => &mut self.next_code_index,
+                        ShredType::Data => &mut self.next_shred_index,
+                    };
+                    *next_index = (*next_index).max(shred.index() + 1);
+                })
+                .collect();
+        if let Some(root) = shreds
+            .iter()
+            .filter_map(|shred| shred.merkle_root().ok())
+            .last()
+        {
+            self.chained_merkle_root = root;
+        }
+        let message = format!(
+            "ML-DSA slot signature for slot {} by {}: key {}, vote account {}, {} shreds, \
+             signed in {sign_us} us",
+            self.slot,
+            leader,
+            signer.key.short(),
+            signer.vote_account,
+            shreds.len()
+        );
+        if self.mldsa_slot_signature_logged {
+            debug!("{message}");
+        } else {
+            info!("{message} (first signed slot; further slots at debug level)");
+            self.mldsa_slot_signature_logged = true;
+        }
+        if self.next_shred_index > self.max_data_shreds_per_slot
+            || self.next_code_index > self.max_code_shreds_per_slot
+        {
+            return Err(BroadcastError::TooManyShreds);
+        }
+        Ok(shreds)
     }
 
     /// Upon receipt of shreds from a new bank (bank.slot() != self.slot)
@@ -327,15 +416,37 @@ impl StandardBroadcastRun {
             vec![]
         };
 
-        let shreds = self
+        // X1: with `enable_mldsa_slot_signatures` and an ML-DSA identity key,
+        // the slot ends with a signature FEC set after the final tick.
+        let mldsa_slot_signer = if is_last_in_slot
+            && solana_ledger::blockstore_processor::mldsa_slot_signatures_active(&bank)
+        {
+            self.mldsa_slot_signer.read().unwrap().clone()
+        } else {
+            None
+        };
+
+        let mut shreds = self
             .component_to_shreds(
                 keypair,
                 &component,
                 reference_tick as u8,
-                is_last_in_slot,
+                is_last_in_slot && mldsa_slot_signer.is_none(),
                 process_stats,
             )
             .unwrap();
+        if let Some(signer) = mldsa_slot_signer {
+            shreds.extend(
+                self.mldsa_slot_signature_shreds(
+                    keypair,
+                    &signer,
+                    *bank.leader_id(),
+                    reference_tick as u8,
+                    process_stats,
+                )
+                .unwrap(),
+            );
+        }
 
         let shreds = if maybe_send_header {
             header_shreds.extend(shreds);
@@ -911,6 +1022,85 @@ mod test {
             )
             .unwrap();
         assert!(standard_broadcast_run.completed)
+    }
+
+    /// X1 `enable_mldsa_slot_signatures`: a leader with an ML-DSA identity
+    /// key ends the slot with the signature FEC set (after the final tick,
+    /// which is then not last-in-slot); without a key the slot ends as
+    /// before. The block id is the merkle root of the slot's last FEC set.
+    #[test_case(true; "with_key")]
+    #[test_case(false; "without_key")]
+    fn test_slot_finish_with_mldsa_slot_signature(with_key: bool) {
+        use {
+            solana_ledger::shred::mldsa_slot_root::check_slot_signature,
+            x1_mldsa_identity::{Level, MlDsaIdentityKeypair},
+        };
+        let (blockstore, genesis_config, cluster_info, bank0, leader_keypair, socket, bank_forks) =
+            setup(2);
+        assert!(solana_ledger::blockstore_processor::mldsa_slot_signatures_active(&bank0));
+        let key = Arc::new(MlDsaIdentityKeypair::from_seed(Level::MlDsa87, &[4; 32]).unwrap());
+        let vote = Pubkey::new_unique();
+        if with_key {
+            cluster_info.set_mldsa_slot_signer(Some(MlDsaSlotSigner {
+                key: key.clone(),
+                vote_account: vote,
+            }));
+        }
+        let ticks = create_ticks(genesis_config.ticks_per_slot, 0, genesis_config.hash());
+        let receive_results = ReceiveResults {
+            component: BlockComponent::EntryBatch(ticks.clone()),
+            bank: bank0.clone(),
+            last_tick_height: ticks.len() as u64,
+        };
+        let (votor_event_sender, _votor_event_receiver) = unbounded();
+        let mut run =
+            StandardBroadcastRun::new(0, Arc::new(MigrationStatus::default()), votor_event_sender)
+                .with_mldsa_slot_signer(cluster_info.mldsa_slot_signer());
+        run.test_process_receive_results(
+            &leader_keypair,
+            &cluster_info,
+            &socket,
+            &blockstore,
+            receive_results,
+            &bank_forks,
+        )
+        .unwrap();
+        assert!(run.completed);
+        assert!(blockstore.is_full(0));
+        assert_eq!(
+            blockstore.get_last_shred_merkle_root(0).unwrap(),
+            Some(run.chained_merkle_root)
+        );
+        let (entries, _, slot_full, signature) = blockstore
+            .get_slot_entries_with_shred_info_and_slot_signature(0, 0, false, true)
+            .unwrap();
+        assert!(slot_full);
+        assert_eq!(entries, ticks);
+        let leader = *bank0.leader_id();
+        if with_key {
+            let signature = signature.unwrap();
+            let root = blockstore
+                .get_last_shred_chained_merkle_root(0)
+                .unwrap()
+                .unwrap();
+            let anchors = vec![(
+                vote,
+                87,
+                x1_mldsa_program::identity_anchor::commitment(87, key.public_key(), &leader, &vote),
+            )];
+            assert_eq!(
+                check_slot_signature(Some(&signature), 0, &leader, Some(&root), &anchors),
+                Ok(())
+            );
+            println!(
+                "slot signature FEC set: {} data shreds in slot (ticks + signature), payload {} \
+                 bytes",
+                blockstore.meta(0).unwrap().unwrap().last_index.unwrap() + 1,
+                signature.len()
+            );
+        } else {
+            assert_eq!(signature, None);
+        }
     }
 
     #[test]

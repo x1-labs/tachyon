@@ -67,6 +67,8 @@ solana-signature = { workspace = true, features = ["rand"] }
 solana-transaction = { workspace = true }
 solana-turbine = { path = ".", features = ["agave-unstable-api"] }
 test-case = { workspace = true }
+x1-mldsa-identity = { workspace = true }
+x1-mldsa-program = { workspace = true }
 
 [[bench]]
 name = "cluster_info"

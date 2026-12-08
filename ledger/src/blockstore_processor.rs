@@ -1082,7 +1082,11 @@ fn verify_ticks(
             return Err(BlockError::TrailingEntry);
         }
 
-        if !slot_full {
+        // X1: with `enable_mldsa_slot_signatures` the slot may end with an
+        // ML-DSA slot signature FEC set after the final tick, so the final
+        // tick need not be last-in-slot; replay checks that set once the
+        // slot is full and does not freeze the bank before.
+        if !slot_full && !mldsa_slot_signatures_active(bank) {
             warn!("Slot: {} was not marked full", bank.slot());
             return Err(BlockError::InvalidLastTick);
         }
@@ -1150,7 +1154,11 @@ fn confirm_full_slot(
 
     timing.accumulate(&confirmation_timing.batch_execute.totals);
 
-    if !bank.is_complete() {
+    // X1: with `enable_mldsa_slot_signatures` a complete bank is not enough;
+    // the slot must also be full and its ML-DSA slot signature checked.
+    if !bank.is_complete()
+        || (mldsa_slot_signatures_active(bank) && !progress.mldsa_slot_signature_checked)
+    {
         return Err(BlockstoreProcessorError::InvalidBlock(
             BlockError::Incomplete,
         ));
@@ -1464,6 +1472,10 @@ pub struct ConfirmationProgress {
     pub num_shreds: u64,
     pub num_entries: usize,
     pub num_txs: usize,
+    /// X1: the slot is full and passed the ML-DSA slot signature check
+    /// (`enable_mldsa_slot_signatures`); replay freezes such a bank only
+    /// after this is set.
+    pub mldsa_slot_signature_checked: bool,
     async_verification: Option<AsyncVerificationProgress>,
 }
 
@@ -1722,11 +1734,17 @@ fn confirm_slot_with_entries(
     migration_status: &MigrationStatus,
 ) -> result::Result<(), BlockstoreProcessorError> {
     let slot = bank.slot();
+    let slot_signatures = mldsa_slot_signatures_active(bank);
 
-    let slot_entries_load_result = {
+    let (entries, num_shreds, slot_full, slot_signature) = {
         let mut load_elapsed = Measure::start("load_elapsed");
         let load_result = blockstore
-            .get_slot_entries_with_shred_info(slot, progress.num_shreds, allow_dead_slots)
+            .get_slot_entries_with_shred_info_and_slot_signature(
+                slot,
+                progress.num_shreds,
+                allow_dead_slots,
+                slot_signatures,
+            )
             .map_err(BlockstoreProcessorError::FailedToLoadEntries);
         load_elapsed.stop();
         if load_result.is_err() {
@@ -1740,7 +1758,7 @@ fn confirm_slot_with_entries(
     confirm_slot_entries(
         bank,
         replay_tx_thread_pool,
-        slot_entries_load_result,
+        (entries, num_shreds, slot_full),
         timing,
         progress,
         skip_verification,
@@ -1750,7 +1768,95 @@ fn confirm_slot_with_entries(
         log_messages_bytes_limit,
         prioritization_fee_cache,
         migration_status,
-    )
+    )?;
+
+    if slot_signatures && slot_full && !progress.mldsa_slot_signature_checked {
+        check_mldsa_slot_signature(blockstore, bank, slot_signature.as_deref())?;
+        progress.mldsa_slot_signature_checked = true;
+    }
+    Ok(())
+}
+
+/// X1: whether this bank's slot follows the ML-DSA slot signature rules
+/// (`enable_mldsa_slot_signatures`; TowerBFT blocks only, the Alpenglow
+/// component path does not carry the trailing FEC set).
+pub fn mldsa_slot_signatures_active(bank: &Bank) -> bool {
+    bank.feature_set
+        .is_active(&agave_feature_set::enable_mldsa_slot_signatures::id())
+        && !bank
+            .feature_set
+            .is_active(&agave_feature_set::alpenglow::id())
+}
+
+/// X1: the slot leader's ML-DSA identity anchors (vote account, level,
+/// commitment), from the parent bank's vote accounts and the epoch's vote
+/// accounts (so a change is honoured from the slot after it lands, and the
+/// key anchored at the epoch boundary stays valid for the rest of the
+/// epoch). Only V4 vote accounts whose node identity is the leader and whose
+/// record was made for that identity count. Deterministic: bank state only.
+pub fn leader_identity_anchors(
+    bank: &Bank,
+    leader: &Pubkey,
+) -> crate::shred::mldsa_slot_root::LeaderAnchors {
+    use {
+        solana_account::ReadableAccount,
+        x1_mldsa_program::identity_anchor::{AnchorRecord, vote_account_node_identity},
+    };
+    let mut anchors = crate::shred::mldsa_slot_root::LeaderAnchors::new();
+    let mut add = |vote_accounts: &solana_vote::vote_account::VoteAccountsHashMap| {
+        for (vote_pubkey, (_stake, vote_account)) in vote_accounts {
+            if vote_account.node_pubkey() != leader {
+                continue;
+            }
+            let data = vote_account.account().data();
+            if vote_account_node_identity(data).as_ref() != Some(leader) {
+                continue;
+            }
+            if let Some(record) = AnchorRecord::for_identity(data, leader) {
+                let anchor = (*vote_pubkey, record.level, record.commitment);
+                if !anchors.contains(&anchor) {
+                    anchors.push(anchor);
+                }
+            }
+        }
+    };
+    if let Some(parent) = bank.parent() {
+        add(&parent.vote_accounts());
+    }
+    if let Some(epoch_vote_accounts) = bank.epoch_vote_accounts(bank.epoch()) {
+        add(epoch_vote_accounts);
+    }
+    anchors
+}
+
+/// X1: replay's ML-DSA slot signature check for a full slot (see
+/// `shred::mldsa_slot_root::check_slot_signature`).
+fn check_mldsa_slot_signature(
+    blockstore: &Blockstore,
+    bank: &Bank,
+    slot_signature: Option<&[u8]>,
+) -> result::Result<(), BlockstoreProcessorError> {
+    use crate::shred::mldsa_slot_root::{SlotSignatureError, check_slot_signature};
+    let slot = bank.slot();
+    // The genesis block (slot 0) is made by genesis, not by a leader.
+    if slot == 0 {
+        return Ok(());
+    }
+    let leader = *bank.leader_id();
+    let anchors = leader_identity_anchors(bank, &leader);
+    let root = match slot_signature {
+        Some(_) => blockstore
+            .get_last_shred_chained_merkle_root(slot)
+            .map_err(BlockstoreProcessorError::FailedToLoadEntries)?,
+        None => None,
+    };
+    check_slot_signature(slot_signature, slot, &leader, root.as_ref(), &anchors).map_err(|err| {
+        warn!("slot {slot}: ML-DSA slot signature of leader {leader}: {err}");
+        BlockstoreProcessorError::InvalidBlock(match err {
+            SlotSignatureError::Missing => BlockError::MissingMlDsaSlotSignature,
+            _ => BlockError::InvalidMlDsaSlotSignature,
+        })
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2917,7 +3023,7 @@ pub mod tests {
             sync::{Arc, Barrier, RwLock, atomic::Ordering},
             thread,
         },
-        test_case::test_matrix,
+        test_case::{test_case, test_matrix},
         trees::tr,
     };
 
@@ -3173,6 +3279,162 @@ pub mod tests {
         assert_eq!(frozen_bank_slots(&bank_forks.read().unwrap()), vec![0, 2]);
         assert_eq!(bank_forks.read().unwrap().working_bank().slot(), 2);
         assert_eq!(bank_forks.read().unwrap().root(), 0);
+    }
+
+    /// X1 (`enable_mldsa_slot_signatures`): how slot 1 ends.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum X1SlotEnd {
+        /// Final tick last-in-slot, no signature set (as before the gate).
+        Unsigned,
+        /// Signature set by the leader's ML-DSA key over the right root.
+        Signed,
+        /// Signature set by another (valid, but not anchored) key.
+        SignedByOtherKey,
+        /// Signature set by the anchored key over another root.
+        SignedOtherRoot,
+    }
+
+    /// X1: replay (startup path: `confirm_full_slot`) of slot 1 led by a
+    /// validator with or without an on-chain ML-DSA identity anchor, ending
+    /// as `end`, with `enable_mldsa_slot_signatures` on or off. Returns
+    /// (frozen slots, slot 1 dead, entries returned for RPC readers).
+    fn x1_replay_slot_signature(
+        gate: bool,
+        anchored: bool,
+        end: X1SlotEnd,
+    ) -> (Vec<Slot>, bool, usize, u64) {
+        use {
+            crate::shred::mldsa_slot_root::SlotSignatureRecord,
+            solana_account::ReadableAccount,
+            x1_mldsa_identity::{Level, MlDsaIdentityKeypair},
+            x1_mldsa_program::identity_anchor::{AnchorRecord, RECORD_OFFSET, commitment},
+        };
+        agave_logger::setup();
+        let leader = Keypair::new();
+        let GenesisConfigInfo {
+            mut genesis_config, ..
+        } = create_genesis_config_with_leader(10_000_000_000, &leader.pubkey(), 1_000_000_000);
+        if !gate {
+            genesis_utils::deactivate_features(
+                &mut genesis_config,
+                &vec![agave_feature_set::enable_mldsa_slot_signatures::id()],
+            );
+        }
+        let key = MlDsaIdentityKeypair::from_seed(Level::MlDsa87, &[5; 32]).unwrap();
+        let other = MlDsaIdentityKeypair::from_seed(Level::MlDsa87, &[6; 32]).unwrap();
+        let vote_pubkey = *genesis_config
+            .accounts
+            .iter()
+            .find(|(_, a)| a.owner == solana_vote_program::id())
+            .unwrap()
+            .0;
+        if anchored {
+            let record = AnchorRecord {
+                level: 87,
+                sequence: 1,
+                slot: 0,
+                node_identity: leader.pubkey(),
+                commitment: commitment(87, key.public_key(), &leader.pubkey(), &vote_pubkey),
+            };
+            let account = genesis_config.accounts.get_mut(&vote_pubkey).unwrap();
+            assert_eq!(account.data().len(), RECORD_OFFSET + 128);
+            account.data[RECORD_OFFSET..].copy_from_slice(&record.encode());
+        }
+        let ticks_per_slot = genesis_config.ticks_per_slot;
+        let (ledger_path, blockhash) = create_new_tmp_ledger_auto_delete!(&genesis_config);
+        let blockstore = Blockstore::open(ledger_path.path()).unwrap();
+
+        let slot = 1;
+        let entries = create_ticks(ticks_per_slot, 0, blockhash);
+        let shredder = Shredder::new(slot, 0, 0, 0).unwrap();
+        let cache = ReedSolomonCache::default();
+        let chained = blockstore.get_last_shred_merkle_root(0).unwrap().unwrap();
+        let signed = end != X1SlotEnd::Unsigned;
+        let (data, code) = shredder.entries_to_merkle_shreds_for_tests(
+            &leader,
+            &entries,
+            !signed,
+            chained,
+            0,
+            0,
+            &cache,
+            &mut ProcessShredsStats::default(),
+        );
+        let root = data.last().unwrap().merkle_root().unwrap();
+        let next_data = data.last().unwrap().index() + 1;
+        let next_code = code.last().unwrap().index() + 1;
+        let mut shreds: Vec<Shred> = data.into_iter().chain(code).collect();
+        if signed {
+            let (signer, signed_root) = match end {
+                X1SlotEnd::SignedByOtherKey => (&other, root),
+                X1SlotEnd::SignedOtherRoot => (&key, Hash::new_unique()),
+                _ => (&key, root),
+            };
+            let record =
+                SlotSignatureRecord::sign(signer, leader.pubkey(), slot, signed_root, vote_pubkey);
+            shreds.extend(
+                shredder
+                    .make_shreds_from_data_slice(
+                        &leader,
+                        &record.encode(),
+                        true,
+                        root,
+                        next_data,
+                        next_code,
+                        &cache,
+                        &mut ProcessShredsStats::default(),
+                    )
+                    .unwrap(),
+            );
+        }
+        blockstore.insert_shreds(shreds, None, false).unwrap();
+        assert!(blockstore.is_full(slot));
+        let rpc_entries = blockstore
+            .get_slot_entries_with_shred_info(slot, 0, true)
+            .map(|(entries, ..)| entries.len())
+            .unwrap_or(0);
+
+        let opts = ProcessOptions {
+            run_verification: true,
+            ..ProcessOptions::default()
+        };
+        let (bank_forks, ..) = test_process_blockstore(&genesis_config, &blockstore, &opts);
+        let frozen = frozen_bank_slots(&bank_forks.read().unwrap());
+        (
+            frozen,
+            blockstore.is_dead(slot),
+            rpc_entries,
+            ticks_per_slot,
+        )
+    }
+
+    #[test_case(true, true, X1SlotEnd::Signed, true; "on_anchored_signed")]
+    #[test_case(true, true, X1SlotEnd::Unsigned, false; "on_anchored_missing")]
+    #[test_case(true, true, X1SlotEnd::SignedByOtherKey, false; "on_anchored_other_key")]
+    #[test_case(true, true, X1SlotEnd::SignedOtherRoot, false; "on_anchored_other_root")]
+    #[test_case(true, false, X1SlotEnd::Unsigned, true; "on_unanchored_unsigned")]
+    #[test_case(true, false, X1SlotEnd::Signed, true; "on_unanchored_signed")]
+    #[test_case(true, false, X1SlotEnd::SignedOtherRoot, false; "on_unanchored_bad_signature")]
+    #[test_case(false, true, X1SlotEnd::Unsigned, true; "off_anchored_unsigned")]
+    #[test_case(false, true, X1SlotEnd::Signed, false; "off_anchored_signed")]
+    #[test_case(false, false, X1SlotEnd::Signed, false; "off_unanchored_signed")]
+    fn test_process_blockstore_mldsa_slot_signature(
+        gate: bool,
+        anchored: bool,
+        end: X1SlotEnd,
+        accepted: bool,
+    ) {
+        let (frozen, dead, rpc_entries, ticks_per_slot) =
+            x1_replay_slot_signature(gate, anchored, end);
+        if accepted {
+            assert_eq!(frozen, vec![0, 1]);
+            assert!(!dead);
+        } else {
+            assert_eq!(frozen, vec![0]);
+            assert!(dead);
+        }
+        // Readers of entries (RPC, ledger-tool) see the slot's ticks only.
+        assert_eq!(rpc_entries as u64, ticks_per_slot);
     }
 
     #[test]
