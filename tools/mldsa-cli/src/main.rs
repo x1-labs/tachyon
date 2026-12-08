@@ -42,6 +42,21 @@ enum Cmd {
         #[arg(long)]
         force: bool,
     },
+    /// Generate an ML-DSA validator identity key file (mode 0600) for
+    /// `agave-validator --mldsa-identity`. Same file format as `keygen`; the
+    /// level must be 87 (default) or 44. Prints the short key commitment
+    /// only, never the seed.
+    IdentityKeygen {
+        /// Output key file.
+        #[arg(long)]
+        out: PathBuf,
+        /// Parameter set: 87 (default) or 44.
+        #[arg(long, default_value_t = 87)]
+        param: u8,
+        /// Overwrite an existing file.
+        #[arg(long)]
+        force: bool,
+    },
     /// Generate a throwaway Ed25519 keypair file (Solana JSON format, mode 0600)
     /// for use as --payer / --ed25519.
     Ed25519Keygen {
@@ -353,6 +368,20 @@ fn run(cli: Cli) -> Result<()> {
                     "native address: n/a (native accounts support ML-DSA-44 and ML-DSA-87 only)"
                 ),
             }
+        }
+        Cmd::IdentityKeygen { out, param, force } => {
+            let level = x1_mldsa_identity::identity_level(param)
+                .ok_or_else(|| anyhow!("identity keys are ML-DSA-87 or ML-DSA-44, not {param}"))?;
+            let key = x1_mldsa_identity::MlDsaIdentityKeypair::generate(level)
+                .map_err(|e| anyhow!("generating the identity key: {e}"))?;
+            key.write_key_file(&out, force).map_err(|e| {
+                anyhow!("writing {}: {e} (use --force to overwrite)", out.display())
+            })?;
+            println!(
+                "wrote {} (ML-DSA-{param} identity key, mode 0600)",
+                out.display()
+            );
+            println!("identity key: {}", key.short());
         }
         Cmd::Ed25519Keygen { out, force, show } => {
             if let Some(path) = show {

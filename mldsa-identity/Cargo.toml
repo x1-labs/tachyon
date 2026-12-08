@@ -1,0 +1,30 @@
+[package]
+name = "x1-mldsa-identity"
+description = "X1 validator identity keys on ML-DSA (FIPS 204): identity key files, the gossip binding of an ML-DSA key to a node identity, the identity -> key cache, and per-slot ML-DSA signatures over the shred merkle root."
+documentation = "https://docs.rs/x1-mldsa-identity"
+version = { workspace = true }
+authors = { workspace = true }
+repository = { workspace = true }
+homepage = { workspace = true }
+license = { workspace = true }
+edition = { workspace = true }
+
+[package.metadata.docs.rs]
+targets = ["x86_64-unknown-linux-gnu"]
+
+[dependencies]
+hex = { workspace = true }
+# Signing only (deterministic FIPS 204 signing on the validator's own key).
+# Every verification goes through x1-mldsa-verify (AWS-LC).
+ml-dsa = { workspace = true, features = ["alloc"] }
+serde_json = { workspace = true }
+solana-pubkey = { workspace = true }
+solana-sha256-hasher = { workspace = true, features = ["sha2"] }
+x1-mldsa-verify = { workspace = true }
+
+[dev-dependencies]
+solana-pubkey = { workspace = true, features = ["std"] }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

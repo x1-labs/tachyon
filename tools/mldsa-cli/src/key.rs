@@ -30,9 +30,13 @@ use {
 /// and this client refuse to sign or verify arbitrary messages with them.
 pub const RESERVED_SIGNING_CONTEXTS: &[&[u8]] = &[b"x1-mldsa-account-v1"];
 
-/// Whether `context` is a reserved protocol signing context.
+/// Whether `context` is a reserved protocol signing context: the native
+/// account context ([`RESERVED_SIGNING_CONTEXTS`]) or one of the validator
+/// identity contexts (`x1_mldsa_identity::IDENTITY_SIGNING_CONTEXTS`), which
+/// this client also refuses to sign arbitrary messages with.
 pub fn is_reserved_signing_context(context: &[u8]) -> bool {
     RESERVED_SIGNING_CONTEXTS.contains(&context)
+        || x1_mldsa_identity::IDENTITY_SIGNING_CONTEXTS.contains(&context)
 }
 
 /// Key file `kind` marker.
@@ -113,7 +117,8 @@ impl MlDsaKeypair {
     pub fn sign(&self, message: &[u8], context: &[u8]) -> Result<Vec<u8>> {
         anyhow::ensure!(
             !is_reserved_signing_context(context),
-            "context {:?} is reserved for native-account transactions",
+            "context {:?} is reserved for protocol use (native-account transactions or \
+             validator identity records)",
             String::from_utf8_lossy(context)
         );
         self.sign_any_context(message, context)
@@ -303,6 +308,11 @@ mod tests {
         let err = a.sign(b"m", b"x1-mldsa-account-v1").unwrap_err();
         assert!(err.to_string().contains("reserved"), "{err}");
         assert!(a.sign_any_context(b"m", b"x1-mldsa-account-v1").is_ok());
+        // So are the validator identity contexts.
+        for ctx in x1_mldsa_identity::IDENTITY_SIGNING_CONTEXTS {
+            let err = a.sign(b"m", ctx).unwrap_err();
+            assert!(err.to_string().contains("reserved"), "{err}");
+        }
     }
 
     /// Known-answer value shared with the JS SDK test (`ts/test`): the first

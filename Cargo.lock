@@ -13674,7 +13674,21 @@ dependencies = [
  "solana-signer",
  "solana-transaction",
  "tempfile",
+ "x1-mldsa-identity",
  "x1-mldsa-program",
+]
+
+[[package]]
+name = "x1-mldsa-identity"
+version = "4.1.3"
+dependencies = [
+ "hex",
+ "ml-dsa",
+ "serde_json",
+ "solana-pubkey 4.2.0",
+ "solana-sha256-hasher",
+ "tempfile",
+ "x1-mldsa-verify",
 ]
 
 [[package]]
