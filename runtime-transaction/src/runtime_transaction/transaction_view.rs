@@ -392,36 +392,78 @@ mod tests {
             crate::transaction_meta::{
                 MLDSA_SIGNING_PAYLOAD_KEY_DOMAIN, TransactionMeta, mldsa_signing_payload_hash,
             },
-            x1_mldsa_account::builder::{MlDsaAccountKeypair, transfer},
+            solana_instruction::{AccountMeta, Instruction},
+            solana_message::v1::TransactionConfig,
+            solana_signer::Signer,
+            x1_mldsa_account::builder::{MlDsaAccountKeypair, build_v1_transaction, transfer},
         };
-        let key = MlDsaAccountKeypair::from_seed_87(&[4u8; 32]);
-        let tx = transfer(&key, &Pubkey::new_unique(), 1, Hash::new_unique()).unwrap();
-        let bytes = wincode::serialize(&tx).unwrap();
-        let view =
-            SanitizedTransactionView::try_new_sanitized_with_max_v1_size(&bytes[..], true, 8192)
-                .unwrap();
-        let from_view = RuntimeTransaction::<SanitizedTransactionView<_>>::try_new(
-            view,
-            MessageHash::Compute,
-            None,
+        let key87 = MlDsaAccountKeypair::from_seed_87(&[4u8; 32]);
+        let key44 = MlDsaAccountKeypair::from_seed_44(&[5u8; 32]);
+        let co_signer = Keypair::new();
+        // A richer shape: every TransactionConfig field set, several
+        // instructions with data and accounts, and an Ed25519 co-signer
+        // (signed after the ML-DSA signature, outside the signing payload).
+        let config = TransactionConfig::empty()
+            .with_priority_fee(12_345)
+            .with_compute_unit_limit(250_000)
+            .with_loaded_accounts_data_size_limit(128 * 1024)
+            .with_heap_size(64 * 1024);
+        let program = Pubkey::new_unique();
+        let instructions = [
+            Instruction::new_with_bytes(
+                program,
+                &[1, 2, 3, 4, 5],
+                vec![
+                    AccountMeta::new(co_signer.pubkey(), true),
+                    AccountMeta::new(Pubkey::new_unique(), false),
+                    AccountMeta::new_readonly(Pubkey::new_unique(), false),
+                ],
+            ),
+            Instruction::new_with_bytes(Pubkey::new_unique(), &[9u8; 300], vec![]),
+        ];
+        let rich = build_v1_transaction(
+            &key44,
+            &instructions,
+            &[&co_signer as &dyn Signer],
+            Hash::new_unique(),
+            config,
         )
         .unwrap();
-        let from_sdk = RuntimeTransaction::try_create(
-            tx.clone(),
-            MessageHash::Compute,
-            None,
-            SimpleAddressLoader::Disabled,
-            &ReservedAccountKeys::empty_key_set(),
-            true,
-        )
-        .unwrap();
-        let expected = solana_sha256_hasher::hashv(&[
-            MLDSA_SIGNING_PAYLOAD_KEY_DOMAIN,
-            &x1_mldsa_account::signing_payload(&tx.message.serialize()).unwrap(),
-        ]);
-        assert_eq!(from_view.mldsa_signing_payload_hash(), Some(expected));
-        assert_eq!(from_sdk.mldsa_signing_payload_hash(), Some(expected));
-        assert_ne!(expected, *from_sdk.message_hash());
+        assert_eq!(rich.signatures.len(), 2);
+        for tx in [
+            transfer(&key87, &Pubkey::new_unique(), 1, Hash::new_unique()).unwrap(),
+            rich,
+        ] {
+            let bytes = wincode::serialize(&tx).unwrap();
+            let view = SanitizedTransactionView::try_new_sanitized_with_max_v1_size(
+                &bytes[..],
+                true,
+                8192,
+            )
+            .unwrap();
+            let from_view = RuntimeTransaction::<SanitizedTransactionView<_>>::try_new(
+                view,
+                MessageHash::Compute,
+                None,
+            )
+            .unwrap();
+            let from_sdk = RuntimeTransaction::try_create(
+                tx.clone(),
+                MessageHash::Compute,
+                None,
+                SimpleAddressLoader::Disabled,
+                &ReservedAccountKeys::empty_key_set(),
+                true,
+            )
+            .unwrap();
+            let expected = solana_sha256_hasher::hashv(&[
+                MLDSA_SIGNING_PAYLOAD_KEY_DOMAIN,
+                &x1_mldsa_account::signing_payload(&tx.message.serialize()).unwrap(),
+            ]);
+            assert_eq!(from_view.mldsa_signing_payload_hash(), Some(expected));
+            assert_eq!(from_sdk.mldsa_signing_payload_hash(), Some(expected));
+            assert_ne!(expected, *from_sdk.message_hash());
+        }
 
         // Ed25519 transaction: no key.
         let legacy = VersionedTransaction::from(system_transaction::transfer(
