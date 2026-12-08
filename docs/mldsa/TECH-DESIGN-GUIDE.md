@@ -434,7 +434,7 @@ the same ones identically in such a sandbox. Benches need nightly and are not bu
 
 ## 15. Identifying ML-DSA transactions on chain
 
-What to look for (values from a localnet run of the e2e matrix, §13):
+What to look for (values from the full e2e matrix of §13 at code head `80f2ecdf2e`, 2026-12-07: ten runs, 336/336 rows; the table and excerpts below are regenerated from that capture):
 
 * **Precompile verify:** an instruction with program id `MLDSASigVerify11111111111111111111111111111` and no
   accounts, in a v1 transaction; data byte 0 = number of records, byte 2 = parameter set (`0x2C` = 44, `0x57` =
@@ -457,9 +457,9 @@ well-known program ids are shortened; long values are truncated.
 
 | transaction type | level | landed ok / total | size (B) | fee (lamports) | CU |
 |---|---|---|---|---|---|
-| ML-DSA precompile verify | – | 0 / 1 | 184 | 144,000 | 0 |
-| ML-DSA precompile verify | 44 | 5 / 8 | 3,970 | 144,000 | 0 |
-| ML-DSA precompile verify | 87 | 2 / 5 | 7,457 | 417,530 | 0 |
+| ML-DSA precompile verify | – | 0 / 5 | 184 | 144,000 | 0 |
+| ML-DSA precompile verify | 44 | 7 / 12 | 3,970 | 144,000 | 0 |
+| ML-DSA precompile verify | 87 | 3 / 8 | 7,457 | 417,530 | 0 |
 | native ML-DSA account transaction | 44 | 18 / 18 | 4,000 | 145,500 | 150 |
 | native ML-DSA account transaction | 87 | 17 / 17 | 7,487 | 419,330 | 150 |
 | native ML-DSA account transaction + Ed25519 co-signer (hybrid) | 44 | 1 / 1 | 4,096 | 145,500 | 150 |
@@ -478,18 +478,18 @@ Selected excerpts (the full set is in the test results, `analysis/onchain-identi
 
 #### ML-DSA precompile verify, ML-DSA-44
 
-Run `on`, `on-v0-44:precompile`, slot 435, v1, 3,970 bytes, fee 144,000, CU 0, status ok.
+Run `on`, `on-v0-44:precompile`, slot 479, v1, 3,970 bytes, fee 144,000, CU 0, status ok.
 
 * ix 0: **MLDSASigVerify11111111111111111111111111111** — mldsa-precompile (num_signatures=1, padding=0, data_len=3788)
   * record: parameter_set=44, sig 2420 B @ 1336 (ix 65535), pk 1312 B @ 24 (ix 65535), msg 32 B @ 3756 (ix 65535), ctx 0 B
 
 ```json
 {
- "slot": 435,
+ "slot": 479,
  "version": 1,
  "transaction": {
   "signatures": [
-   "4x4sM8Ewft8P…453Hjdas (88 chars)"
+   "3zoKeLURH9kg…gh7Z7zHm (88 chars)"
   ],
   "message": {
    "header": {
@@ -498,7 +498,7 @@ Run `on`, `on-v0-44:precompile`, slot 435, v1, 3,970 bytes, fee 144,000, CU 0, s
     "numRequiredSignatures": 1
    },
    "accountKeys": [
-    "2TQx..VEg8",
+    "C12B..zUmH",
     "MLDSASigVerify11111111111111111111111111111"
    ],
    "transactionConfig": {
@@ -528,18 +528,18 @@ Run `on`, `on-v0-44:precompile`, slot 435, v1, 3,970 bytes, fee 144,000, CU 0, s
 
 #### ML-DSA precompile verify, ML-DSA-87
 
-Run `on`, `on-v0-87:precompile`, slot 448, v1, 7,457 bytes, fee 417,530, CU 0, status ok.
+Run `on`, `on-v0-87:precompile`, slot 705, v1, 7,457 bytes, fee 417,530, CU 0, status ok.
 
 * ix 0: **MLDSASigVerify11111111111111111111111111111** — mldsa-precompile (num_signatures=1, padding=0, data_len=7275)
   * record: parameter_set=87, sig 4627 B @ 2616 (ix 65535), pk 2592 B @ 24 (ix 65535), msg 32 B @ 7243 (ix 65535), ctx 0 B
 
 ```json
 {
- "slot": 448,
+ "slot": 705,
  "version": 1,
  "transaction": {
   "signatures": [
-   "65mjVfPMCkrt…bVCbx4Jk (88 chars)"
+   "4gWLwz4EvmKX…pUYE6oQZ (88 chars)"
   ],
   "message": {
    "header": {
@@ -548,7 +548,7 @@ Run `on`, `on-v0-87:precompile`, slot 448, v1, 7,457 bytes, fee 417,530, CU 0, s
     "numRequiredSignatures": 1
    },
    "accountKeys": [
-    "6ryL..iKnh",
+    "5b2t..aYJ4",
     "MLDSASigVerify11111111111111111111111111111"
    ],
    "transactionConfig": {
@@ -582,7 +582,7 @@ Run `on`, `44-T2`, slot 27, v1, 4,000 bytes, fee 145,500, CU 150, status ok.
 
 * ix 0: **11111111111111111111111111111111** — system (data_len=12, sys_ix=2)
 * ix 1: **MLDSAAccountAuth111111111111111111111111111** — mldsa-account-auth (num_entries=1, version=1, data_len=3736)
-  * auth entry: signer_index=0, scheme=1 (ML-DSA-44), pk 1312 B, sig 2420 B, address 9oV5..gnp3 re-derived with bump 255
+  * auth entry: signer_index=0, scheme=1 (ML-DSA-44), pk 1312 B, sig 2420 B, address 6axK..bMer re-derived with bump 255
 * signature slot 0: marker, bytes 56..64 = `0178316d6c647361` (scheme 1, then ASCII "x1mldsa"); commitment matches the auth signature: True
 
 ```json
@@ -591,7 +591,7 @@ Run `on`, `44-T2`, slot 27, v1, 4,000 bytes, fee 145,500, CU 150, status ok.
  "version": 1,
  "transaction": {
   "signatures": [
-   "z37gygc7Nhm1…tEJviSpY (87 chars)"
+   "4kK6YqCsSKa5…utb4Ddrg (88 chars)"
   ],
   "message": {
    "header": {
@@ -600,8 +600,8 @@ Run `on`, `44-T2`, slot 27, v1, 4,000 bytes, fee 145,500, CU 150, status ok.
     "numRequiredSignatures": 1
    },
    "accountKeys": [
-    "9oV5..gnp3",
-    "4N5w..iAcZ",
+    "6axK..bMer",
+    "EEa6..g83q",
     "11111111111111111111111111111111",
     "MLDSAAccountAuth111111111111111111111111111"
    ],
@@ -623,7 +623,7 @@ Run `on`, `44-T2`, slot 27, v1, 4,000 bytes, fee 145,500, CU 150, status ok.
     {
      "programIdIndex": 3,
      "accounts": [],
-     "data": "LjXKnZDFcVuC7Ycx…rqZdb5Cc (5101 chars)"
+     "data": "LjXKu6MhRnTZ5oiz…XavizMt2 (5101 chars)"
     }
    ]
   }
@@ -643,20 +643,20 @@ Run `on`, `44-T2`, slot 27, v1, 4,000 bytes, fee 145,500, CU 150, status ok.
 
 #### native ML-DSA account transaction, ML-DSA-87
 
-Run `on`, `87-T2`, slot 218, v1, 7,487 bytes, fee 419,330, CU 150, status ok.
+Run `on`, `87-T2`, slot 238, v1, 7,487 bytes, fee 419,330, CU 150, status ok.
 
 * ix 0: **11111111111111111111111111111111** — system (data_len=12, sys_ix=2)
 * ix 1: **MLDSAAccountAuth111111111111111111111111111** — mldsa-account-auth (num_entries=1, version=1, data_len=7223)
-  * auth entry: signer_index=0, scheme=3 (ML-DSA-87), pk 2592 B, sig 4627 B, address CwMc..CSwd re-derived with bump 255
+  * auth entry: signer_index=0, scheme=3 (ML-DSA-87), pk 2592 B, sig 4627 B, address Xdwj..54ix re-derived with bump 255
 * signature slot 0: marker, bytes 56..64 = `0378316d6c647361` (scheme 3, then ASCII "x1mldsa"); commitment matches the auth signature: True
 
 ```json
 {
- "slot": 218,
+ "slot": 238,
  "version": 1,
  "transaction": {
   "signatures": [
-   "2ZkQwMssbsmy…yZEQUiba (88 chars)"
+   "2thWohgFq9cR…Tf2zfQC8 (88 chars)"
   ],
   "message": {
    "header": {
@@ -665,8 +665,8 @@ Run `on`, `87-T2`, slot 218, v1, 7,487 bytes, fee 419,330, CU 150, status ok.
     "numRequiredSignatures": 1
    },
    "accountKeys": [
-    "CwMc..CSwd",
-    "4N5w..iAcZ",
+    "Xdwj..54ix",
+    "EEa6..g83q",
     "11111111111111111111111111111111",
     "MLDSAAccountAuth111111111111111111111111111"
    ],
@@ -688,7 +688,7 @@ Run `on`, `87-T2`, slot 218, v1, 7,487 bytes, fee 419,330, CU 150, status ok.
     {
      "programIdIndex": 3,
      "accounts": [],
-     "data": "RCiLMXis27AzdZes…rucXk2vX (9863 chars)"
+     "data": "RCiLDXbTs4hhxFC2…u54pwjv9 (9863 chars)"
     }
    ]
   }
@@ -708,21 +708,21 @@ Run `on`, `87-T2`, slot 218, v1, 7,487 bytes, fee 419,330, CU 150, status ok.
 
 #### native ML-DSA account transaction + Ed25519 co-signer (hybrid), ML-DSA-87
 
-Run `on`, `87-T6`, slot 222, v1, 7,583 bytes, fee 420,290, CU 150, status ok.
+Run `on`, `87-T6`, slot 242, v1, 7,583 bytes, fee 420,290, CU 150, status ok.
 
 * ix 0: **11111111111111111111111111111111** — system (data_len=12, sys_ix=2)
 * ix 1: **MLDSAAccountAuth111111111111111111111111111** — mldsa-account-auth (num_entries=1, version=1, data_len=7223)
-  * auth entry: signer_index=0, scheme=3 (ML-DSA-87), pk 2592 B, sig 4627 B, address CwMc..CSwd re-derived with bump 255
+  * auth entry: signer_index=0, scheme=3 (ML-DSA-87), pk 2592 B, sig 4627 B, address Xdwj..54ix re-derived with bump 255
 * signature slot 0: marker, bytes 56..64 = `0378316d6c647361` (scheme 3, then ASCII "x1mldsa"); commitment matches the auth signature: True
 
 ```json
 {
- "slot": 222,
+ "slot": 242,
  "version": 1,
  "transaction": {
   "signatures": [
-   "2ubWzW52ZwGi…YVy1wdLL (88 chars)",
-   "5X2x8bXSDkZw…LbuFfYs6 (88 chars)"
+   "gXKieGyMdJMY…T9FEtJ32 (87 chars)",
+   "5fNpRZGCZzS6…7VpfRxyV (88 chars)"
   ],
   "message": {
    "header": {
@@ -731,9 +731,9 @@ Run `on`, `87-T6`, slot 222, v1, 7,583 bytes, fee 420,290, CU 150, status ok.
     "numRequiredSignatures": 2
    },
    "accountKeys": [
-    "CwMc..CSwd",
-    "4N5w..iAcZ",
-    "DUN6..PDvt",
+    "Xdwj..54ix",
+    "EEa6..g83q",
+    "HnDE..wZsP",
     "11111111111111111111111111111111",
     "MLDSAAccountAuth111111111111111111111111111"
    ],
@@ -755,7 +755,7 @@ Run `on`, `87-T6`, slot 222, v1, 7,583 bytes, fee 420,290, CU 150, status ok.
     {
      "programIdIndex": 4,
      "accounts": [],
-     "data": "RCiLMXis27AzdZes…sTvgKj7Z (9863 chars)"
+     "data": "RCiLDXbTs4hhxFC2…GtahyKRe (9863 chars)"
     }
    ]
   }
@@ -775,17 +775,17 @@ Run `on`, `87-T6`, slot 222, v1, 7,583 bytes, fee 420,290, CU 150, status ok.
 
 #### syscall program Verify (sol_mldsa_verify), ML-DSA-44
 
-Run `on`, `on-v0-44:syscall-only`, slot 442, v1, 2,668 bytes, fee 400,000, CU 14,970, status ok.
+Run `on`, `on-v0-44:syscall-only`, slot 699, v1, 2,668 bytes, fee 400,000, CU 14,970, status ok.
 
 * ix 0: **54YscWN3QhMd3TtGjU6wsFjfV37rPzf6v9GucRJ63ahU** — verify-example Verify (sol_mldsa_verify) (tag=1, data_len=2453, sig_plus_msg=2452)
 
 ```json
 {
- "slot": 442,
+ "slot": 699,
  "version": 1,
  "transaction": {
   "signatures": [
-   "34ipY8ru8YUK…bU64cC5B (88 chars)"
+   "iQYuciDt13Zt…RQfBM5Ak (87 chars)"
   ],
   "message": {
    "header": {
@@ -794,9 +794,9 @@ Run `on`, `on-v0-44:syscall-only`, slot 442, v1, 2,668 bytes, fee 400,000, CU 14
     "numRequiredSignatures": 1
    },
    "accountKeys": [
-    "2TQx..VEg8",
+    "C12B..zUmH",
     "54YscWN3QhMd3TtGjU6wsFjfV37rPzf6v9GucRJ63ahU",
-    "6oPh..Cj89"
+    "AVDY..JmGW"
    ],
    "transactionConfig": {
     "computeUnitLimit": 40000,
@@ -832,17 +832,17 @@ Run `on`, `on-v0-44:syscall-only`, slot 442, v1, 2,668 bytes, fee 400,000, CU 14
 
 #### syscall program Verify (sol_mldsa_verify), ML-DSA-87
 
-Run `on`, `on-v0-87:syscall-only`, slot 452, v1, 4,875 bytes, fee 1,007,710, CU 38,974, status ok.
+Run `on`, `on-v0-87:syscall-only`, slot 710, v1, 4,875 bytes, fee 1,007,710, CU 38,974, status ok.
 
 * ix 0: **54YscWN3QhMd3TtGjU6wsFjfV37rPzf6v9GucRJ63ahU** — verify-example Verify (sol_mldsa_verify) (tag=1, data_len=4660, sig_plus_msg=4659)
 
 ```json
 {
- "slot": 452,
+ "slot": 710,
  "version": 1,
  "transaction": {
   "signatures": [
-   "5vuqmfW5isSb…7yDcKcxn (88 chars)"
+   "4XyvPbepHY8Y…PZ2RDtDh (88 chars)"
   ],
   "message": {
    "header": {
@@ -851,9 +851,9 @@ Run `on`, `on-v0-87:syscall-only`, slot 452, v1, 4,875 bytes, fee 1,007,710, CU 
     "numRequiredSignatures": 1
    },
    "accountKeys": [
-    "6ryL..iKnh",
+    "5b2t..aYJ4",
     "54YscWN3QhMd3TtGjU6wsFjfV37rPzf6v9GucRJ63ahU",
-    "7Y2j..qzxc"
+    "6tyU..TtnY"
    ],
    "transactionConfig": {
     "computeUnitLimit": 100000,
