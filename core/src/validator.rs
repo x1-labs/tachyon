@@ -16,6 +16,7 @@ use {
             tower_storage::{NullTowerStorage, TowerStorage},
         },
         forwarding_stage::ForwardingClientConfig,
+        mldsa_identity_service::{MlDsaIdentityCache, MlDsaIdentityService},
         repair::{
             self, repair_handler::RepairHandlerType, serve_repair_service::ServeRepairService,
         },
@@ -391,6 +392,10 @@ pub struct ValidatorConfig {
     pub repair_handler_type: RepairHandlerType,
     // Thread niceness adjustment for snapshot packager service
     pub snapshot_packager_niceness_adj: i8,
+    /// X1: ML-DSA identity key (`--mldsa-identity`). Its binding to the node
+    /// identity is published in gossip once `enable_mldsa_identity_binding`
+    /// is active (`crate::mldsa_identity_service`).
+    pub mldsa_identity: Option<Arc<crate::mldsa_identity_service::MlDsaIdentityKeypair>>,
 }
 
 impl ValidatorConfig {
@@ -474,6 +479,7 @@ impl ValidatorConfig {
             voting_service_test_override: None,
             repair_handler_type: RepairHandlerType::default(),
             snapshot_packager_niceness_adj: 0,
+            mldsa_identity: None,
         }
     }
 
@@ -641,6 +647,7 @@ pub struct Validator {
     sample_performance_service: Option<SamplePerformanceService>,
     stats_reporter_service: StatsReporterService,
     gossip_service: GossipService,
+    mldsa_identity_service: MlDsaIdentityService,
     serve_repair_service: ServeRepairService,
     completed_data_sets_service: Option<CompletedDataSetsService>,
     snapshot_packager_service: SnapshotPackagerService,
@@ -1413,6 +1420,13 @@ impl Validator {
             Some(stats_reporter_sender.clone()),
             exit.clone(),
         );
+        let mldsa_identity_service = MlDsaIdentityService::new(
+            cluster_info.clone(),
+            bank_forks.clone(),
+            config.mldsa_identity.clone(),
+            Arc::new(RwLock::new(MlDsaIdentityCache::new())),
+            exit.clone(),
+        );
         let serve_repair = {
             let bank_forks_r = bank_forks.read().unwrap();
             let leader_state = poh_recorder.read().unwrap().shared_leader_state();
@@ -1752,6 +1766,7 @@ impl Validator {
             exit,
             stats_reporter_service,
             gossip_service,
+            mldsa_identity_service,
             serve_repair_service,
             json_rpc_service,
             pubsub_service,
@@ -1925,6 +1940,9 @@ impl Validator {
             .expect("snapshot_packager_service");
 
         self.gossip_service.join().expect("gossip_service");
+        self.mldsa_identity_service
+            .join()
+            .expect("mldsa_identity_service");
         self.serve_repair_service
             .join()
             .expect("serve_repair_service");

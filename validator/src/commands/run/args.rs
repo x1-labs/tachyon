@@ -158,6 +158,18 @@ pub fn add_args<'a>(app: App<'a, 'a>, default_args: &'a DefaultArgs) -> App<'a, 
             .help("Validator identity keypair"),
     )
     .arg(
+        Arg::with_name("mldsa_identity")
+            .long("mldsa-identity")
+            .value_name("KEYFILE")
+            .takes_value(true)
+            .help(
+                "X1: ML-DSA validator identity key file (from `mldsa-cli identity-keygen`; \
+                 ML-DSA-87 or ML-DSA-44). Checked at start-up. Its binding to the --identity \
+                 keypair is published in gossip once the enable_mldsa_identity_binding feature is \
+                 active.",
+            ),
+    )
+    .arg(
         Arg::with_name("authorized_voter_keypairs")
             .long("authorized-voter")
             .value_name("KEYPAIR")
@@ -1403,6 +1415,52 @@ mod tests {
                 expected_args.clone(),
             );
         }
+    }
+
+    #[test]
+    fn mldsa_identity_arg_is_optional_and_parsed() {
+        let default_args = DefaultArgs::default();
+        let app = add_args(App::new("run_command"), &default_args)
+            .args(&thread_args(&default_args.thread_args));
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let file = tmp_dir.path().join("id.json");
+        let keypair = RunArgs::default().identity_keypair.insecure_clone();
+        solana_keypair::write_keypair_file(&keypair, &file).unwrap();
+        let identity = file.to_str().unwrap();
+
+        // Absent unless given.
+        let matches = app
+            .clone()
+            .get_matches_from_safe(vec!["run_command", "--identity", identity])
+            .unwrap();
+        assert_eq!(matches.value_of("mldsa_identity"), None);
+
+        // Given: its path is passed on as is (loaded and checked in execute).
+        let matches = app
+            .clone()
+            .get_matches_from_safe(vec![
+                "run_command",
+                "--identity",
+                identity,
+                "--mldsa-identity",
+                "/path/mldsa-identity.json",
+            ])
+            .unwrap();
+        assert_eq!(
+            matches.value_of("mldsa_identity"),
+            Some("/path/mldsa-identity.json")
+        );
+
+        // It takes a value.
+        assert!(
+            app.get_matches_from_safe(vec![
+                "run_command",
+                "--identity",
+                identity,
+                "--mldsa-identity",
+            ])
+            .is_err()
+        );
     }
 
     pub fn verify_args_struct_by_command_run_with_identity_setup(

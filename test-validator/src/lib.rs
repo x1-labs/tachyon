@@ -148,6 +148,9 @@ pub struct TestValidatorGenesis {
     pub transaction_account_lock_limit: Option<usize>,
     pub geyser_plugin_manager: Arc<ArcSwap<GeyserPluginManager>>,
     admin_rpc_service_post_init: Arc<RwLock<Option<AdminRpcRequestMetadataPostInit>>>,
+    /// X1: ML-DSA identity key (`--mldsa-identity`), see
+    /// `solana_core::mldsa_identity_service`.
+    pub mldsa_identity: Option<Arc<solana_core::mldsa_identity_service::MlDsaIdentityKeypair>>,
 }
 
 impl Default for TestValidatorGenesis {
@@ -184,6 +187,7 @@ impl Default for TestValidatorGenesis {
             geyser_plugin_manager: Arc::new(ArcSwap::new(Arc::new(GeyserPluginManager::default()))),
             admin_rpc_service_post_init:
                 Arc::<RwLock<Option<AdminRpcRequestMetadataPostInit>>>::default(),
+            mldsa_identity: None,
         }
     }
 }
@@ -1168,6 +1172,7 @@ impl TestValidator {
             accounts_db_config,
             runtime_config,
             enable_scheduler_bindings: config.enable_scheduler_bindings,
+            mldsa_identity: config.mldsa_identity.clone(),
             ..ValidatorConfig::default_for_test()
         };
         if let Some(ref tower_storage) = config.tower_storage {

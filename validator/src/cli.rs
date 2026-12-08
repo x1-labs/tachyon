@@ -820,6 +820,17 @@ pub fn test_app<'a>(version: &'a str, default_args: &'a DefaultTestArgs) -> App<
                 .help("Enables external processes to connect and manage block production"),
         )
         .arg(
+            Arg::with_name("mldsa_identity")
+                .long("mldsa-identity")
+                .value_name("KEYFILE")
+                .takes_value(true)
+                .help(
+                    "X1: ML-DSA validator identity key file (mldsa-cli identity-keygen). Its \
+                     binding to the validator identity is published in gossip once \
+                     enable_mldsa_identity_binding is active.",
+                ),
+        )
+        .arg(
             Arg::with_name("deactivate_feature")
                 .long("deactivate-feature")
                 .takes_value(true)

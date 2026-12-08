@@ -6893,6 +6893,7 @@ dependencies = [
  "tokio-util 0.7.18",
  "trees",
  "wincode",
+ "x1-mldsa-identity",
  "x1-mldsa-verify",
 ]
 
@@ -7358,6 +7359,7 @@ dependencies = [
  "static_assertions",
  "thiserror 2.0.18",
  "wincode",
+ "x1-mldsa-identity",
 ]
 
 [[package]]

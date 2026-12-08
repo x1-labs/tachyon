@@ -61,6 +61,10 @@ pub enum CrdsData {
     ContactInfo(ContactInfo),
     RestartLastVotedForkSlots(RestartLastVotedForkSlots), // Deprecated
     RestartHeaviestFork(RestartHeaviestFork),             // Deprecated
+    /// X1: one chunk of an ML-DSA identity binding (`x1-mldsa-identity`).
+    /// Produced, accepted and forwarded only while
+    /// `enable_mldsa_identity_binding` is active (see `ClusterInfo`).
+    MlDsaIdentityBindingChunk(MlDsaIdentityBindingChunk),
 }
 
 impl Sanitize for CrdsData {
@@ -95,6 +99,7 @@ impl Sanitize for CrdsData {
             CrdsData::ContactInfo(node) => node.sanitize(),
             CrdsData::RestartLastVotedForkSlots(slots) => slots.sanitize(),
             CrdsData::RestartHeaviestFork(fork) => fork.sanitize(),
+            CrdsData::MlDsaIdentityBindingChunk(chunk) => chunk.sanitize(),
             // Deprecated
             CrdsData::LegacySnapshotHashes(_) => Err(SanitizeError::InvalidValue),
             CrdsData::LegacyContactInfo(_) => Err(SanitizeError::InvalidValue),
@@ -145,6 +150,7 @@ impl CrdsData {
             CrdsData::ContactInfo(node) => node.wallclock(),
             CrdsData::RestartLastVotedForkSlots(slots) => slots.wallclock,
             CrdsData::RestartHeaviestFork(fork) => fork.wallclock,
+            CrdsData::MlDsaIdentityBindingChunk(chunk) => chunk.wallclock,
             // Deprecated: sanitize() rejects these before any caller reaches here.
             CrdsData::AccountsHashes(_)
             | CrdsData::LegacySnapshotHashes(_)
@@ -165,6 +171,7 @@ impl CrdsData {
             CrdsData::ContactInfo(node) => *node.pubkey(),
             CrdsData::RestartLastVotedForkSlots(slots) => slots.from,
             CrdsData::RestartHeaviestFork(fork) => fork.from,
+            CrdsData::MlDsaIdentityBindingChunk(chunk) => chunk.from,
             // Deprecated: sanitize() rejects these before any caller reaches here.
             CrdsData::AccountsHashes(_)
             | CrdsData::LegacySnapshotHashes(_)
@@ -194,6 +201,7 @@ impl CrdsData {
             Self::ContactInfo(_) => false,
             Self::RestartLastVotedForkSlots(_) => true,
             Self::RestartHeaviestFork(_) => true,
+            Self::MlDsaIdentityBindingChunk(_) => false,
         }
     }
 }
@@ -209,6 +217,56 @@ impl From<&ContactInfo> for CrdsData {
     #[inline]
     fn from(node: &ContactInfo) -> Self {
         Self::ContactInfo(node.clone())
+    }
+}
+
+/// X1: one chunk of an encoded ML-DSA identity binding
+/// (`x1_mldsa_identity::MlDsaIdentityBinding`, split by
+/// `x1_mldsa_identity::chunks`). The value is signed by `from` like every
+/// gossip value; the binding inside is signed by the ML-DSA key it carries.
+#[cfg_attr(feature = "frozen-abi", derive(AbiExample))]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct MlDsaIdentityBindingChunk {
+    pub from: Pubkey,
+    pub wallclock: u64,
+    /// SHA-256 of the whole encoded binding.
+    pub binding_hash: Hash,
+    pub index: u8,
+    pub num_chunks: u8,
+    pub bytes: Vec<u8>,
+}
+
+impl Sanitize for MlDsaIdentityBindingChunk {
+    fn sanitize(&self) -> Result<(), SanitizeError> {
+        sanitize_wallclock(self.wallclock)?;
+        if !x1_mldsa_identity::chunks::is_well_formed(self.index, self.num_chunks, self.bytes.len())
+        {
+            return Err(SanitizeError::InvalidValue);
+        }
+        self.from.sanitize()
+    }
+}
+
+impl MlDsaIdentityBindingChunk {
+    pub fn from_chunk(from: Pubkey, chunk: x1_mldsa_identity::chunks::BindingChunk) -> Self {
+        Self {
+            from,
+            wallclock: chunk.wallclock,
+            binding_hash: Hash::new_from_array(chunk.binding_hash),
+            index: chunk.index,
+            num_chunks: chunk.num_chunks,
+            bytes: chunk.bytes,
+        }
+    }
+
+    pub fn to_chunk(&self) -> x1_mldsa_identity::chunks::BindingChunk {
+        x1_mldsa_identity::chunks::BindingChunk {
+            binding_hash: self.binding_hash.to_bytes(),
+            index: self.index,
+            num_chunks: self.num_chunks,
+            wallclock: self.wallclock,
+            bytes: self.bytes.clone(),
+        }
     }
 }
 

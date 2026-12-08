@@ -1900,6 +1900,23 @@ pub mod enable_mldsa_87 {
     solana_pubkey::declare_id!("GzxqSKRLMNGVr9CL3ZezfJBoskgeQrmoQLEMx4Na8yVB");
 }
 
+pub mod enable_mldsa_identity_binding {
+    //! X1: validators publish and accept ML-DSA identity bindings in gossip.
+    //! A validator started with `--mldsa-identity <KEYFILE>` pushes the
+    //! binding of its ML-DSA identity key (ML-DSA-87 by default, -44 as an
+    //! option) to its Ed25519 node identity as `MlDsaIdentityBindingChunk`
+    //! gossip values (the binding signed by the ML-DSA key, every chunk
+    //! signed by the node identity), and every node assembles, verifies
+    //! (AWS-LC) and caches the bindings it receives (`x1-mldsa-identity`).
+    //! Before activation nothing is produced, accepted or forwarded and
+    //! gossip is byte-identical to a node without this code. Nothing in
+    //! consensus depends on the bindings yet. See
+    //! `docs/mldsa/IDENTITY-KEYS.md`.
+    //!
+    //! Feature key held by the X1 dev team (keypair kept off-repo).
+    solana_pubkey::declare_id!("D1MQRyXT4hVcR5JVRU5cuGQMrY4t9XQ1TNySEH8QJpdz");
+}
+
 pub static FEATURE_NAMES: LazyLock<AHashMap<Pubkey, &'static str>> = LazyLock::new(|| {
     [
         (secp256k1_program_enabled::id(), "secp256k1 program"),
@@ -3024,6 +3041,10 @@ pub static FEATURE_NAMES: LazyLock<AHashMap<Pubkey, &'static str>> = LazyLock::n
         (
             enable_mldsa_87::id(),
             "X1: ML-DSA-87 (precompile, sol_mldsa_verify, native accounts) with per-level price",
+        ),
+        (
+            enable_mldsa_identity_binding::id(),
+            "X1: ML-DSA validator identity bindings in gossip",
         ),
     ]
     .iter()

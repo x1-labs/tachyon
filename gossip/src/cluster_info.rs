@@ -18,7 +18,10 @@ use {
         cluster_info_metrics::{Counter, GossipStats, ScopedTimer, TimedGuard},
         contact_info::{self, ContactInfo, ContactInfoQuery, Error as ContactInfoError},
         crds::{Crds, Cursor, GossipRoute},
-        crds_data::{self, CrdsData, EpochSlotsIndex, LowestSlot, MAX_VOTES, SnapshotHashes, Vote},
+        crds_data::{
+            self, CrdsData, EpochSlotsIndex, LowestSlot, MAX_VOTES, MlDsaIdentityBindingChunk,
+            SnapshotHashes, Vote,
+        },
         crds_filter::{GossipFilterDirection, should_retain_crds_value},
         crds_gossip::CrdsGossip,
         crds_gossip_error::CrdsGossipError,
@@ -36,7 +39,7 @@ use {
             DUPLICATE_SHRED_MAX_PAYLOAD_SIZE, MAX_INCREMENTAL_SNAPSHOT_HASHES,
             MAX_PRUNE_DATA_NODES, PULL_RESPONSE_MAX_PAYLOAD_SIZE,
             PULL_RESPONSE_MIN_SERIALIZED_SIZE, PUSH_MESSAGE_MAX_PAYLOAD_SIZE, Ping, PingCache,
-            Protocol, PruneData, split_gossip_messages,
+            Protocol, PruneData, split_crds_values, split_gossip_messages,
         },
         weighted_shuffle::WeightedShuffle,
     },
@@ -165,6 +168,11 @@ pub struct ClusterInfo {
     contact_info_path: PathBuf,
     socket_addr_space: SocketAddrSpace,
     bind_ip_addrs: Arc<BindIpAddrs>,
+    /// X1: whether `enable_mldsa_identity_binding` is active on the root bank
+    /// (set by the validator's ML-DSA identity service). While false, ML-DSA
+    /// identity binding chunks are neither produced, nor accepted, nor
+    /// forwarded.
+    mldsa_identity_binding_active: AtomicBool,
 }
 
 impl ClusterInfo {
@@ -195,6 +203,7 @@ impl ClusterInfo {
             contact_save_interval: 0, // disabled
             socket_addr_space,
             bind_ip_addrs: Arc::new(BindIpAddrs::default()),
+            mldsa_identity_binding_active: AtomicBool::new(false),
         };
         me.refresh_my_gossip_contact_info();
         me
@@ -802,6 +811,76 @@ impl ClusterInfo {
             .push(message);
     }
 
+    /// X1: record whether `enable_mldsa_identity_binding` is active.
+    pub fn set_mldsa_identity_binding_active(&self, active: bool) {
+        self.mldsa_identity_binding_active
+            .store(active, Ordering::Relaxed);
+    }
+
+    /// X1: whether ML-DSA identity binding chunks are produced, accepted and
+    /// forwarded.
+    pub fn mldsa_identity_binding_active(&self) -> bool {
+        self.mldsa_identity_binding_active.load(Ordering::Relaxed)
+    }
+
+    /// Whether `value` may pass the ML-DSA identity binding gate.
+    fn mldsa_binding_gate(&self, value: &CrdsValue) -> bool {
+        value.mldsa_identity_binding_chunk().is_none() || self.mldsa_identity_binding_active()
+    }
+
+    /// X1: push an encoded ML-DSA identity binding of this node
+    /// (`x1_mldsa_identity::MlDsaIdentityBinding::encode`) as chunk values
+    /// signed by the node identity. Refused (returns 0) while the gate is
+    /// inactive. Returns the number of chunks pushed.
+    pub fn push_mldsa_identity_binding(
+        &self,
+        encoded_binding: &[u8],
+    ) -> Result<usize, x1_mldsa_identity::IdentityError> {
+        if !self.mldsa_identity_binding_active() {
+            return Ok(0);
+        }
+        let self_keypair = self.keypair();
+        let from = self_keypair.pubkey();
+        let chunks = x1_mldsa_identity::chunks::split(encoded_binding, timestamp())?;
+        let num_chunks = chunks.len();
+        for chunk in chunks {
+            let data = CrdsData::MlDsaIdentityBindingChunk(MlDsaIdentityBindingChunk::from_chunk(
+                from, chunk,
+            ));
+            self.push_message(CrdsValue::new(data, &self_keypair));
+        }
+        Ok(num_chunks)
+    }
+
+    /// X1: origins of ML-DSA identity binding chunks inserted since `cursor`.
+    pub fn get_mldsa_identity_binding_origins(&self, cursor: &mut Cursor) -> Vec<Pubkey> {
+        let gossip_crds = self.gossip.crds.read().unwrap();
+        let mut origins: Vec<Pubkey> = gossip_crds
+            .get_entries(cursor)
+            .filter_map(|entry| entry.value.mldsa_identity_binding_chunk())
+            .map(|chunk| chunk.from)
+            .collect();
+        origins.sort_unstable();
+        origins.dedup();
+        origins
+    }
+
+    /// X1: every ML-DSA identity binding chunk held for `origin`.
+    pub fn get_mldsa_identity_binding_chunks(
+        &self,
+        origin: &Pubkey,
+    ) -> Vec<x1_mldsa_identity::chunks::BindingChunk> {
+        let gossip_crds = self.gossip.crds.read().unwrap();
+        (0..x1_mldsa_identity::chunks::MAX_CHUNKS)
+            .filter_map(|index| {
+                let label = CrdsValueLabel::MlDsaIdentityBindingChunk(index, *origin);
+                gossip_crds.get::<&CrdsValue>(&label)
+            })
+            .filter_map(CrdsValue::mldsa_identity_binding_chunk)
+            .map(MlDsaIdentityBindingChunk::to_chunk)
+            .collect()
+    }
+
     pub fn push_snapshot_hashes(
         &self,
         full: (Slot, Hash),
@@ -1282,7 +1361,12 @@ impl ClusterInfo {
             self.flush_push_queue();
             self.gossip
                 .new_push_messages(&self_id, timestamp(), stakes, |value| {
-                    should_retain_crds_value(value, stakes, GossipFilterDirection::EgressPush)
+                    self.mldsa_binding_gate(value)
+                        && should_retain_crds_value(
+                            value,
+                            stakes,
+                            GossipFilterDirection::EgressPush,
+                        )
                 })
         };
         self.stats
@@ -1313,7 +1397,7 @@ impl ClusterInfo {
             .flat_map(move |(peer, msgs): (SocketAddr, Vec<usize>)| {
                 let entries = Rc::clone(&entries);
                 let msgs = msgs.into_iter().map(move |k| entries[k].clone());
-                let msgs = split_gossip_messages(PUSH_MESSAGE_MAX_PAYLOAD_SIZE, msgs)
+                let msgs = split_crds_values(PUSH_MESSAGE_MAX_PAYLOAD_SIZE, msgs)
                     .map(move |msgs| Protocol::PushMessage(self_id, msgs));
                 repeat(peer).zip(msgs)
             })
@@ -1677,11 +1761,12 @@ impl ClusterInfo {
                 output_size_limit,
                 now,
                 |value| {
-                    should_retain_crds_value(
-                        value,
-                        stakes,
-                        GossipFilterDirection::EgressPullResponse,
-                    )
+                    self.mldsa_binding_gate(value)
+                        && should_retain_crds_value(
+                            value,
+                            stakes,
+                            GossipFilterDirection::EgressPullResponse,
+                        )
                 },
                 &self.stats,
             )
@@ -1710,7 +1795,7 @@ impl ClusterInfo {
             .zip(pull_responses)
             .flat_map(|(PullRequest { addr, .. }, values)| {
                 num_crds_values += values.len();
-                split_gossip_messages(PULL_RESPONSE_MAX_PAYLOAD_SIZE, values).map(move |values| {
+                split_crds_values(PULL_RESPONSE_MAX_PAYLOAD_SIZE, values).map(move |values| {
                     let score = values.iter().map(get_score).max().unwrap_or_default();
                     (score, (addr, values))
                 })
@@ -2108,6 +2193,7 @@ impl ClusterInfo {
             packet: PacketRef,
             stakes: &HashMap<Pubkey, u64>,
             stats: &GossipStats,
+            mldsa_identity_binding_active: bool,
         ) -> Option<(SocketAddr, Protocol)> {
             let mut protocol: Protocol =
                 stats.record_received_packet(packet.deserialize_slice::<Protocol, _>(..))?;
@@ -2116,7 +2202,7 @@ impl ClusterInfo {
                 &mut protocol
             {
                 values.retain(|value| {
-                    should_retain_crds_value(value, stakes, GossipFilterDirection::Ingress)
+                    retain_ingress_value(value, stakes, mldsa_identity_binding_active)
                 });
                 if values.is_empty() {
                     return None;
@@ -2130,19 +2216,24 @@ impl ClusterInfo {
         let stakes = epoch_specs
             .map(|es| es.current_epoch_staked_nodes())
             .unwrap_or_default();
+        let mldsa_binding_active = self.mldsa_identity_binding_active();
         let packets_verified: Vec<_> = {
             let _st = ScopedTimer::from(&self.stats.verify_gossip_packets_time);
             thread_pool.install(|| {
                 if packet_buf.len() == 1 {
                     packet_buf[0]
                         .par_iter()
-                        .filter_map(|packet| verify_packet(packet, &stakes, &self.stats))
+                        .filter_map(|packet| {
+                            verify_packet(packet, &stakes, &self.stats, mldsa_binding_active)
+                        })
                         .collect()
                 } else {
                     packet_buf
                         .par_iter()
                         .flatten()
-                        .filter_map(|packet| verify_packet(packet, &stakes, &self.stats))
+                        .filter_map(|packet| {
+                            verify_packet(packet, &stakes, &self.stats, mldsa_binding_active)
+                        })
                         .collect()
                 }
             })
@@ -2384,6 +2475,18 @@ pub struct NodeConfig {
     pub num_tvu_retransmit_sockets: NonZeroUsize,
     /// The number of QUIC tpu endpoints
     pub num_quic_endpoints: NonZeroUsize,
+}
+
+/// Ingress filter for received gossip values: X1 ML-DSA identity binding
+/// chunks only while `enable_mldsa_identity_binding` is active, then the
+/// usual per-type rules.
+fn retain_ingress_value(
+    value: &CrdsValue,
+    stakes: &HashMap<Pubkey, u64>,
+    mldsa_identity_binding_active: bool,
+) -> bool {
+    (mldsa_identity_binding_active || value.mldsa_identity_binding_chunk().is_none())
+        && should_retain_crds_value(value, stakes, GossipFilterDirection::Ingress)
 }
 
 pub fn push_messages_to_peer_for_tests(
@@ -3793,6 +3896,260 @@ mod tests {
         if let Protocol::PushMessage(_, ref values) = msg {
             // Reject ContactInfo with invalid shred version and EpochSlot with no associated ContactInfo in the table
             assert_eq!(values.len(), 2);
+        }
+    }
+}
+
+#[cfg(test)]
+mod mldsa_identity_tests {
+    use {
+        super::*,
+        crate::{
+            crds_data::MlDsaIdentityBindingChunk,
+            protocol::{PUSH_MESSAGE_MAX_PAYLOAD_SIZE, split_crds_values, split_gossip_messages},
+        },
+        solana_packet::PACKET_DATA_SIZE,
+        x1_mldsa_identity::{
+            Level, MlDsaIdentityBinding, MlDsaIdentityKeypair,
+            chunks::{self, MAX_CHUNK_BYTES},
+        },
+    };
+
+    fn new_cluster_info(keypair: Arc<Keypair>) -> ClusterInfo {
+        let contact_info = ContactInfo::new_localhost(&keypair.pubkey(), timestamp());
+        ClusterInfo::new(contact_info, keypair, SocketAddrSpace::Unspecified)
+    }
+
+    fn key(level: Level, seed: u8) -> MlDsaIdentityKeypair {
+        MlDsaIdentityKeypair::from_seed(level, &[seed; 32]).unwrap()
+    }
+
+    fn chunk_values(signer: &Keypair, encoded: &[u8]) -> Vec<CrdsValue> {
+        chunks::split(encoded, timestamp())
+            .unwrap()
+            .into_iter()
+            .map(|c| {
+                let data = CrdsData::MlDsaIdentityBindingChunk(
+                    MlDsaIdentityBindingChunk::from_chunk(signer.pubkey(), c),
+                );
+                CrdsValue::new(data, signer)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn chunk_values_fit_one_packet_sanitize_and_verify() {
+        let node = Keypair::new();
+        let rotated = MlDsaIdentityBinding::new_rotation(
+            node.pubkey(),
+            &key(Level::MlDsa87, 2),
+            &key(Level::MlDsa87, 1),
+            7,
+        );
+        let values = chunk_values(&node, &rotated.encode());
+        assert_eq!(values.len(), 12);
+        for value in &values {
+            let size = value.bincode_serialized_size();
+            assert!(size <= PUSH_MESSAGE_MAX_PAYLOAD_SIZE, "{size}");
+            let message = Protocol::PushMessage(node.pubkey(), vec![value.clone()]);
+            let bytes = bincode::serialize(&message).unwrap();
+            assert!(bytes.len() <= PACKET_DATA_SIZE);
+            let back: Protocol = bincode::deserialize(&bytes).unwrap();
+            back.sanitize().unwrap();
+            assert!(back.verify());
+            value.sanitize().unwrap();
+        }
+        // A full chunk is 1,150 bytes.
+        assert_eq!(values[0].bincode_serialized_size(), 1150);
+        assert_eq!(
+            values[0]
+                .mldsa_identity_binding_chunk()
+                .unwrap()
+                .bytes
+                .len(),
+            MAX_CHUNK_BYTES
+        );
+        assert_eq!(
+            values[0].label(),
+            CrdsValueLabel::MlDsaIdentityBindingChunk(0, node.pubkey())
+        );
+
+        // Malformed chunks do not sanitize.
+        let good = values[0].mldsa_identity_binding_chunk().unwrap().clone();
+        let bad = |f: &dyn Fn(&mut MlDsaIdentityBindingChunk)| {
+            let mut c = good.clone();
+            f(&mut c);
+            CrdsValue::new(CrdsData::MlDsaIdentityBindingChunk(c), &node)
+                .sanitize()
+                .is_err()
+        };
+        assert!(bad(&|c| c.index = c.num_chunks));
+        assert!(bad(&|c| c.num_chunks = 17));
+        assert!(bad(&|c| c.num_chunks = 0));
+        assert!(bad(&|c| c.bytes.push(0)));
+        assert!(bad(&|c| {
+            c.bytes.pop();
+        }));
+        assert!(bad(&|c| c.wallclock = u64::MAX));
+    }
+
+    #[test]
+    fn split_isolates_chunks_and_is_unchanged_without_them() {
+        let mut rng = rand::rng();
+        let node = Keypair::new();
+        let others: Vec<CrdsValue> = (0..64)
+            .map(|_| CrdsValue::new_rand(&mut rng, Some(&node)))
+            .collect();
+        // Without chunks: exactly split_gossip_messages.
+        let a: Vec<_> = split_crds_values(PUSH_MESSAGE_MAX_PAYLOAD_SIZE, others.clone()).collect();
+        let b: Vec<_> =
+            split_gossip_messages(PUSH_MESSAGE_MAX_PAYLOAD_SIZE, others.clone()).collect();
+        assert_eq!(a, b);
+        // With chunks: every message holding a chunk holds nothing else, and
+        // every value is sent once.
+        let binding = MlDsaIdentityBinding::new(node.pubkey(), &key(Level::MlDsa44, 1), 1);
+        let chunks = chunk_values(&node, &binding.encode());
+        let mut mixed = others.clone();
+        for (i, c) in chunks.iter().enumerate() {
+            mixed.insert(i * 7, c.clone());
+        }
+        let messages: Vec<_> =
+            split_crds_values(PUSH_MESSAGE_MAX_PAYLOAD_SIZE, mixed.clone()).collect();
+        for m in &messages {
+            if m.iter().any(|v| v.mldsa_identity_binding_chunk().is_some()) {
+                assert_eq!(m.len(), 1);
+            }
+            let size: usize = m.iter().map(CrdsValue::bincode_serialized_size).sum();
+            assert!(size <= PUSH_MESSAGE_MAX_PAYLOAD_SIZE);
+        }
+        assert_eq!(messages.iter().map(Vec::len).sum::<usize>(), mixed.len());
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|m| m.len() == 1 && m[0].mldsa_identity_binding_chunk().is_some())
+                .count(),
+            chunks.len()
+        );
+    }
+
+    /// Why chunks travel alone: a node that does not know the variant (a
+    /// v4.1 node has CrdsData tags 0..=13; the chunk is tag 14) fails to
+    /// decode the whole packet, so any value sharing the packet would be
+    /// lost with it.
+    #[test]
+    fn unknown_variant_drops_the_whole_packet() {
+        let node = Keypair::new();
+        let binding = MlDsaIdentityBinding::new(node.pubkey(), &key(Level::MlDsa44, 1), 1);
+        let chunk = chunk_values(&node, &binding.encode()).remove(3);
+        let other = CrdsValue::new(
+            CrdsData::ContactInfo(ContactInfo::new_localhost(&node.pubkey(), timestamp())),
+            &node,
+        );
+        let message = Protocol::PushMessage(node.pubkey(), vec![chunk, other]);
+        let mut bytes = bincode::serialize(&message).unwrap();
+        bincode::deserialize::<Protocol>(&bytes).unwrap();
+        // Protocol tag (4) + origin (32) + vec length (8) + signature (64),
+        // then the CrdsData tag of the chunk.
+        let tag = 4 + 32 + 8 + 64;
+        assert_eq!(bytes[tag..tag + 4], 14u32.to_le_bytes());
+        // A v4.1 node sees an unknown tag: the whole message fails to decode.
+        bytes[tag..tag + 4].copy_from_slice(&99u32.to_le_bytes());
+        assert!(bincode::deserialize::<Protocol>(&bytes).is_err());
+    }
+
+    /// Why the binding is not a ContactInfo extension: a v4.1 node keeps only
+    /// the TLV extensions it knows when it decodes a ContactInfo, so the
+    /// bytes it relays differ from the bytes the origin signed.
+    #[test]
+    fn unknown_contact_info_extension_is_dropped_on_relay() {
+        let node = ContactInfo::new_localhost(&Pubkey::new_unique(), timestamp());
+        let bytes = bincode::serialize(&node).unwrap();
+        assert_eq!(*bytes.last().unwrap(), 0, "empty extensions vector");
+        let mut with_extension = bytes[..bytes.len() - 1].to_vec();
+        // One TLV record: type 200, 2 bytes.
+        with_extension.extend_from_slice(&[1, 200, 2, 0xaa, 0xbb]);
+        let decoded: ContactInfo = bincode::deserialize(&with_extension).unwrap();
+        let relayed = bincode::serialize(&decoded).unwrap();
+        assert_eq!(relayed, bytes);
+        assert_ne!(relayed, with_extension);
+    }
+
+    #[test]
+    fn gate_controls_produce_accept_forward() {
+        let node = Arc::new(Keypair::new());
+        let cluster_info = new_cluster_info(node.clone());
+        let encoded = MlDsaIdentityBinding::new(node.pubkey(), &key(Level::MlDsa87, 1), 1).encode();
+        let peer = Keypair::new();
+        let peer_chunk = chunk_values(&peer, &encoded).remove(0);
+        let mut rng = rand::rng();
+        let other = CrdsValue::new_rand(&mut rng, Some(&peer));
+        let stakes = HashMap::new();
+
+        // Gate inactive (the default).
+        assert!(!cluster_info.mldsa_identity_binding_active());
+        assert_eq!(cluster_info.push_mldsa_identity_binding(&encoded), Ok(0));
+        cluster_info.flush_push_queue();
+        assert!(
+            cluster_info
+                .get_mldsa_identity_binding_origins(&mut Cursor::default())
+                .is_empty()
+        );
+        assert!(!retain_ingress_value(&peer_chunk, &stakes, false));
+        assert!(!cluster_info.mldsa_binding_gate(&peer_chunk));
+        assert_eq!(
+            retain_ingress_value(&other, &stakes, false),
+            should_retain_crds_value(&other, &stakes, GossipFilterDirection::Ingress)
+        );
+        assert!(cluster_info.mldsa_binding_gate(&other));
+
+        // Gate active.
+        cluster_info.set_mldsa_identity_binding_active(true);
+        assert_eq!(cluster_info.push_mldsa_identity_binding(&encoded), Ok(8));
+        cluster_info.flush_push_queue();
+        assert_eq!(
+            cluster_info.get_mldsa_identity_binding_origins(&mut Cursor::default()),
+            vec![node.pubkey()]
+        );
+        let held = cluster_info.get_mldsa_identity_binding_chunks(&node.pubkey());
+        assert_eq!(held.len(), 8);
+        assert_eq!(chunks::assemble(&held).unwrap(), encoded);
+        assert!(retain_ingress_value(&peer_chunk, &stakes, true));
+        assert!(cluster_info.mldsa_binding_gate(&peer_chunk));
+        // Oversized bindings are refused.
+        assert!(
+            cluster_info
+                .push_mldsa_identity_binding(&vec![0; chunks::MAX_ENCODED_BINDING_SIZE + 1])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn chunks_are_staked_only_once_the_cluster_is_staked() {
+        let peer = Keypair::new();
+        let encoded = MlDsaIdentityBinding::new(peer.pubkey(), &key(Level::MlDsa44, 1), 1).encode();
+        let chunk = chunk_values(&peer, &encoded).remove(0);
+        let mut stakes: HashMap<Pubkey, u64> = (0..600)
+            .map(|_| {
+                (
+                    Pubkey::new_unique(),
+                    10 * solana_native_token::LAMPORTS_PER_SOL,
+                )
+            })
+            .collect();
+        for direction in [
+            GossipFilterDirection::Ingress,
+            GossipFilterDirection::EgressPush,
+            GossipFilterDirection::EgressPullResponse,
+        ] {
+            assert!(!should_retain_crds_value(&chunk, &stakes, direction));
+        }
+        stakes.insert(peer.pubkey(), 10 * solana_native_token::LAMPORTS_PER_SOL);
+        for direction in [
+            GossipFilterDirection::Ingress,
+            GossipFilterDirection::EgressPush,
+            GossipFilterDirection::EgressPullResponse,
+        ] {
+            assert!(should_retain_crds_value(&chunk, &stakes, direction));
         }
     }
 }

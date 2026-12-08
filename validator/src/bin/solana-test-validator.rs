@@ -493,6 +493,16 @@ fn main() {
         })
         .deactivate_features(&features_to_deactivate);
 
+    if let Some(path) = matches.value_of("mldsa_identity") {
+        match solana_core::mldsa_identity_service::load_identity_key(Path::new(path)) {
+            Ok(key) => genesis.mldsa_identity = Some(key),
+            Err(e) => {
+                println!("Error: {e}");
+                exit(1);
+            }
+        }
+    }
+
     genesis.rpc_config(JsonRpcConfig {
         enable_rpc_transaction_history: true,
         enable_extended_tx_metadata_storage: true,
