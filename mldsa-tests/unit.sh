@@ -11,7 +11,12 @@
 # it is an accepted ENOMEM case (failed with ENOMEM in the parallel run and
 # passed, or failed with ENOMEM again, in the 1-thread re-run); a log without
 # a `test result:` line, a compile error or a test binary that did not exit
-# normally fails. The stable workspace rustfmt check is reported but not
+# normally fails, with one exception: the solana-unified-scheduler-pool lib
+# test binary has a known upstream hang (a checkpoint-ordering race in its
+# sleepless_testing tests, 1 ms cleaner interval and timeout; it hangs at
+# v4.1-based 9dab8a22b5 too). A watchdog kills that binary only, after
+# USP_TIMEOUT seconds (default 600), and the same binary is re-run once; the
+# hang is accepted only if the re-run passes. The stable workspace rustfmt check is reported but not
 # counted (rustfmt.toml needs nightly); with nightly installed it counts.
 set -uo pipefail
 . "$(dirname "$0")/lib/common.sh"
@@ -49,6 +54,23 @@ nocore=(); for p in $PKGS; do [ "$p" = solana-core ] || nocore+=(-p "$p"); done
 corefeat=(); [[ ",$feats," == *",solana-core/agave-unstable-api,"* ]] && corefeat=(--features solana-core/agave-unstable-api)
 nocorefeat=(); f2=$(echo "$feats" | tr ',' '\n' | grep -v '^solana-core/' | paste -sd, -); [ -n "$f2" ] && nocorefeat=(--features "$f2")
 
+# Kill a solana-unified-scheduler-pool lib test binary that runs longer than
+# USP_TIMEOUT seconds (known upstream hang, see the header); record it.
+usp_watchdog() {
+  local p e exe
+  while sleep 15; do
+    for p in $(pgrep -f "/deps/solana_unified_scheduler_pool-[0-9a-f]+ "); do
+      exe=$(readlink "/proc/$p/exe" 2>/dev/null) || continue
+      case $exe in */deps/solana_unified_scheduler_pool-*) ;; *) continue ;; esac
+      e=$(ps -o etimes= -p "$p" 2>/dev/null | tr -d ' ')
+      if [ -n "$e" ] && [ "$e" -gt "${USP_TIMEOUT:-600}" ]; then
+        echo "$p $exe ${e}s $(grep -o 'test [a-z_:]* has been running for over 60 seconds' "$OUT/test.log" | awk '{print $2}' | tr '\n' ' ')" >> "$OUT/usp-watchdog.txt"
+        kill "$p"
+      fi
+    done
+  done
+}
+
 run_tests() {
   # Build exactly what is run (same packages, features and targets), so the
   # runs never recompile with another feature set.
@@ -60,8 +82,18 @@ run_tests() {
   cargo_locked cargo test --locked -p solana-core "${corefeat[@]}" --lib --bins $CORE_TESTS --test snapshots --no-run >> "$OUT/build.log" 2>&1
   rc=$?; log "build (solana-core) exit $rc"; [ $rc -eq 0 ] || fail "test build (solana-core)"
   log "run tests (all but solana-core tests/snapshots.rs), 4 threads"
+  rm -f "$OUT/usp-watchdog.txt" "$OUT/usp-rerun.log" "$OUT/usp-rerun-exit.txt"
+  usp_watchdog &
+  local wd=$!
   cargo_locked cargo test --locked "${nocore[@]}" "${nocorefeat[@]}" --lib --bins --tests --no-fail-fast -- --test-threads=4 > "$OUT/test.log" 2>&1
   rc=$?; log "test exit $rc"; echo "test.log $rc" >> "$OUT/exit-codes.txt"
+  kill "$wd" 2>/dev/null; wait "$wd" 2>/dev/null
+  if [ -s "$OUT/usp-watchdog.txt" ]; then
+    local bin; bin=$(awk '{print $2}' "$OUT/usp-watchdog.txt" | head -1)
+    log "scheduler-pool test binary killed after ${USP_TIMEOUT:-600} s (known upstream hang); re-running it once"
+    (cd unified-scheduler-pool && timeout "${USP_TIMEOUT:-600}" "$bin" --test-threads=4) > "$OUT/usp-rerun.log" 2>&1
+    rc=$?; log "scheduler-pool re-run exit $rc"; echo "$rc" > "$OUT/usp-rerun-exit.txt"
+  fi
   # shellcheck disable=SC2086
   cargo_locked cargo test --locked -p solana-core "${corefeat[@]}" --lib --bins $CORE_TESTS --no-fail-fast -- --test-threads=4 > "$OUT/test-core.log" 2>&1
   rc=$?; log "core test exit $rc"; echo "test-core.log $rc" >> "$OUT/exit-codes.txt"

@@ -25,6 +25,13 @@ Also a failure (nothing is assumed to have run):
 * a run that exited non-zero although it reported no failing test, or whose
   failures are not all accepted ENOMEM cases (EXIT).
 
+Known upstream hang: the solana-unified-scheduler-pool lib test binary can
+deadlock (checkpoint-ordering race in its sleepless_testing tests). unit.sh's
+watchdog kills that binary only (usp-watchdog.txt) and re-runs it once
+(usp-rerun.log, usp-rerun-exit.txt). The kill is accepted (KNOWN-OK HANG) only
+if the re-run exits 0 with `test result: ok`; the crate is then counted from
+the re-run. A kill whose re-run did not pass fails (USP-HANG).
+
 Exit status: 1 if anything failed, 0 otherwise.
 """
 import collections, json, os, re, sys
@@ -159,6 +166,23 @@ if rerun_passed:
             v[0] += k; v[1] -= k
             remaining -= k
 
+# The watchdog-killed scheduler-pool binary (see the docstring).
+usp_hang = None
+p = os.path.join(d, "usp-watchdog.txt")
+if os.path.exists(p) and open(p, errors="replace").read().strip():
+    watchdog = open(p, errors="replace").read().strip()
+    rr = os.path.join(d, "usp-rerun.log")
+    rx = os.path.join(d, "usp-rerun-exit.txt")
+    rerun_rc = open(rx).read().strip() if os.path.exists(rx) else ""
+    m = RESULT.search(open(rr, errors="replace").read()) if os.path.exists(rr) else None
+    if rerun_rc == "0" and m and m[1] == "ok":
+        usp_hang = dict(watchdog=watchdog, rerun_passed=int(m[2]), rerun_ignored=int(m[4]))
+        res["solana_unified_scheduler_pool"] = [int(m[2]), 0, int(m[4]), 1]
+        crashed = [c for c in crashed if not (c[0] == "test.log" and "solana_unified_scheduler_pool-" in c[1])]
+    else:
+        problems.append(("USP-HANG", f"scheduler-pool test binary killed by the watchdog ({watchdog[:120]}); "
+                                     f"its re-run did not pass (exit {rerun_rc or 'missing'})"))
+
 tot = [sum(v[i] for v in res.values()) for i in range(3)]
 for c, v in res.items():
     print(f"{c:40} pass {v[0]:5} fail {v[1]:3} ign {v[2]:3} bins {v[3]}")
@@ -181,9 +205,13 @@ for name, rc in exit_codes.items():
     if os.path.exists(p):
         log_failed = {m[1] for m in (FAIL.match(l.rstrip("\n")) for l in open(p, errors="replace")) if m}
     if not log_failed:
-        problems.append(("EXIT", f"{name}: exit status {rc} but no failing test reported"))
+        if not (name == "test.log" and usp_hang):
+            problems.append(("EXIT", f"{name}: exit status {rc} but no failing test reported"))
     elif not log_failed <= accepted:
         problems.append(("EXIT", f"{name}: exit status {rc}; not accepted: {' '.join(sorted(log_failed - accepted))[:200]}"))
+if usp_hang:
+    print("KNOWN-OK HANG solana-unified-scheduler-pool lib tests killed by the watchdog, passed on the re-run:",
+          usp_hang["watchdog"])
 for n, l in crashed:
     print("CRASHED", n, l)
 for kind, detail in problems:
@@ -191,7 +219,7 @@ for kind, detail in problems:
 bad = bool(failed or crashed or problems or tot[1] > len(known_ok_enomem))
 json.dump(dict(crates=res, total=tot, bins=bins, failed=sorted(failed), flaky=flaky, crashed=crashed,
                problems=problems, exit_codes=exit_codes,
-               rerun_passed=rerun_passed, known_ok_enomem=known_ok_enomem, ok=not bad),
+               rerun_passed=rerun_passed, known_ok_enomem=known_ok_enomem, usp_hang=usp_hang, ok=not bad),
           open(os.path.join(d, "unit.json"), "w"), indent=1)
 print("RESULT", "FAIL" if bad else "OK")
 sys.exit(1 if bad else 0)

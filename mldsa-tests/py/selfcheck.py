@@ -29,9 +29,20 @@ RERUN_OK = RUNNING + "test a::snap ... ok\n" + "test result: ok. 1 passed; 0 fai
 RERUN_FAIL = RUNNING + "test a::snap ... FAILED\n" + "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1 filtered out\n"
 
 ALL_PASS = RUNNING + "test a::ok ... ok\ntest a::b ... ok\n" + OK
+USP_RUNNING = ("     Running unittests src/lib.rs (target/debug/deps/solana_unified_scheduler_pool-0123456789abcdef)\n"
+               "running 30 tests\ntest tests::x ... ok\n")
+USP_HUNG = (USP_RUNNING + "test tests::test_scheduler_active_after_stale has been running for over 60 seconds\n"
+            "error: test failed, to rerun pass `-p solana-unified-scheduler-pool --lib`\n\nCaused by:\n"
+            "  process didn't exit successfully: `target/debug/deps/solana_unified_scheduler_pool-0123456789abcdef "
+            "--test-threads=4` (signal: 15, SIGTERM: termination signal)\n")
+USP_WATCHDOG = ("1234 target/debug/deps/solana_unified_scheduler_pool-0123456789abcdef 615s "
+                "tests::test_scheduler_active_after_stale\n")
+USP_RERUN_OK = USP_RUNNING + "test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"
+USP_RERUN_FAIL = USP_RUNNING + "test result: FAILED. 29 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n"
 UNIT_CASES = [
     # (name, test.log or None (missing), rerun.log or None, exit status of the
-    #  test.log run or None (no exit-codes.txt), expected parse_unit exit)
+    #  test.log run or None (no exit-codes.txt), expected parse_unit exit
+    #  [, other files of the unit dir])
     ("all pass", ALL_PASS, None, 0, 0),
     ("ENOMEM, passes on re-run (known-OK)", parallel_failure(ENOMEM), RERUN_OK, 101, 0),
     ("ENOMEM, fails on re-run with ENOMEM again (known-OK)", parallel_failure(ENOMEM),
@@ -57,6 +68,18 @@ UNIT_CASES = [
     ("all pass, but the run exited non-zero", ALL_PASS, None, 101, 1),
     ("all pass, no exit status recorded", ALL_PASS, None, None, 1),
     ("log missing", None, None, 0, 1),
+    # Known upstream scheduler-pool hang: watchdog kill + one re-run of the binary.
+    ("scheduler-pool hang killed, passes on re-run (known-OK)", ALL_PASS + USP_HUNG, None, 101, 0,
+     {"usp-watchdog.txt": USP_WATCHDOG, "usp-rerun.log": USP_RERUN_OK, "usp-rerun-exit.txt": "0\n"}),
+    ("scheduler-pool hang killed, re-run fails", ALL_PASS + USP_HUNG, None, 101, 1,
+     {"usp-watchdog.txt": USP_WATCHDOG, "usp-rerun.log": USP_RERUN_FAIL, "usp-rerun-exit.txt": "101\n"}),
+    ("scheduler-pool hang killed, re-run hangs too", ALL_PASS + USP_HUNG, None, 101, 1,
+     {"usp-watchdog.txt": USP_WATCHDOG, "usp-rerun.log": USP_RUNNING, "usp-rerun-exit.txt": "124\n"}),
+    ("scheduler-pool binary killed, no watchdog record", ALL_PASS + USP_HUNG, None, 101, 1),
+    ("scheduler-pool hang accepted, another binary crashed", ALL_PASS + USP_HUNG
+     + "Caused by:\n  process didn't exit successfully: `demo-0123` (signal: 11, SIGSEGV: invalid memory reference)\n",
+     None, 101, 1,
+     {"usp-watchdog.txt": USP_WATCHDOG, "usp-rerun.log": USP_RERUN_OK, "usp-rerun-exit.txt": "0\n"}),
 ]
 
 
@@ -66,8 +89,10 @@ def run(cmd):
 
 def unit_cases():
     bad = 0
-    for name, log, rerun, rc, want in UNIT_CASES:
+    for name, log, rerun, rc, want, *extra in UNIT_CASES:
         with tempfile.TemporaryDirectory() as d:
+            for fname, content in (extra[0] if extra else {}).items():
+                open(os.path.join(d, fname), "w").write(content)
             if log is not None:
                 open(os.path.join(d, "test.log"), "w").write(log)
             if rerun is not None:

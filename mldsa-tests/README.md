@@ -44,7 +44,7 @@ mldsa-tests/run.sh clippy    # clippy -D warnings: workspace crates (--lib --bin
 mldsa-tests/run.sh js        # tools/mldsa-js: npm test
 mldsa-tests/run.sh fmt       # rustfmt check
 mldsa-tests/run.sh build     # release builds for the e2e
-mldsa-tests/run.sh e2e       # all twelve validator runs, then analyze
+mldsa-tests/run.sh e2e       # all fifteen validator runs, then analyze
 mldsa-tests/run.sh e2e on tx8k-off   # selected runs only
 mldsa-tests/run.sh selfcheck # the result judges report failures (no cargo, no validator)
 mldsa-tests/run.sh all
@@ -56,7 +56,8 @@ rely on it:
 * `unit` / `clippy` / `js` / `fmt`: non-zero if any cargo or npm step failed. Unit
   test failures are judged by `py/parse_unit.py`; the only accepted failures are
   tests that failed with `ENOMEM` in the 4-thread run and, when re-run alone,
-  passed or failed with `ENOMEM` again (see Known-OK failures). A test that fails in parallel for any other
+  passed or failed with `ENOMEM` again, and a scheduler-pool test hang that passes on
+  its one re-run (see Known-OK failures). A test that fails in parallel for any other
   reason fails the run even if it passes on the re-run (reported as FLAKY). The test
   step builds exactly what it runs and records each cargo test run's exit status
   (`unit/exit-codes.txt`); a run that exited non-zero fails unless all its failures
@@ -108,10 +109,13 @@ SBPF v3 upgradeable at `7cj8…uBi3`) loaded at genesis.
 | `register-mldsa87-off` | `enable_mldsa_87` | Register of a level-87 key rejected (level gate on Register); -44 unaffected |
 | `identity-on` | – (started with `--mldsa-identity`, key from `mldsa-cli identity-keygen`) | an Ed25519 keypair file as `--mldsa-identity` stops the validator at start-up; the ML-DSA-87 identity key is loaded, its binding is published in gossip, read back, verified and cached (validator log); native-account rows as in `on` |
 | `identity-off` | `enable_mldsa_identity_binding` (started with `--mldsa-identity`) | key loaded and checked, nothing published or accepted; native-account rows as in `on` |
+| `anchor-on` | – (started with `--mldsa-identity`) | the identity anchor is set in the vote account (`mldsa-cli identity-anchor`); replayed, tampered, non-anchored-key and wrong-identity anchors refused; the leader's slots carry the signature FEC set; `agave-ledger-tool verify` replays the ledger from genesis |
+| `anchor-nokey` | – (no `--mldsa-identity`) | anchor set and rotated, replayed rotation refused; no signature sets, and the ledger replay rejects the first unsigned slot after the anchor |
+| `anchor-off` | `enable_mldsa_identity_anchor`, `enable_mldsa_slot_signatures` (started with `--mldsa-identity`) | the anchor instruction is refused (invalid instruction data), no signature sets, the ledger replays |
 
 Each driver marks every step with the expected outcome for the run's gates
 (`pass` = outcome as expected, including expected rejections). Expected counts
-(all passing, at the PR head; 529 in total over twelve runs):
+(all passing, at the PR head; 541 in total over fifteen runs):
 
 | run | accounts | localnet tool | checked rows |
 |---|---|---|---|
@@ -127,6 +131,9 @@ Each driver marks every step with the expected outcome for the run's gates
 | `register-mldsa87-off` | – | 4 | – |
 | `identity-on` | 93 | – | 4 (start-up refusal, key loaded, binding published, binding verified) |
 | `identity-off` | 93 | – | 3 (start-up refusal, key loaded, nothing published) |
+| `anchor-on` | – | – | 4 (anchor set, negatives, signature sets, ledger replay) |
+| `anchor-nokey` | – | – | 5 (anchor set, negatives, rotation, no signature sets, replay rejects) |
+| `anchor-off` | – | – | 3 (anchor refused, no signature sets, ledger replay) |
 
 See `out/e2e-summary.txt` for the exact numbers of a run.
 
@@ -179,6 +186,12 @@ out/
   `ENOMEM` (any other failure, in either run, counts).
 * `solana-core`'s `tests/snapshots.rs` can hang under parallel test threads;
   `unit.sh` runs it on its own with `--test-threads=1`.
+* The `solana-unified-scheduler-pool` lib tests can deadlock under parallel test
+  threads (upstream checkpoint-ordering race in its `sleepless_testing` tests, about
+  1 run in 10 at 4 threads, at this branch's head and before the ML-DSA identity
+  work alike). `unit.sh` kills only that test binary after `USP_TIMEOUT` seconds
+  (default 600) and re-runs the same binary once; `parse_unit.py` accepts the hang
+  only if the re-run passes (KNOWN-OK HANG), and counts the crate from the re-run.
 * `cargo fmt --check` on stable prints warnings for the nightly-only options in
   `rustfmt.toml`; the check is only conclusive with a nightly toolchain.
 * Benches (`--all-targets`) need nightly (`#![feature(test)]`); clippy covers
