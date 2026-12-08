@@ -73,6 +73,14 @@ struct SigVerifierStats {
     total_dropped_on_capacity: usize,
 }
 
+/// Unexpected AWS-LC failures since start-up (`x1_mldsa_verify`), for the
+/// stage datapoint: cumulative, not reset, so operators see every failure
+/// although the log line is rate-limited. Metrics only; the failures
+/// themselves are rejected verifications.
+fn mldsa_unexpected_failures_total() -> i64 {
+    i64::try_from(x1_mldsa_verify::unexpected_failure_count()).unwrap_or(i64::MAX)
+}
+
 impl SigVerifierStats {
     const REPORT_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -174,6 +182,11 @@ impl SigVerifierStats {
             (
                 "total_verify_time_us",
                 self.total_verify_time_us.swap(0, Ordering::Relaxed) as i64,
+                i64
+            ),
+            (
+                "mldsa_unexpected_failures_total",
+                mldsa_unexpected_failures_total(),
                 i64
             ),
         );
@@ -397,6 +410,24 @@ mod tests {
         solana_transaction::versioned::VersionedTransaction,
         test_case::test_case,
     };
+
+    /// The datapoint field reads the AWS-LC counter (cumulative, never reset
+    /// by reporting).
+    #[test]
+    fn test_mldsa_unexpected_failures_total() {
+        let before = mldsa_unexpected_failures_total();
+        assert!(before >= 0);
+        assert_eq!(
+            u64::try_from(before).unwrap(),
+            x1_mldsa_verify::unexpected_failure_count()
+        );
+        let mut stats = SigVerifierStats {
+            total_batches: 1,
+            ..SigVerifierStats::default()
+        };
+        stats.maybe_report_and_reset("test-sigverify-stage");
+        assert_eq!(mldsa_unexpected_failures_total(), before);
+    }
 
     fn test_tx_v1() -> VersionedTransaction {
         let payer = Keypair::new();

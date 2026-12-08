@@ -61,7 +61,9 @@ pub fn init() -> &'static str {
 /// have accepted; any non-zero value needs an operator's attention (see
 /// `docs/mldsa/rollout.md`, "Not gated"). The matching
 /// `x1-mldsa-verify: unexpected AWS-LC failure` log line is rate-limited
-/// (the first 16 failures, then every power of two), this counter is not.
+/// (the first 16 failures, then every power of two), this counter is not;
+/// the validator reports it as `mldsa_unexpected_failures_total` in its
+/// sigverify-stage datapoints.
 pub fn unexpected_failure_count() -> u64 {
     backend::unexpected_failure_count()
 }

@@ -3367,7 +3367,9 @@ fees and block costs as v4.1. These changes take effect as soon as a validator r
   error after start-up rejects the signature and is logged, it never aborts the validator.</li>
 </ul>
 <p><strong><code>x1-mldsa-verify: unexpected AWS-LC failure in &lt;step&gt; (&lt;code&gt;) …</code></strong> (error log; rate-limited to the first 16
-  occurrences, then every power of two; <code>x1_mldsa_verify::unexpected_failure_count()</code> counts all of them). The
+  occurrences, then every power of two). Every failure is counted: the validator reports the count since start-up
+  as the metrics field <code>mldsa_unexpected_failures_total</code> of the sigverify-stage datapoints (<code>tpu-verifier</code>,
+  <code>tpu-vote-verifier</code>; every 2 s while packets arrive), so alert on it being non-zero. The
   node hit a node-local AWS-LC failure (allocation failure or an AWS-LC error code other than "invalid
   signature") and treated a signature as invalid that the rest of the cluster most likely accepted. Its verdict
   can then differ from the cluster's: on the native-account path its replay marks that slot dead, on the
