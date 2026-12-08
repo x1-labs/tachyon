@@ -4,8 +4,9 @@
 # getTransaction capture (json / jsonParsed / base64) of every landed tx.
 #
 # Usage: mldsa-tests/e2e.sh [run ...]
-#   runs: on mldsa87-off tx8k-off accts-off fee-off all-off register-on register-mldsa87-off
-#   (default: all eight). Build first with mldsa-tests/build.sh.
+#   runs: on mldsa87-off tx8k-off accts-off fee-off all-off none tx-v1-only
+#         register-on register-mldsa87-off
+#   (default: all ten). Build first with mldsa-tests/build.sh.
 # Exit status: 0 only if every row of every run passed (summarize_e2e.py) and
 # no validator is left running.
 # Env: see lib/common.sh (X1_MLDSA_E2E_LOCK serializes validators per host).
@@ -17,7 +18,7 @@ if [ -n "$X1_MLDSA_E2E_LOCK" ] && [ -z "${X1_MLDSA_E2E_LOCKED:-}" ]; then
   exec flock "$X1_MLDSA_E2E_LOCK" "$0" "$@"
 fi
 
-RUNS=${*:-"on mldsa87-off tx8k-off accts-off fee-off all-off register-on register-mldsa87-off"}
+RUNS=${*:-"on mldsa87-off tx8k-off accts-off fee-off all-off none tx-v1-only register-on register-mldsa87-off"}
 OUT="$X1_MLDSA_OUT/e2e"
 EXPLORER="$X1_MLDSA_OUT/explorer"
 mkdir -p "$OUT" "$EXPLORER" "$X1_MLDSA_LEDGER_ROOT"
@@ -206,6 +207,26 @@ for RUN in $RUNS; do
       # The precompile scenario is a precompile instruction alone (no program).
       tool alloff-44 "$V0" 44 precompile,legacy-precompile --expect-reject
       tool alloff-87 "$V0" 87 precompile --expect-reject
+      ;;
+    none|tx-v1-only)
+      # none: every gate off (enable_tx_v1, enable_x1_tx_v1_fees and the six
+      # ML-DSA / 8 KB gates), the state this binary ships in.
+      # tx-v1-only: enable_tx_v1 alone (enable_x1_tx_v1_fees and every ML-DSA
+      # gate off): v1 is not accepted without the v1 fee gate.
+      # In both: native ML-DSA and Ed25519 v1 transfers refused, the
+      # precompile refused, Ed25519 legacy transfers work as before. No
+      # genesis programs (they call sol_mldsa_verify, see all-off).
+      V1OFF=(--deactivate-feature "$G_X1_TX_V1_FEES" --deactivate-feature "$G_PRECOMPILE"
+             --deactivate-feature "$G_SYSCALL" --deactivate-feature "$G_FEE_MODEL"
+             --deactivate-feature "$G_ACCOUNTS" --deactivate-feature "$G_MLDSA_87"
+             --deactivate-feature "$G_TX_V1_8K")
+      [ "$RUN" = none ] && V1OFF+=(--deactivate-feature "$G_TX_V1")
+      RUN_PROGS=()
+      start_validator "$RUN" "${V1OFF[@]}" || { status "$RUN validator failed"; stop_validator; RUN_PROGS=("${PROGS[@]}"); continue; }
+      RUN_PROGS=("${PROGS[@]}")
+      accounts "$RUN" "$RUN"
+      tool "$RUN-44" "$V0" 44 precompile,legacy-precompile --expect-reject
+      tool "$RUN-87" "$V0" 87 precompile --expect-reject
       ;;
     register-on)
       start_validator register-on || { status "register-on validator failed"; stop_validator; continue; }

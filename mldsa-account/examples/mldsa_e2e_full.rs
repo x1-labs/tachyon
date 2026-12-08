@@ -923,13 +923,79 @@ fn suite_on(e: &mut E, level: u8, keys: &[MlDsaAccountKeypair], ed2: &Keypair) {
     }
 }
 
+/// Modes `none` (every gate off: the state this binary ships in) and
+/// `tx-v1-only` (`enable_tx_v1` alone, without `enable_x1_tx_v1_fees` or any
+/// ML-DSA gate). In both, v1 transactions are not accepted: native ML-DSA
+/// transfers and Ed25519 v1 transfers are refused and never land, while
+/// Ed25519 legacy transfers work and cost what they cost without this
+/// release. The ML-DSA accounts are funded by faucet airdrops (legacy).
+fn suite_v1_off(e: &mut E, keys_dir: &str, funder: &Keypair, ed2: &Keypair) {
+    let mode = e.mode.clone();
+    let what = if mode == "none" {
+        "every gate OFF"
+    } else {
+        "enable_tx_v1 only (no v1 fee gate)"
+    };
+    for level in LEVELS {
+        let k = new_key(keys_dir, &format!("{mode}-{level}-k1"), level);
+        e.fund_ed(&k.address(), XNT);
+        e.row(
+            &format!("J0-{level}"),
+            &format!("{what}: ML-DSA-{level} address funded by airdrop (legacy)"),
+            "1 XNT",
+            e.bal(&k.address()) == XNT,
+            json!({"address": short(&k.address())}),
+        );
+        let tx = e.build(&Who::Ml(&k), &ed2.pubkey(), 1_000_000, false);
+        e.rejected(
+            &format!("J1-{level}"),
+            &format!("{what}: native ML-DSA-{level} transfer (v1)"),
+            &tx,
+            &[k.address(), ed2.pubkey()],
+            None,
+        );
+    }
+    let tx = e.build(&Who::Ed(ed2), &funder.pubkey(), 1_000_000, false);
+    e.rejected(
+        "J2",
+        &format!("{what}: Ed25519 v1 transfer"),
+        &tx,
+        &[ed2.pubkey(), funder.pubkey()],
+        Some("version is unsupported"),
+    );
+    let (ok, fee) = e.transfer(
+        "J3",
+        &format!("{what}: Ed25519 legacy transfer"),
+        &Who::Ed(ed2),
+        &funder.pubkey(),
+        1_000_000,
+        true,
+    );
+    e.row(
+        "J3f",
+        &format!("{what}: Ed25519 legacy transfer fee"),
+        "1,500 lamports (system program 150 CU x 10), as without this release",
+        ok && fee == 1_500,
+        json!({"fee": fee}),
+    );
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let url = arg(&args, "--url");
     let mode = arg(&args, "--mode");
     assert!(
-        ["on", "mldsa87-off", "tx8k-off", "accts-off", "all-off"].contains(&mode.as_str()),
-        "--mode on|mldsa87-off|tx8k-off|accts-off|all-off"
+        [
+            "on",
+            "mldsa87-off",
+            "tx8k-off",
+            "accts-off",
+            "all-off",
+            "none",
+            "tx-v1-only"
+        ]
+        .contains(&mode.as_str()),
+        "--mode on|mldsa87-off|tx8k-off|accts-off|all-off|none|tx-v1-only"
     );
     let keys_dir = arg(&args, "--keys-dir");
     std::fs::create_dir_all(&keys_dir).unwrap();
@@ -958,6 +1024,17 @@ fn main() {
         e.bal(&funder.pubkey()) == 100 * XNT && e.bal(&ed2.pubkey()) == 10 * XNT,
         json!({"funder": short(&funder.pubkey()), "ed2": short(&ed2.pubkey())}),
     );
+    if mode == "none" || mode == "tx-v1-only" {
+        suite_v1_off(&mut e, &keys_dir, &funder, &ed2);
+        println!("SUMMARY mode={} pass={} fail={}", e.mode, e.pass, e.fail);
+        writeln!(
+            e.out,
+            "{}",
+            json!({"summary": true, "mode": e.mode, "pass": e.pass, "fail": e.fail})
+        )
+        .unwrap();
+        return;
+    }
     let mut by_level: HashMap<u8, Vec<MlDsaAccountKeypair>> = HashMap::new();
     for level in LEVELS {
         let keys = setup_level(&mut e, &keys_dir, level, &funder);
