@@ -5,18 +5,19 @@ PR #71, on which code, with which gate setup, and what came out. All runs are lo
 supported validator architecture.
 
 **Code under test.** Everything below except the JS SDK and the differential tests ran on the code of
-`0229c1f5be` (2026-12-08, R6: anchored keys effective one block after the change, `--mldsa-identity-next`,
-[`IDENTITY-KEYS.md`](IDENTITY-KEYS.md) §6a). The runs used the working tree before it was split into commits; the
-last of those commits applies CI's pinned nightly rustfmt, formatting only. The JS SDK and differential results are
+`4f1fdcd811` (2026-12-08, R7: primary vote account pinned to the first anchored one, identity change and close of
+an anchored vote account need the anchored key, replay recomputes the signed root from the FEC-set chain, anchor
+message bound to the genesis hash; [`IDENTITY-KEYS.md`](IDENTITY-KEYS.md)). The runs used the working tree before it
+was split into commits (same code). The JS SDK and differential results are
 from code head `80f2ecdf2e`; neither the SDK nor the verifier changed since.
 
 ## Summary
 
 | what | result |
 |---|---|
-| localnet e2e gate matrix (`run.sh e2e`) | **543 / 543 rows pass** over 15 validator runs (12 earlier runs + `anchor-on`, `anchor-nokey`, `anchor-off`, each ending with a ledger replay from genesis; one-block anchor activation and a rotation with both keys asserted), 0 validators left running |
-| three-node local cluster (`local-cluster/tests/mldsa_slot_signatures.rs`) | gate on and gate off: pass; an anchor set mid-epoch is enforced from the next block (see below) |
-| Rust unit tests (`run.sh unit`, 29 workspace crates + the localnet tool build) | **3,605 pass, 0 fail, 21 ignored**; 7 `solana-runtime` snapshot tests failed with `ENOMEM` in the 4-thread run and passed alone at 1 thread (accepted, see below); the scheduler-pool tests did not hang in this run (known upstream hang, see below) |
+| localnet e2e gate matrix (`run.sh e2e`) | **545 / 545 rows pass** over 15 validator runs (12 earlier runs + `anchor-on`, `anchor-nokey`, `anchor-off`, each ending with a ledger replay from genesis; one-block anchor activation, a rotation with both keys that keeps the anchored slot, and identity change / close refused without the anchored key asserted), 0 validators left running |
+| three-node local cluster (`local-cluster/tests/mldsa_slot_signatures.rs`) | gate on and gate off: pass; an anchor set mid-epoch is enforced from the next block; an anchored vote account's identity change is refused without the ML-DSA signature (see below) |
+| Rust unit tests (`run.sh unit`, 29 workspace crates + the localnet tool build) | **3,612 pass, 0 fail, 21 ignored**; 9 `solana-runtime` snapshot tests failed with `ENOMEM` in the 4-thread run, 7 passed in the 1-thread re-run and 2 when run alone afterwards (accepted, see below); the scheduler-pool tests did not hang in this run (known upstream hang, see below) |
 | JavaScript SDK (`run.sh js`, `tools/mldsa-js`) | **29 / 29** |
 | differential AWS-LC vs RustCrypto (`ci/test-mldsa-differential.sh`) | x86_64 dispatched SIMD path: 11 unit + 7 differential pass; portable C path (SIMD masked): 11 + 7 pass; optional extra check, aarch64 under qemu-user: 11 + 6 pass. ACVP 45, Wycheproof 631, tampered 13,112 inputs agree |
 | clippy (`run.sh clippy`, repository flags) | clean |
@@ -46,10 +47,10 @@ including expected rejections. The active gates of every run were read back from
 | 10 | `register-mldsa87-off` | `enable_mldsa_87` | – | 4 | – | 4 | Register of a level-87 key refused; -44 unaffected |
 | 11 | `identity-on` | – (`--mldsa-identity <ML-DSA-87 key>`) | 93 | – | 4 | 97 | an Ed25519 keypair file given as `--mldsa-identity` stops the validator at start-up; the ML-DSA-87 key is loaded (short form logged); the binding is published in gossip (7,262 B, 8 chunks), read back, assembled, verified with AWS-LC and cached, nothing refused; every native-account row as in `on` |
 | 12 | `identity-off` | `enable_mldsa_identity_binding` (`--mldsa-identity` given) | 93 | – | 3 | 96 | key loaded and checked, but nothing published or accepted; every native-account row as in `on` |
-| 13 | `anchor-on` | – (`--mldsa-identity K1 --mldsa-identity-next K2`, ML-DSA-87) | – | – | 6 | 6 | the identity anchor is set in the vote account (7,667-byte transaction, fee 440,630 lamports, level 87, sequence 1); a replayed set, a tampered signature, a non-anchored key and a wrong node identity are refused, record unchanged; rotation K1 -> K2 (sequence 2), its replay refused; the leader's slots carry the signature FEC set (64 shreds) and switch to K2 in the block right after the rotation's block (rotation in slot 38, first K2 slot 39); `agave-ledger-tool verify` replays the ledger from genesis with every block valid |
-| 14 | `anchor-nokey` | – (no `--mldsa-identity`) | – | – | 5 | 5 | anchor set and rotated (sequence 2), replayed rotation refused, no signature sets; the ledger replay accepts every slot up to the anchor's block (36) and rejects exactly the next one (37: "slot leader has an ML-DSA identity anchor but the slot has no signature"): one-block activation |
+| 13 | `anchor-on` | – (`--mldsa-identity K1 --mldsa-identity-next K2`, ML-DSA-87) | – | – | 7 | 7 | the identity anchor is set in the vote account in slot 36 (7,699-byte transaction, fee 440,950 lamports, level 87, sequence 1); a replayed set, a tampered signature, a non-anchored key and a wrong node identity are refused, record unchanged; rotation K1 -> K2 (sequence 2, anchored slot still 36), its replay refused; `UpdateValidatorIdentity` without the ML-DSA signature, with the rotated-away key K1 and tampered, and a full withdraw without it, are refused (missing signature) with the record unchanged, and the identity change signed by K2 simulates clean; the leader's slots carry the signature FEC set (64 shreds) and switch to K2 in the block right after the rotation's block (rotation in slot 38, first K2 slot 39); `agave-ledger-tool verify` replays the ledger from genesis with every block valid |
+| 14 | `anchor-nokey` | – (no `--mldsa-identity`) | – | – | 6 | 6 | anchor set and rotated (sequence 2, anchored slot kept), replayed rotation refused, identity change and close refused without the anchored key (as in `anchor-on`), no signature sets; the ledger replay accepts every slot up to the anchor's block (36) and rejects exactly the next one (37: "slot leader has an ML-DSA identity anchor but the slot has no signature"): one-block activation |
 | 15 | `anchor-off` | `enable_mldsa_identity_anchor`, `enable_mldsa_slot_signatures` (`--mldsa-identity` given) | – | – | 3 | 3 | the anchor instruction fails as invalid instruction data (as before the change), no signature sets, the ledger replays |
-| | **total** | | **443** | **76** | **24** | **543** | **543 pass, 0 fail** |
+| | **total** | | **443** | **76** | **26** | **545** | **545 pass, 0 fail** |
 
 Not covered by a validator run (covered by unit and bank tests instead): single-gate-off runs for
 `enable_mldsa_precompile`, `enable_mldsa_verify_syscall` and `enable_x1_tx_v1_fees` (the last one's outcome,
@@ -65,15 +66,24 @@ nodes 0 and 1 run with an ML-DSA-87 key, node 2 without one; all three get an an
 also runs with an ML-DSA-44 next key (`--mldsa-identity-next`) and rotates to it after the anchors.
 
 * `test_mldsa_slot_signatures_three_nodes` (both gates on, pass): before the anchors, every leader's slots are rooted
-  (nodes 0 and 1 sign, node 2's 22 unsigned slots are accepted: no anchor, no requirement). Node 2's anchor landed
-  **mid-epoch** in slot 141 (epoch 2). Its slots built on slot 141 or a rooted descendant (142, 164, 176, 192, 224,
-  252, 260, 272) are all dead on node 0, the first of them, 142, in the anchor's own epoch: **activation one block
-  after the anchor**, not at the next stake snapshot. None of its 30 scheduled slots after the anchor is rooted (the
-  rest build on dead ones). Node 0 rotated in slot 191; its next leader slot (200) was signed with the new key ("signing
-  key changed"), and its rooted slots split 75 (first key, before) / 20 (next key, after), all valid. Nodes 0 and 1
-  kept rooting signed slots (36 and 67 after the anchors).
+  (nodes 0 and 1 sign, 58 each; node 2's 20 unsigned slots are accepted: no anchor, no requirement). Node 2's anchor
+  landed **mid-epoch** in slot 139 (epoch 2). Its slots built on slot 139 or a rooted descendant (140, 164, 176, 192,
+  224, 252, 260) are all dead on node 0, the first of them, 140, right after the anchor's block: **activation one
+  block after the anchor**. None of its 28 scheduled slots after the anchor is rooted (the rest build on dead ones).
+  Node 0 rotated in slot 189 (its anchored slot stays 73: the pin); its next leader slot (190) was signed with the new
+  key ("signing key changed"), and its rooted slots split 72 (first key) / 22 (next key), all valid. Nodes 0 and 1
+  kept rooting signed slots (36 and 66 after the anchors). Owner decision of 2026-12-08 2:08 PM: an
+  `UpdateValidatorIdentity` of node 1's anchored vote account, simulated against the cluster, is refused without the
+  anchored key's ML-DSA signature (`InstructionError(0, MissingRequiredSignature)`) and succeeds with it.
 * `test_mldsa_slot_signatures_three_nodes_gate_off` (`enable_mldsa_slot_signatures` deactivated, pass): no
-  signature sets, node 2's slots are rooted after its anchor (22 / 22 scheduled), nothing dead.
+  signature sets, node 2's slots are rooted after its anchor (21 / 21 scheduled), nothing dead; the identity-change
+  check gives the same result (it belongs to the anchor gate, which is on). This variant needed five cluster starts
+  (the known no-root start, below).
+* Not run as a cluster: stake moved to a second, unanchored vote account of the same leader. New stake activates
+  over several epoch boundaries (stake warm-up) and the test cluster's epochs double in length each time, so the
+  scenario would add tens of minutes to a test that already restarts clusters; and the pin has no stake input at
+  all. It is covered by `x1_anchor_lookup::test_x1_anchor_pinned_to_the_first_anchored_vote_account`: the leader's
+  second vote account, with five times the stake and no anchor, stays ignored.
 
 Harness fix found by this test: `ValidatorTpuConfig::new_for_tests` used the QUIC default of 1,232 bytes per
 stream, so every local-cluster transaction over 1,232 bytes (any ML-DSA transaction) was dropped silently; the
@@ -98,16 +108,16 @@ the ML-DSA work touches, with 4 test threads; `solana-core`'s `tests/snapshots.r
 | `agave-scheduling-utils` | 29 | 0 | 0 |
 | `agave-transaction-view` | 99 | 0 | 0 |
 | `agave-validator` | 158 | 0 | 0 |
-| `solana-core` | 672 | 0 | 4 |
+| `solana-core` | 673 | 0 | 4 |
 | `solana-cost-model` | 58 | 0 | 0 |
 | `solana-entry` | 25 | 0 | 0 |
 | `solana-fee` | 80 | 0 | 0 |
 | `solana-gossip` | 229 | 0 | 9 |
-| `solana-ledger` | 363 | 0 | 3 |
+| `solana-ledger` | 368 | 0 | 3 |
 | `solana-perf` | 78 | 0 | 0 |
 | `solana-rpc` | 119 | 0 | 0 |
 | `solana-rpc-client` | 21 | 0 | 0 |
-| `solana-runtime` | 706 | 0 (7 `ENOMEM` in parallel, passed at 1 thread) | 3 |
+| `solana-runtime` | 705 | 0 (9 `ENOMEM` in parallel: 7 passed in the 1-thread re-run, the other 2 hit `ENOMEM` again there and passed when run alone afterwards) | 3 |
 | `solana-runtime-transaction` | 35 | 0 | 0 |
 | `solana-streamer` | 74 | 0 | 0 |
 | `solana-svm-feature-set` | 0 | 0 | 0 |
@@ -118,10 +128,10 @@ the ML-DSA work touches, with 4 test threads; `solana-core`'s `tests/snapshots.r
 | `solana-vote-program` | 211 | 0 | 0 |
 | `x1-mldsa-account` | 36 | 0 | 1 |
 | `x1-mldsa-cli` | 35 | 0 | 1 |
-| `x1-mldsa-identity` | 24 | 0 | 0 |
+| `x1-mldsa-identity` | 26 | 0 | 0 |
 | `x1-mldsa-program` | 20 | 0 | 0 |
 | `x1-mldsa-verify` | 18 | 0 | 0 |
-| **total** | **3,605** | **0** | **21** |
+| **total** | **3,612** | **0** | **21** |
 
 **Accepted failures (known environment limit).** Seven `solana-runtime` snapshot tests failed with `ENOMEM` in the
 4-thread run (io_uring under the sandbox's small locked-memory limit) and passed when re-run alone at 1 thread. Two
@@ -169,6 +179,42 @@ Identity anchor and slot signatures ([`IDENTITY-KEYS.md`](IDENTITY-KEYS.md)), te
   `solana-core` `test_dead_fork_invalid_last_tick` (gate on: the bank is held, not dead; gate off: `InvalidLastTick`).
 * `x1-mldsa-identity`: set / rotate instructions verify; an on-chain anchor takes precedence over gossip.
 * `solana-local-cluster` `mldsa_slot_signatures` (gate on, gate off; see above).
+
+Pin, identity change and the independent review of the identity work (R7, [`IDENTITY-KEYS.md`](IDENTITY-KEYS.md)
+§5 "Ending an anchor", §6 "What binds the signature to the block", §6a "The pin"), tests added or changed:
+
+* `solana-ledger` `blockstore_processor::test_process_blockstore_mldsa_slot_signature`, now 14 cases: the leader's
+  valid signature record on another block of the same slot (`*_reused_record`) and a block whose second entry FEC
+  set does not chain to the first (`*_broken_middle_link`), anchored and unanchored: all four dead. With the R6 code
+  (root taken from the trailer) the four slots were frozen (checked by temporarily restoring the old root source).
+  Every case also checks that the record's range yields no entries (`get_entries_in_data_block`).
+* `solana-ledger` `shred::mldsa_slot_root::tests::signed_slot_root_walks_the_chain`: the recomputed root over one,
+  three and multi-FEC-set batches, in any shred order; broken middle link, another block's trailing set, no FEC set
+  0, and a trailing set after an entry set that does not end a data range: refused.
+* `solana-ledger` `x1_anchor_lookup`, 8 tests, rewritten for the pin (the leader has two vote accounts from genesis,
+  1,000 and 5,000 SOL): first anchored account pinned (the larger, unanchored one ignored; anchoring it later does
+  not move the pin), same-slot tie on address, rotation keeps the pin, signed identity change and close hand over
+  to the next anchored account, pointing back does not revive, no snapshot floor, the same pin after a restart from
+  a snapshot archive (genesis hash restored too); delay boundary, rotation in the leader's own slot and diverging
+  forks as before.
+* `solana-runtime` `test_mldsa_identity_anchor_set_rotate_and_rejections` (extended) and the new
+  `test_mldsa_identity_change_gate_off_unchanged`: a set signed for another cluster refused; the anchored slot kept
+  by a rotation; `UpdateValidatorIdentity` without the ML-DSA instruction, with the rotated-away key, for another
+  identity or another cluster refused; full withdraw without it, with the wrong key or for another recipient
+  refused; partial withdraw allowed; the signed change retires the record (sequence 3), pointing back does not
+  revive it, a new set gives sequence 4; the signed close removes the account; gate off: identity change and full
+  withdraw succeed with no ML-DSA instruction.
+* `solana-vote-program` `mldsa_identity_anchor_record`: the gated identity change and full withdraw are refused
+  without the ML-DSA signature; a same-identity update is allowed.
+* `solana-turbine` `test_slot_finish_with_mldsa_slot_signature`: the root the leader signed equals the root
+  `signed_slot_root` recomputes from the stored shreds.
+* `x1-mldsa-program` / `x1-mldsa-identity`: record v2 and message v2 layouts, identity-change and close
+  authorizations; `key_file_readable_by_others_is_refused`; `chunks::newest_complete_set_wins` (same-wallclock tie
+  in either order); cache capacity frees room after `retain_identities`.
+* `solana-core` `mldsa_identity_service::publishes_the_anchored_key_and_evicts_unstaked`.
+* local cluster: identity change of an anchored vote account refused without the ML-DSA signature, accepted with it;
+  the rotation keeps the anchored slot. e2e: `anchor-on` / `anchor-nokey` A3 (anchored slot kept) and A6 (identity
+  change and close need the anchored key).
 
 Anchor activation one block after the change (R6, [`IDENTITY-KEYS.md`](IDENTITY-KEYS.md) §6a), tests added:
 
@@ -231,10 +277,10 @@ order, AWS-LC unexpected-failure handling and its counter.
 
 ## Since the e2e run
 
-Every result on this page except JS and differential is from the R6 code (`0229c1f5be`). The commit after it
+Every result on this page except JS and differential is from the R7 code (`4f1fdcd811`). The commit after it
 changes docs only.
 
-Earlier revisions' full runs (code head `c2a7bb5514`: e2e 541 / 541 over 15 runs, Rust 3,596 pass at `a3a37e6ed1`;
+Earlier revisions' full runs (code head `0229c1f5be`: e2e 543 / 543 over 15 runs, Rust 3,605 pass; code head `c2a7bb5514`: e2e 541 / 541 over 15 runs, Rust 3,596 pass at `a3a37e6ed1`;
 code head `3d59bba6be`: e2e 529 / 529 over 12 runs, Rust 3,316 pass; code head `80f2ecdf2e`: e2e 336 / 336 over 10
 runs, Rust 3,056 pass) are in the history of this file.
 

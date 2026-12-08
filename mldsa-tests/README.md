@@ -115,7 +115,7 @@ SBPF v3 upgradeable at `7cj8…uBi3`) loaded at genesis.
 
 Each driver marks every step with the expected outcome for the run's gates
 (`pass` = outcome as expected, including expected rejections). Expected counts
-(all passing, at the PR head; 543 in total over fifteen runs):
+(all passing, at the PR head; 545 in total over fifteen runs):
 
 | run | accounts | localnet tool | checked rows |
 |---|---|---|---|

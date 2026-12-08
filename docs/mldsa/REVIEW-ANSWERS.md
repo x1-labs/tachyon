@@ -22,7 +22,7 @@ followed by my answer and pointers to where the details are. Points I still have
 | 12 | Justification and economics of 8 KB transactions and the block byte limit? | 8 KB behind its own late gate, budget counts v1 bytes only; economic changes not decided | Decision; open items [Jack to confirm] |
 | 13 | Protocol contexts usable through general signing APIs? | `x1-mldsa-account-v1` reserved in precompile, syscall, Rust and JS SDKs, wallet API; vault part n/a | Done in #71 |
 | 14 | Open vault design items? | Vault removed entirely | Removed (n/a) |
-| 15 | Post-quantum plan for validator-level signatures? | Decided: validator identity keys move to ML-DSA. Built in #71: binding in gossip, the on-chain anchor in the vote account (both signatures), and the trailing slot-signature FEC set enforced in replay for anchored leaders. Votes: decided to wait for a post-quantum Alpenglow certificate. Gossip signing and the Alpenglow block path are phased | Decisions; built in #71 |
+| 15 | Post-quantum plan for validator-level signatures? | Decided: validator identity keys move to ML-DSA. Built in #71: binding in gossip, the on-chain anchor in the vote account (both signatures), and the trailing slot-signature FEC set enforced in replay for anchored leaders (primary vote account pinned to the first anchored one; identity change needs the anchored key). Votes: decided to wait for a post-quantum Alpenglow certificate. Gossip signing and the Alpenglow block path are phased | Decisions; built in #71 |
 | 16 | Smaller PRs, tools elsewhere, leftover agent notes? | One PR by decision; vault gone; no agent notes left in the tree | Decision; separate repo [Jack to confirm] |
 
 ## 1. Anza's design and the key registry
@@ -211,9 +211,20 @@ validator's gossip, its shreds as leader and its votes. The design, with measure
   verify and one extra FEC set per node (77,792 B, about 194 KB/s per node; decided 2026-12-08: kept as is).
   Tested in unit tests, a three-node local cluster and the localnet e2e.
 * **Anchor activation** (built, decided 2026-12-08): a set or rotation applies from the next block on the same
-  fork. Replay reads the anchor from the leader's primary vote account in the epoch stake snapshot, as of the slot's
-  parent bank, so every node reaches the same verdict, after restarts too. The leader signs each slot with whichever
-  configured key is anchored for it (`--mldsa-identity-next` during a rotation).
+  fork. Replay reads the anchor from the slot's parent bank, so every node reaches the same verdict, after restarts
+  too. The leader signs each slot with whichever configured key is anchored for it (`--mldsa-identity-next` during a
+  rotation).
+* **Pin and identity changes** (built, decided 2026-12-08 2:08 PM): the leader's primary vote account is the first
+  vote account that anchored a key for its identity (smallest anchored slot, then address), so moving stake does not
+  switch enforcement off. Changing an anchored vote account's node identity, or closing it, needs the anchored
+  key's ML-DSA signature as well, so Ed25519 keys alone (node identity, withdrawer) can no longer move an anchor.
+* **Independent review of the identity work** (F-1 to F-9): replay now recomputes the signed root from the slot's
+  FEC-set chain instead of the trailing set's claim (a signature record copied onto another block is dead); the
+  anchor message names the genesis hash; key files must be 0600 and seeds are zeroized; the gossip cache evicts
+  unstaked identities, publishes a rotation binding for the next key and assembles deterministically; the record's
+  range yields no entries for `CompletedDataSetsService`; the Alpenglow switch-off is logged once. Signing stays
+  deterministic (a fixed design decision of #71); key loss and the forger
+  lock-out of unanchored validators are documented as limits.
 * **Gossip signing** (phased): per-value ML-DSA does not fit a packet, and batched roots cost about 690 KB/s per
   node at 1,000 validators. ML-DSA stays on the binding, with ContactInfo later.
 * **Votes** (decided Dec 8: wait for a post-quantum Alpenglow certificate; not built): per-vote ML-DSA-87 at 1,000
@@ -221,7 +232,8 @@ validator's gossip, its shreds as leader and its votes. The design, with measure
   voter works on chain through v1 today, but fork choice does not see those votes.
 
 The owner decisions (anchor: yes; transport: trailing signature FEC set; votes: wait; bandwidth kept; activation one
-block after the change) are recorded in
+block after the change; pin to the first anchored vote account; identity change needs the anchored key) are
+recorded in
 [`IDENTITY-KEYS.md`](IDENTITY-KEYS.md) and [`DECISIONS.md`](DECISIONS.md).
 
 ## 16. Splitting #71 and cleaning it up

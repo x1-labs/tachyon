@@ -38,12 +38,16 @@ also only in #71:
 | identity anchor bytes (record, instruction, signed message, commitment, precompile parse) | `mldsa-program/src/identity_anchor.rs` |
 | identity anchor instruction in the vote program | `programs/vote/src/{mldsa_identity_anchor,vote_processor}.rs` |
 | anchor record kept by the Alpenglow vote-reward writer | `runtime/src/block_component_processor/vote_reward.rs` |
-| anchor client (set / rotate instructions), `mldsa-cli identity-anchor`, `identity-anchor-show` | `mldsa-identity/src/anchor.rs`, `tools/mldsa-cli/` |
-| on-chain anchors pin the gossip cache (precedence) | `mldsa-identity/src/cache.rs`, `core/src/mldsa_identity_service.rs` |
+| anchor client (set / rotate instructions, identity-change / close authorizations), `mldsa-cli identity-anchor`, `identity-anchor-show`, `identity-change`, `vote-close` | `mldsa-identity/src/anchor.rs`, `tools/mldsa-cli/` |
+| identity change / close of an anchored vote account need the anchored key; record retired on identity change | `programs/vote/src/{mldsa_identity_anchor,vote_processor}.rs` |
+| genesis hash in the anchor message (`InvokeContextCallback::get_genesis_hash`, `Bank::genesis_hash`) | `svm-callback/src/lib.rs`, `program-runtime/src/invoke_context.rs`, `runtime/src/bank.rs` |
+| `debug_assert` that the vote state never reaches the record | `programs/vote/src/vote_state/handler.rs` |
+| key files: refuse group / world-readable, zeroize seeds | `mldsa-identity/src/keypair.rs` |
+| on-chain anchors pin the gossip cache (precedence); unstaked identities evicted; rotation binding for `--mldsa-identity-next`; deterministic chunk assembly | `mldsa-identity/src/{cache,chunks}.rs`, `core/src/mldsa_identity_service.rs` |
 | trailing signature FEC set at the leader; signer handle on `ClusterInfo` | `turbine/src/broadcast_stage{,/standard_broadcast_run}.rs`, `gossip/src/cluster_info.rs`, `core/src/validator.rs` |
-| slot signature record, replay check, blockstore split of the record, `verify_ticks`, block errors | `ledger/src/shred/mldsa_slot_root.rs`, `ledger/src/{blockstore,blockstore_processor,block_error}.rs` |
+| slot signature record, replay check (signed root recomputed from the FEC-set chain, `signed_slot_root`), blockstore split of the record (no entries for it in `get_entries_in_data_block`), `verify_ticks`, block errors | `ledger/src/shred/mldsa_slot_root.rs`, `ledger/src/{blockstore,blockstore_processor,block_error}.rs` |
 | freeze only after the slot signature check | `core/src/replay_stage.rs` |
-| anchor lookup: primary vote account from the epoch stake snapshot, key from the parent bank (one-block activation), snapshot floor | `ledger/src/blockstore_processor.rs` (`leader_identity_anchors`, tests `x1_anchor_lookup`) |
+| anchor lookup: pinned primary vote account (first anchored), key from the parent bank (one-block activation) | `ledger/src/blockstore_processor.rs` (`leader_identity_anchors`, tests `x1_anchor_lookup`) |
 | leader key choice per slot, `--mldsa-identity-next` (rotation) | `ledger/src/shred/mldsa_slot_root.rs` (`select_slot_signing_key`), `turbine/src/broadcast_stage/standard_broadcast_run.rs`, `gossip/src/cluster_info.rs` (`MlDsaSlotSigner`), `core/src/validator.rs`, `validator/src/{cli.rs,commands/run/,bin/solana-test-validator.rs}`, `test-validator/src/lib.rs`, `local-cluster/src/validator_configs.rs` |
 | bank tests (anchor, gate-off bank hash), three-node local cluster | `runtime/src/bank/tests.rs`, `local-cluster/tests/mldsa_slot_signatures.rs` |
 | anchor record vs. vote-state writes at the largest V4 size (TowerSync, Authorize, UpdateCommission, Withdraw, V3 -> V4) | `programs/vote/src/vote_processor.rs` (`tests::mldsa_identity_anchor_record`) |

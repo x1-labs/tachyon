@@ -51,7 +51,9 @@ in the design guide (§17) or the rollout notes where it belongs.
 What is built and what is phased, with reasons and numbers: [`IDENTITY-KEYS.md`](IDENTITY-KEYS.md). Owner
 decisions of Dec 8: durable anchor yes (built), trailing signature FEC set (built), votes wait for a post-quantum
 Alpenglow certificate (decided, not built); later on Dec 8: slot-signature bandwidth kept as is (decided), anchored
-keys effective one block after the change (built, section 6a).
+keys effective one block after the change (built, section 6a); at 2:08 PM: the primary vote account is pinned to the
+first anchored one (built, section 6a) and an anchored account's identity change or close needs the anchored key
+(built, section 5).
 
 * **Slot-signature bandwidth (DECIDED 2026-12-08: kept as is).** One extra FEC set per slot: 77,792 B on the wire,
   about 194 KB/s (1.6 Mbit/s) received per node at 400 ms slots, plus retransmit fan-out. Packing the record into
@@ -62,23 +64,35 @@ keys effective one block after the change (built, section 6a).
   certificate instead of building a per-node aggregate.
 * **Slot signatures on the Alpenglow block path are phased.** The trailing set and the replay rule apply to
   TowerBFT blocks; once `alpenglow` is active, blocks are built from block components with a double-merkle block id,
-  which would need a marker variant.
+  which would need a marker variant. From the `alpenglow` activation on (also for TowerBFT blocks before the
+  migration slot) no slot signature is produced or checked; each node logs this once.
 * **Leaders without an anchor are not required to sign** (by design in this phase), so their blocks stay as
-  forgeable as Ed25519. There is no cutoff epoch after which an anchor is mandatory.
+  forgeable as Ed25519. There is no cutoff epoch after which an anchor is mandatory. Once Ed25519 is broken, a
+  forger can also **lock an unanchored validator out**: it anchors its own key for that identity first (a set needs
+  only the node identity's Ed25519 signature), and the validator's honest slots are dead from the next block, with no
+  recovery but a new identity and vote account. Anchoring early is the protection.
 * **Gossip pins are not used to reject blocks.** Only on-chain anchors are (deterministic on every node); a gossip
   binding is cross-checked against the anchor and otherwise trust-on-first-use.
 * **Anchor activation is one block** (section 6a): a set or rotation applies from the next block on the same fork,
   and a rotation revokes the old key at once. A leader that rotates must run with both keys
   (`--mldsa-identity-next`) or it loses its slots from that block on.
-* **Primary vote account by stake.** Only the leader's vote account with the most stake in the epoch stake snapshot
-  is consulted. A vote account naming the leader with more stake (a forger's, with delegated or forged-authority
-  stake) becomes the primary from the first epoch whose snapshot holds it (open for the owner: pin the primary).
+* **Primary vote account: the first anchored one (DECIDED 2026-12-08, built).** Stake does not move it. A successor
+  becomes primary only after the pinned account's anchor is ended with its anchored key (identity change or close).
+  The race for the very first anchor of an identity is decided by block order and, within a block, by address.
+* **A lost anchored key cannot be recovered on its vote account** (decision of 2026-12-08: identity change and close
+  need the anchored key). No rotation, identity change or close is possible, and the leader's slots on it stay dead.
+  Recovery: a new node identity and vote account, anchored with a new key, stake redelegated (slots from the first
+  epoch whose leader schedule includes the new identity). Back up the key. A withdrawer-authorized reset is left for
+  when withdrawers can be ML-DSA accounts.
 * **An anchored leader that runs without its key loses its slots** (dead on every other node). Operators run with
   `--mldsa-identity` before anchoring. The keys are not hot-swappable: loading the next key for a rotation
   (`--mldsa-identity-next`) needs a restart, before the rotation is sent.
-* **A vote account's withdrawer** can change the node identity and so the anchor's owner (and, by changing it away
-  and back, re-anchor the original identity from the next block); protecting the withdrawer with ML-DSA is the
+* **A vote account's withdrawer** can no longer change the node identity of an anchored vote account or close it
+  without the anchored key (decision of 2026-12-08). It can still withdraw down to the rent-exempt minimum and
+  change the identity of an account that was never anchored; protecting the lamports with ML-DSA is the
   native-account path, unchanged here.
+* **Slot-signature replay reads the slot's data shreds once more** to recompute the FEC-set chain (one merkle proof
+  per shred); not measured separately.
 * **Gossip values stay Ed25519.** Per-value ML-DSA does not fit a gossip packet; it needs an aggregation design.
 * **An ML-DSA authorized voter** voting through v1 transactions works on chain. Fork choice and the vote listener
   do not see those votes, since the vote parsers read only the first instruction. No dedicated test.

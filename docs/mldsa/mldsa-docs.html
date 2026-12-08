@@ -179,7 +179,7 @@ commands).</p>
 <tr>
 <td>validator identity keys</td>
 <td><code>mldsa-identity/</code>, <code>gossip</code>, <code>core/src/mldsa_identity_service.rs</code>, <code>ledger/src/shred/mldsa_slot_root.rs</code></td>
-<td><code>--mldsa-identity &lt;KEYFILE&gt;</code> (ML-DSA-87 default, -44 option); with <code>enable_mldsa_identity_binding</code> the key's binding to the node identity is published in gossip (8 chunk values, one per packet), verified with AWS-LC and pinned (a re-bind needs a rotation signed by the pinned key); with <code>enable_mldsa_identity_anchor</code> a commitment to the key in the vote account (both signatures; durable pin, precedence over gossip); with <code>enable_mldsa_slot_signatures</code> a trailing signature FEC set per slot, enforced in replay for anchored leaders (TowerBFT blocks); votes: wait for a post-quantum Alpenglow certificate (decided); gossip signing and the Alpenglow block path phased</td>
+<td><code>--mldsa-identity &lt;KEYFILE&gt;</code> (ML-DSA-87 default, -44 option); with <code>enable_mldsa_identity_binding</code> the key's binding to the node identity is published in gossip (8 chunk values, one per packet), verified with AWS-LC and pinned (a re-bind needs a rotation signed by the pinned key); with <code>enable_mldsa_identity_anchor</code> a commitment to the key in the vote account (both signatures, bound to the cluster's genesis hash; durable pin, precedence over gossip), and an anchored account's identity change or close needs the anchored key; with <code>enable_mldsa_slot_signatures</code> a trailing signature FEC set per slot, enforced in replay for anchored leaders over the root recomputed from the slot's FEC-set chain, with the leader's first anchored vote account as its primary (TowerBFT blocks); votes: wait for a post-quantum Alpenglow certificate (decided); gossip signing and the Alpenglow block path phased</td>
 <td><a href="#identity-keys">IDENTITY-KEYS</a></td>
 </tr>
 <tr>
@@ -286,7 +286,7 @@ cluster.</p>
 <td>7</td>
 <td><code>enable_mldsa_identity_anchor</code></td>
 <td><code>HpAdT1iXhao5v6XRhDAbFbTcAETmNzw7Mx64552rFpZj</code></td>
-<td>ML-DSA identity key commitment in the vote account, set / rotated with both signatures (vote-program instruction)</td>
+<td>ML-DSA identity key commitment in the vote account, set / rotated with both signatures (vote-program instruction); identity change / close of an anchored vote account need the anchored key</td>
 <td>precompile, v1, <code>enable_tx_v1_8k</code></td>
 </tr>
 <tr>
@@ -388,7 +388,8 @@ has a non-builtin instruction (unset = 0). A vote transaction pays only the size
 <li><strong>Deterministic signing only</strong> in the Rust and JS SDKs (the JS <code>sign</code> rejects an options argument such as
   <code>{ hedged }</code>); there is no level-less <code>from_seed</code>.</li>
 <li><strong>Reserved context.</strong> The validator identity contexts (<code>x1-mldsa-identity-binding-v1</code>,
-  <code>x1-mldsa-identity-rotation-v1</code>, <code>x1-mldsa-slot-root-v1</code>) are refused by <code>mldsa-cli sign</code> as well.
+  <code>x1-mldsa-identity-rotation-v1</code>, <code>x1-mldsa-slot-root-v1</code>, <code>x1-mldsa-identity-anchor-v1</code>) are refused by <code>mldsa-cli
+  sign</code> as well.
   <code>x1-mldsa-account-v1</code> is refused by <code>mldsa-cli sign</code>, the JS signing APIs
   (<code>isReservedSigningContext</code>, <code>RESERVED_SIGNING_CONTEXTS</code>), the precompile and the syscall. The Rust SDK signs
   that context only over a v1 signing payload it built itself.</li>
@@ -397,7 +398,8 @@ has a non-builtin instruction (unset = 0). A vote transaction pays only the size
   <code>ReservedContext</code> in <a href="#wallet-extension-guide"><code>WALLET-EXTENSION-GUIDE.md</code></a> is a proposal.</li>
 <li><strong><code>mldsa-cli</code> commands:</strong> <code>keygen</code>, <code>identity-keygen</code> (validator identity key for <code>--mldsa-identity</code>), <code>ed25519-keygen</code>, <code>pubkey</code>, <code>native-address</code>, <code>sign</code>, <code>verify</code>,
   <code>verify-send</code> (precompile), <code>hybrid-send</code> (ML-DSA + Ed25519 precompiles over one message), <code>account airdrop |
-  transfer | show</code> (native accounts; the ML-DSA key is the only signer and the fee payer). Every send command
+  transfer | show</code> (native accounts; the ML-DSA key is the only signer and the fee payer), <code>identity-anchor</code>,
+  <code>identity-anchor-show</code>, <code>identity-change</code>, <code>vote-close</code> (validator identity anchor). Every send command
   takes <code>--dry-run</code>, <code>--json</code>, <code>--blockhash</code> (offline), <code>--cu-limit</code>, <code>--loaded-data-limit</code>, <code>--priority-fee</code>.</li>
 <li><strong><code>x1-mldsa-sdk</code></strong> (ESM, unpublished): <code>MlDsaKeypair</code>, <code>nativeAddress</code>, <code>buildNativeTransferTx</code>,
   <code>buildNativeTx</code>, <code>buildVerifyTx</code>, <code>buildHybridTx</code>, <code>signV1Transaction</code>, <code>verifyNativeTx</code>, <code>checkSize</code>,
@@ -405,13 +407,15 @@ has a non-builtin instruction (unset = 0). A vote transaction pays only the size
   CLI (tested).</li>
 </ul>
 <h2 id="readme-tests">Tests</h2>
-<p>e2e at code head <code>0229c1f5be</code> (identity anchor, slot signatures, replay rule, one-block anchor activation):
-<strong>543/543</strong> rows over 15 validator runs, including <code>anchor-on</code> / <code>anchor-nokey</code> / <code>anchor-off</code>, each ending with a
+<p>e2e at code head <code>4f1fdcd811</code> (identity anchor, slot signatures, replay rule over the FEC-set chain, one-block anchor
+activation, pinned primary vote account, identity change needing the anchored key):
+<strong>545/545</strong> rows over 15 validator runs, including <code>anchor-on</code> / <code>anchor-nokey</code> / <code>anchor-off</code>, each ending with a
 ledger replay from genesis (the slot right after the anchor's block is the first one rejected; a rotation switches
-the leader's key in the next block); the three-node local cluster passes with the gate on (an anchor set mid-epoch
-is enforced from the next block, the anchored leader without a key is never rooted again, a leader rotates with
-both keys and keeps rooting) and off. Rust unit tests at the same code: <strong>3,605 pass, 0 fail, 21 ignored</strong>
-(29 crates); 7 <code>ENOMEM</code> snapshot tests passed at 1 thread (accepted). The <code>solana-unified-scheduler-pool</code> tests
+the leader's key in the next block; identity change and close refused without the anchored key); the three-node
+local cluster passes with the gate on (an anchor set mid-epoch is enforced from the next block, the anchored leader
+without a key is never rooted again, a leader rotates with both keys and keeps rooting, an anchored account's
+identity change is refused without the ML-DSA signature) and off. Rust unit tests at the same code: <strong>3,612 pass, 0
+fail, 21 ignored</strong> (29 crates); 9 <code>ENOMEM</code> snapshot tests passed at 1 thread or alone (accepted). The <code>solana-unified-scheduler-pool</code> tests
 have a known upstream hang (also at <code>9dab8a22b5</code>), handled by a watchdog and one re-run. JS <strong>29/29</strong> and differential AWS-LC vs RustCrypto on x86_64 (dispatched 11 + 7, portable 7)
 at <code>80f2ecdf2e</code>, unchanged since. Clippy with the repository flags is clean; <code>cargo sort</code>, lockfiles,
 <code>ci/nits.sh</code>, crate order and dev-context checks pass. Details and how to rerun: <a href="#testing"><code>TESTING.md</code></a>.</p>
@@ -3313,8 +3317,18 @@ PR builds (<strong>BUILT</strong>, with the tests) and what is left for later (<
 <li><strong>Slot-signature bandwidth stays as built</strong>: one extra FEC set per slot, 77,792 B on the wire, about 194 KB/s per
    node at 400 ms slots (section 6, "Costs"). Packing the record into the last entry FEC set is not planned.</li>
 <li><strong>Anchored keys take effect one block after the change, on the same fork</strong>, not at the next epoch stake snapshot.
-   BUILT (section 6a): the key comes from the slot's parent bank, read from the leader's primary vote account in the
-   epoch stake snapshot. Activation delay D = 1 block, the same for set and rotate.</li>
+   BUILT (section 6a): the key comes from the slot's parent bank. Activation delay D = 1 block, the same for set and
+   rotate.</li>
+</ol>
+<p>Owner decisions of 2026-12-08 2:08 PM (both <strong>DECIDED</strong>, BUILT under the existing gates):</p>
+<ol start="6">
+<li><strong>Pin: the leader's primary vote account is the first vote account that anchored a key for its node identity.</strong>
+   Once an anchor exists, stake no longer selects it (section 6a): of the parent bank's vote accounts naming the leader
+   with an active record, the one with the smallest (anchored slot, address).</li>
+<li><strong>Identity change needs the anchored key.</strong> While a vote account holds an active record, every instruction that
+   changes its node identity or would remove the record (<code>UpdateValidatorIdentity</code>, the full withdraw that closes it,
+   and with it the withdraw / re-initialize reset) must also carry an ML-DSA precompile signature by the anchored key
+   (section 5, "Ending an anchor"), under <code>enable_mldsa_identity_anchor</code>.</li>
 </ol>
 <p>Three gates, all new, all inactive by default: <code>enable_mldsa_identity_binding</code> (gossip only),
 <code>enable_mldsa_identity_anchor</code> (vote program) and <code>enable_mldsa_slot_signatures</code> (block format and replay). While they
@@ -3391,10 +3405,22 @@ are inactive, gossip, shreds, votes, vote accounts and bank hashes are identical
 <td><code>test_process_blockstore_mldsa_slot_signature::*</code> (10 cases), <code>test_dead_fork_invalid_last_tick</code>, local cluster <code>test_mldsa_slot_signatures_three_nodes</code>, e2e <code>anchor-*</code></td>
 </tr>
 <tr>
-<td>Anchor lookup: primary vote account (epoch stake snapshot), key from the parent bank (D = 1 block), snapshot floor</td>
+<td>Anchor lookup: pinned primary vote account (first anchored), key from the parent bank (D = 1 block)</td>
 <td>BUILT (section 6a)</td>
 <td><code>leader_identity_anchors</code> in <code>ledger/src/blockstore_processor.rs</code></td>
-<td><code>x1_anchor_lookup::*</code> (8 tests), local cluster, e2e <code>anchor-on</code> A5, <code>anchor-nokey</code> R1</td>
+<td><code>x1_anchor_lookup::*</code> (8 tests), local cluster, e2e <code>anchor-on</code> A3/A5, <code>anchor-nokey</code> R1</td>
+</tr>
+<tr>
+<td>Identity change and close of an anchored vote account need the anchored key</td>
+<td>BUILT (<code>enable_mldsa_identity_anchor</code>)</td>
+<td><code>programs/vote/src/{mldsa_identity_anchor,vote_processor}.rs</code>, <code>mldsa-cli identity-change</code>, <code>vote-close</code></td>
+<td><code>runtime</code> <code>test_mldsa_identity_anchor_set_rotate_and_rejections</code>, <code>test_mldsa_identity_change_gate_off_unchanged</code>, local cluster, e2e <code>anchor-*</code> A6</td>
+</tr>
+<tr>
+<td>Replay binds the signature to the slot's shreds (walks the FEC-set chain)</td>
+<td>BUILT (<code>enable_mldsa_slot_signatures</code>)</td>
+<td><code>signed_slot_root</code> (<code>ledger/src/shred/mldsa_slot_root.rs</code>), <code>check_mldsa_slot_signature</code></td>
+<td><code>signed_slot_root_walks_the_chain</code>, replay cases <code>*_reused_record</code>, <code>*_broken_middle_link</code></td>
 </tr>
 <tr>
 <td>Leader key choice per slot, <code>--mldsa-identity-next</code> for rotations</td>
@@ -3530,7 +3556,10 @@ identity_bench -- 1000</code>). Signing uses RustCrypto <code>ml-dsa</code>, det
 <h2 id="identity-keys-3-the-identity-key-built">3. The identity key (BUILT)</h2>
 <ul>
 <li><strong>Key file</strong>: the <code>mldsa-cli</code> key file (<code>{"kind":"x1-mldsa-key","version":1,"parameter_set":87,"seed":…,"public_key":…}</code>,
-  the 32-byte FIPS 204 seed, mode 0600, the stored public key checked against the seed on load). An identity key must be
+  the 32-byte FIPS 204 seed, mode 0600, the stored public key checked against the seed on load). A key file that
+  group or others can read (mode &amp; 0o077) is refused on load with a "chmod 600" message. The seed, the file text and
+  every decoded copy are zeroized when dropped (<code>zeroize</code>, and the <code>ml-dsa</code> crate's own <code>zeroize</code> feature for the
+  expanded signing key). An identity key must be
   level 87 (default) or 44; 65 and Ed25519 keypair files are refused. <code>mldsa-cli identity-keygen --out &lt;path&gt; [--param 44]</code>
   writes one and prints its short form only. <code>Debug</code> of the key prints the level and the short commitment, never the seed.</li>
 <li><strong>Short form</strong> in logs: <code>87:1a2b..9f0e</code>, the level and the first and last four hex digits of
@@ -3603,7 +3632,16 @@ A node joining the cluster pulls N × 9.2 KB once (9.2 MB for N = 1,000). Each n
   binding has no effect.</li>
 <li>A different key is accepted only as a <strong>rotation</strong>: <code>prev_commitment</code> names the pinned key, the pinned key signed it,
   and it is newer. Anything else is <code>RebindWithoutRotation</code>.</li>
-<li>Capacity: 8,192 identities (<code>CRDS_UNIQUE_PUBKEY_CAPACITY</code>).</li>
+<li>Capacity: 8,192 identities (<code>CRDS_UNIQUE_PUBKEY_CAPACITY</code>). The identity service evicts every pinned identity
+  that is no longer staked in the root bank's epoch (<code>MlDsaIdentityCache::retain_identities</code>, run when the root
+  moves), so the cache holds at most the staked set and frees room when stake leaves.</li>
+<li>Chunk assembly picks the newest complete set; two complete sets with the same wallclock are ordered by their
+  binding hash, so every node assembles the same one (<code>chunks::assemble</code>).</li>
+<li><strong>Rotation in gossip</strong>: a node configured with <code>--mldsa-identity-next</code> publishes the binding of whichever of its two
+  keys is anchored on chain (with the anchor gate active). When that is the next key, the binding carries the
+  rotation signature of the first key (<code>MlDsaIdentityBinding::new_rotation</code>), so peers that pinned the first key from
+  gossip accept the switch. The service re-publishes when the anchored key changes.</li>
+<li>Nothing in consensus reads this cache (section 4, "Precedence"); it is a per-node view for logs and cross-checks.</li>
 </ul>
 <p>Why a later Ed25519 break cannot re-bind: the attacker can sign gossip chunks as the victim. The attacker cannot
 produce the rotation signature of the victim's pinned ML-DSA key. Every node that has pinned the honest binding
@@ -3614,7 +3652,8 @@ forged binding, would pin the forged key. The durable on-chain anchor (section 5
 <h3 id="identity-keys-precedence-on-chain-anchor-over-gossip">Precedence: on-chain anchor over gossip</h3>
 <p>Once <code>enable_mldsa_identity_anchor</code> is active, the identity service loads the anchors from the <strong>root bank's</strong> vote
 accounts each time the root moves and they changed (<code>MlDsaIdentityCache::set_onchain_anchors</code>; one SHA-256 per
-anchored account, only when a record's magic matches):</p>
+anchored account, only when a record's magic matches). It applies the same pin as replay (section 6a): one anchor per
+identity, from the active record with the smallest (anchored slot, address):</p>
 <ul>
 <li>an identity <strong>with</strong> an anchor accepts only a gossip binding whose key is an anchored key (same level, and the
   anchor commitment recomputed from the binding's public key matches). That binding replaces whatever was pinned (the
@@ -3659,7 +3698,11 @@ client parser</strong>. Writers of vote accounts, audited:</p>
 </tr>
 <tr>
 <td>full withdraw (<code>deinitialize_vote_account_state</code>: zero-fill, account closed)</td>
-<td>erased with the account</td>
+<td>erased with the account; with an active record and the anchor gate on, only with the anchored key's signature (below, "Ending an anchor")</td>
+</tr>
+<tr>
+<td><code>UpdateValidatorIdentity</code> (<code>node_pubkey</code> in the prefix)</td>
+<td>kept, and with the anchor gate on retired in the same instruction, which then needs the anchored key's signature (below)</td>
 </tr>
 </tbody>
 </table>
@@ -3670,18 +3713,30 @@ magic and a check hash, is read only from an account whose state is V4 (tag 3), 
                      || node identity:[u8;32] || vote account:[u8;32])
 
 record (128 B at offset 3,634):
-  0..8    magic &quot;X1MLDSAI&quot;          8       version (1)        9      level (44|87)     10..16 zero
-  16..24  sequence:u64 LE (1 for the first set, +1 per change)  24..32 slot of the last change:u64 LE
+  0..8    magic &quot;X1MLDSAI&quot;     8 version (2)     9 level (44|87)     10 state (0 active, 1 retired)     11..16 zero
+  16..24  sequence:u64 LE (1 for the first set, +1 per change, retirement included)
+  24..32  anchored slot:u64 LE (the block that executed the set; a rotation keeps it: the pin, section 6a)
   32..64  node identity the commitment was made for           64..96 commitment
   96..128 check = SHA-256(&quot;x1-mldsa-identity-anchor-record-v1&quot; || bytes 0..96)
 
 vote instruction data (38 B): tag:u32 LE = 0x58314941 (&quot;AI1X&quot;) || op:u8 (0 set, 1 rotate) || level:u8 || commitment:[u8;32]
   accounts: [0] vote account (writable), [1] node identity (signer)
 
-signed message (107 B, ML-DSA context &quot;x1-mldsa-identity-anchor-v1&quot;):
-  version (1) || op || vote account || node identity || level || commitment || sequence:u64 LE (the record's current
-  sequence, 0 if none)
+signed message (139 B, ML-DSA context &quot;x1-mldsa-identity-anchor-v1&quot;):
+  version (2) || op || genesis hash:[u8;32] || vote account || node identity || level || subject:[u8;32]
+  || sequence:u64 LE (the record's current sequence, 0 if none)
+  op 0 set, 1 rotate:      level and subject = the new key's level and commitment
+  op 2 identity change:    level = the anchored key's, subject = the new node identity   (message only)
+  op 3 close:              level = the anchored key's, subject = the recipient of the lamports (message only)
 </code></pre>
+<p><strong>Cluster binding.</strong> The message carries the cluster's genesis hash (the bank's, through
+<code>InvokeContext::get_genesis_hash</code>), so a set, rotation, identity change or close signed for one cluster is refused on
+any other, even where an operator reuses the node identity and vote account keys (testnet and mainnet). Version 1
+messages had no genesis hash; no version 1 record or message exists on any cluster (the gate was never active), so
+the version was bumped without a migration. The commitment and the slot-signature payload are unchanged: the
+commitment binds the key to a vote account and a node identity, both of which exist on one cluster's chain only
+through a message that names its genesis; and a slot signature is checked only against an anchor in the slot's own
+parent bank, whose chain descends from that genesis.</p>
 <h3 id="identity-keys-both-signatures">Both signatures</h3>
 <ul>
 <li><strong>Ed25519</strong>: the node identity (the vote state's <code>node_pubkey</code>) is instruction account 1 and must sign the
@@ -3689,20 +3744,42 @@ signed message (107 B, ML-DSA context &quot;x1-mldsa-identity-anchor-v1&quot;):
 <li><strong>ML-DSA</strong>: the transaction carries an ML-DSA precompile instruction (<code>MLDSASigVerify111…</code>, verified by AWS-LC
   before any instruction runs; if it fails nothing of the transaction is committed). The vote program finds it through
   the transaction context: one signature, all offsets inside that instruction, context <code>x1-mldsa-identity-anchor-v1</code>,
-  message = the expected 107 bytes, level = the expected level, and a public key whose commitment is the expected one:</li>
+  message = the expected 139 bytes, level = the expected level, and a public key whose commitment is the expected one:</li>
 <li><strong>set</strong> (op 0): the new key signs its own commitment (proof of possession). Allowed only if the account has no
     record for its current node identity.</li>
 <li><strong>rotate</strong> (op 1): the <strong>anchored</strong> key signs the successor's level and commitment.</li>
 </ul>
 <p>The precompile is the right machinery inside a builtin: the syscall is for SBF programs, and native ML-DSA accounts
 authorize a signer, not a message. The vote program itself never runs ML-DSA.</p>
-<p><strong>Replay protection</strong>: the message includes the sequence, which every change increments. A signed set or rotation is
-valid for exactly one change of one vote account by one node identity. A replayed set over an existing record is
-<code>AccountAlreadyInitialized</code>; a replayed rotation no longer matches the sequence (<code>MissingRequiredSignature</code>).</p>
-<p><strong>Node identity changes</strong> (<code>UpdateValidatorIdentity</code>): the record names the identity it was made for. After the vote
-account's node identity changes, the old record no longer counts (<code>AnchorRecord::for_identity</code>), the new identity
-sets its own (op 0, with the new key's proof of possession) and the sequence continues, so no message signed for the
-old identity can be replayed.</p>
+<p><strong>Replay protection</strong>: the message includes the sequence, which every change increments. A signed set, rotation,
+identity change or close is valid for exactly one change of one vote account by one node identity on one cluster. A
+replayed set over an existing record is <code>AccountAlreadyInitialized</code>; a replayed rotation no longer matches the
+sequence (<code>MissingRequiredSignature</code>).</p>
+<h3 id="identity-keys-ending-an-anchor-identity-change-and-close-owner-decision-7">Ending an anchor: identity change and close (owner decision 7)</h3>
+<p>While the vote account holds an <strong>active</strong> record for its current node identity and <code>enable_mldsa_identity_anchor</code>
+is active, the vote program also requires, in the same transaction, an ML-DSA precompile signature by the
+<strong>anchored</strong> key (<code>authorize_end_of_anchor</code>, the same scan as for a rotation) for:</p>
+<ul>
+<li><strong><code>UpdateValidatorIdentity</code></strong> to a different identity (op 2, subject = the new identity). The withdrawer and the
+  new identity sign as before. The record is then <strong>retired</strong> in the same instruction (state 1, sequence + 1, the
+  node identity it was made for kept). A retired record never counts again, also not after the account is pointed
+  back at the old identity, so an identity change cannot be undone to revive an old key. The new identity sets its
+  own anchor (op 0, sequence continues). An update to the same identity changes nothing and needs no ML-DSA
+  signature.</li>
+<li><strong>Withdraw of the whole balance</strong>, which closes the account and zero-fills it (op 3, subject = the recipient). This
+  is also the only way into the <strong>reset path</strong> (withdraw everything, transfer lamports back, <code>InitializeAccount</code> with
+  any node identity, set a new anchor): <code>InitializeAccount</code> fails on an initialized account, and a partial withdraw
+  must leave the account rent-exempt, so it never closes it. A partial withdraw needs no ML-DSA signature.</li>
+</ul>
+<p>No other instruction writes the node identity or the record's bytes (section 5, "Where"; vote-state writes are the
+prefix only, now also checked by a <code>debug_assert</code> in <code>set_vote_account_state</code>). Without a record (never anchored, or
+retired) these instructions behave as before. <strong>Gate off</strong>: nothing is checked and nothing is retired; the vote
+program behaves exactly as without this code (<code>test_mldsa_identity_change_gate_off_unchanged</code>).</p>
+<p>The signer is the anchored key, not the withdrawer: the decision makes the ML-DSA key a second factor for the account's
+node identity even where the withdrawer is an Ed25519 key. Clients: <code>mldsa-cli identity-change --vote-account &lt;VOTE&gt;
+--withdrawer &lt;kp&gt; --new-identity &lt;kp&gt; --key &lt;anchored key&gt;</code> and <code>mldsa-cli vote-close --vote-account &lt;VOTE&gt;
+--withdrawer &lt;kp&gt; --recipient &lt;addr&gt; --key &lt;anchored key&gt;</code> (both read the record and the genesis hash over RPC; without
+<code>--key</code> they send the plain vote instruction, which is refused for an anchored account).</p>
 <p><strong>Gate off</strong>: the vote program decodes the instruction only when <code>enable_mldsa_identity_anchor</code> is active. Before, the
 tag falls through to <code>limited_deserialize</code> and fails exactly like any unknown instruction (<code>InvalidInstructionData</code>),
 no account changes, and the bank hash is the same as for the same transaction with garbage instead of the anchor
@@ -3731,13 +3808,13 @@ together would make the harmless gossip gate a consensus gate.</p>
 <td>2,100 CU</td>
 </tr>
 <tr>
-<td>transaction size (set, measured; node identity pays the fee / separate fee payer)</td>
-<td>7,667 B / 7,763 B: needs <code>enable_tx_v1_8k</code></td>
-<td>4,180 B / 4,276 B: needs <code>enable_tx_v1_8k</code></td>
+<td>transaction size (set; node identity pays the fee / separate fee payer; the genesis hash in the message adds 32 B)</td>
+<td>7,699 B (e2e) / 7,795 B (bank test): needs <code>enable_tx_v1_8k</code></td>
+<td>4,212 B (computed) / 4,308 B (bank test): needs <code>enable_tx_v1_8k</code></td>
 </tr>
 <tr>
 <td>fee (set, measured on the e2e validator, <code>mldsa-cli identity-anchor</code>, CU limit 45,000)</td>
-<td>440,630 lamports</td>
+<td>440,950 lamports</td>
 <td>–</td>
 </tr>
 </tbody>
@@ -3757,14 +3834,32 @@ validator and changed rarely.</p>
 <li>Rotate: restart the validator with both keys, <code>--mldsa-identity old.json --mldsa-identity-next new.json</code>, then
    <code>mldsa-cli identity-anchor ... --key old.json --new-key new.json</code>. The rotation applies from the next block on the
    fork that carries it, and the leader signs every slot with whichever of the two keys is anchored for it (section
-   6a), so the rotation can land at any time. Later, restart with <code>--mldsa-identity new.json</code> alone.</li>
+   6a), so the rotation can land at any time. Once the rotation is rooted, restart with <code>--mldsa-identity new.json</code>
+   alone. Keep <code>old.json</code> until then: a fork without the rotation still asks for it.</li>
+<li>Change the node identity or close the vote account: <code>mldsa-cli identity-change</code> / <code>vote-close</code> with <code>--key</code> set to
+   the anchored key ("Ending an anchor", above).</li>
 </ol>
 <p>Order matters for step 3: once the anchor lands (from the next block on), a leader that does not sign its slots with
 the anchored key loses them.</p>
+<p><strong>Back up the anchored key.</strong> It is now needed for every change of the vote account's node identity and for closing
+it. <strong>If it is lost</strong>, the anchor cannot be rotated (that needs the old key), replaced (a set over an active record is
+refused) or ended (identity change and close need it), so the leader's slots on that vote account stay dead and the
+account cannot be closed. Recovery is a new node identity with a new vote account, anchored with a new key, and the
+stake redelegated to it; the new identity gets leader slots from the first epoch whose leader schedule includes it
+(the schedule is computed one epoch ahead). The stake on the old account stays withdrawable by its stake authorities.
+The independent review proposed a withdrawer-authorized reset for this case; decision 7 rules it out while the
+withdrawer can be an Ed25519 key (a forger holding it could then reset the anchor), so it is left for when the
+withdrawer is an ML-DSA account (KNOWN-LIMITS).</p>
+<p><strong>Identity change after a rotation.</strong> The node identity can be changed at any time with the current anchored key.
+The old identity keeps the leader slots of the current and the next epoch (the schedule was computed before), but no
+vote account names it any more, so it has no anchor and its remaining slots are produced (or skipped) without one;
+only the new identity is enforced, once it has set its anchor. Keep the old keys until two epoch boundaries have
+passed if the old identity's machine keeps producing those slots.</p>
 <h2 id="identity-keys-6-shreds-one-ml-dsa-signature-per-slot-built-enable-mldsa-slot-signatures">6. Shreds: one ML-DSA signature per slot (BUILT, <code>enable_mldsa_slot_signatures</code>)</h2>
 <p>The leader already signs every FEC set's merkle root with Ed25519. Each FEC set also carries the previous FEC set's
-root (the chained merkle root). So the merkle root of the slot's last entry FEC set commits to the whole slot. The
-leader signs that one root with the ML-DSA identity key (<code>x1_mldsa_identity::SlotRootSignature</code>):</p>
+root (the chained merkle root). So the merkle root of the slot's last entry FEC set commits to the whole slot, <strong>as
+long as the chain is checked</strong> (below, "What binds the signature to the block"). The leader signs that one root with
+the ML-DSA identity key (<code>x1_mldsa_identity::SlotRootSignature</code>):</p>
 <pre><code class="language-text">payload   = version:u8 (=1) || slot:u64 LE || leader:[u8;32] || merkle_root:[u8;32]
 signature = ML-DSA.Sign(identity key, payload, &quot;x1-mldsa-slot-root-v1&quot;)
 </code></pre>
@@ -3772,7 +3867,8 @@ signature = ML-DSA.Sign(identity key, payload, &quot;x1-mldsa-slot-root-v1&quot;
 <p>With the gate active and a key configured (<code>--mldsa-identity</code>), the leader (<code>StandardBroadcastRun</code>):</p>
 <ol>
 <li>shreds the slot's last entries (ending with the final tick) <strong>without</strong> the last-in-slot flag;</li>
-<li>signs the merkle root of that last entry FEC set (<code>self.chained_merkle_root</code>);</li>
+<li>signs the merkle root of that last entry FEC set (<code>self.chained_merkle_root</code>, the root it just computed, which is
+   what a verifier recomputes from the shreds; <code>test_slot_finish_with_mldsa_slot_signature</code> checks the two agree);</li>
 <li>shreds one more data payload, the slot signature record, as the slot's <strong>final FEC set</strong> with last-in-slot. Its
    chained merkle root is the signed root. The slot's block id (the last FEC set's root) is that set's root.</li>
 </ol>
@@ -3785,23 +3881,49 @@ existing machinery, unchanged: the set is ordinary merkle data and coding shreds
 shred (turbine sigverify and retransmit check them as usual), erasure-coded, stored in the blockstore under the next
 indices, and repaired like any other shred (by index, and by "highest shred" since it holds the last index).</p>
 <p><strong>Blockstore</strong>: <code>get_slot_entries_with_shred_info</code> (RPC <code>getBlock</code>, ledger-tool, purge) skips a final range that is
-this record, so readers see the slot's entries only. Replay uses
+this record, so readers see the slot's entries only, and <code>get_entries_in_data_block</code> returns no entries for it
+(<code>CompletedDataSetsService</code> therefore sees an empty data set, with no warning per signed slot). Replay uses
 <code>get_slot_entries_with_shred_info_and_slot_signature(.., accept_slot_signature)</code>, which returns the record separately
-only when the gate is active; with the gate off the record is decoded like any batch and fails (<code>EmptyEntryBatch</code>), as
-on a node without this code.</p>
+only when the gate is active (each range is deshredded once). With the gate off the slot is dead, as on a node without
+this code: in live replay usually with <code>InvalidLastTick</code> (the final tick arrives before the record and is not
+last-in-slot), and when the whole slot is present at once (start-up replay, ledger-tool) with <code>EmptyEntryBatch</code> (the
+record decoded as an entry batch). Which error depends on arrival order; the verdict does not.</p>
+<p>If the signature set cannot be shredded (<code>TooManyShreds</code>: the extra 32 data shreds would pass
+<code>MAX_DATA_SHREDS_PER_SLOT</code>), the leader logs an error and leaves the slot without its last-in-slot shred instead of
+panicking; the slot is then never full and is skipped, as any slot the leader did not finish.</p>
 <h3 id="identity-keys-replay-rule">Replay rule</h3>
 <p>With the gate active (TowerBFT block path), once a slot is <strong>full</strong> (<code>confirm_slot_with_entries</code>, used by replay and by
 start-up / ledger-tool processing alike):</p>
 <ul>
 <li>the leader's <strong>anchor</strong> is read from bank state only (<code>leader_identity_anchors</code>, section 6a): the record of the
-  leader's primary vote account in the epoch stake snapshot, as of the slot's <strong>parent bank</strong> (the snapshot's
-  record if the parent holds none for the leader);</li>
-<li><strong>record present</strong>: it must decode strictly and verify (AWS-LC) over (slot, leader, chained merkle root of the
-  slot's last shred); if the leader has an anchor, its key must be an anchored key (same vote account, level and
-  commitment);</li>
+  active record of the leader's pinned (first anchored) vote account in the slot's <strong>parent bank</strong>;</li>
+<li><strong>record present</strong>: the signed root is recomputed from the slot's data shreds (<code>signed_slot_root</code>, below); the record
+  must decode strictly and verify (AWS-LC) over (slot, leader, that root); if the leader has an anchor, its key must be
+  the anchored key (same vote account, level and commitment);</li>
 <li><strong>record missing</strong>: accepted if the leader has no anchor; otherwise the slot is rejected;</li>
 <li>the genesis slot (0) is exempt (it has no leader).</li>
 </ul>
+<h3 id="identity-keys-what-binds-the-signature-to-the-block">What binds the signature to the block</h3>
+<p>The trailing set's <code>chained_merkle_root</code> field is only the trailer's <strong>claim</strong> about the root before it; it is covered
+by the leader's Ed25519 shred signature and nothing else. Replay therefore never takes the signed root from it.
+<code>check_mldsa_slot_signature</code> reads the slot's data shreds from the blockstore and <code>signed_slot_root</code> recomputes the
+root:</p>
+<ol>
+<li>every shred is a merkle shred of the slot, all shreds of a FEC set agree on its merkle root (recomputed from each
+   shred's merkle proof), FEC set 0 is present, the last-in-slot shred is in the last FEC set;</li>
+<li>every FEC set after the first chains to the merkle root of the FEC set before it (<code>BrokenChain</code> otherwise);</li>
+<li>the trailing set holds the record and nothing else: the FEC set before it ends a data range, and the trailing set's
+   only data-complete shred is its last-in-slot shred;</li>
+<li>the signed root is the merkle root of the FEC set before the trailing set, the slot's last entry FEC set.</li>
+</ol>
+<p>Any failure makes the slot dead (<code>InvalidMlDsaSlotSignature</code>), in live replay, start-up replay and
+<code>agave-ledger-tool verify</code> alike (all three use <code>confirm_slot_with_entries</code>). Each shred's merkle proof ties it to its
+FEC set's root, and each root commits to the one before it, all SHA-256. So a valid ML-DSA signature covers every
+entry the node replays, and the binding does not rest on Ed25519. It also does not depend on
+<code>validate_chained_block_id</code> (the window service's asynchronous chained-root duplicate check, which may or may not be
+active on a cluster): the check above is part of the replay verdict itself. Tested: a record copied from another
+block of the same slot and leader, and a block whose chain is broken between two entry FEC sets, are dead whether or
+not the leader is anchored.</p>
 <p>A rejected slot is <strong>dead</strong> (<code>BlockError::MissingMlDsaSlotSignature</code> / <code>InvalidMlDsaSlotSignature</code>, through the
 existing <code>mark_dead_slot</code> path). Dead rather than held-incomplete: a dead slot is excluded from fork choice
 deterministically and feeds the existing duplicate / ancestor-hashes repair machinery (if a correct version of the
@@ -3817,11 +3939,17 @@ next block on (section 6a); the leader runs with both keys during the rotation (
 <p><strong>Alpenglow</strong> (PHASED): with the <code>alpenglow</code> feature active the block is a sequence of block components with its own
 markers and a double-merkle block id; the trailing set would need a marker variant and a change to the double-merkle
 leaves. The rule above applies to TowerBFT blocks only (<code>mldsa_slot_signatures_active</code> is false once <code>alpenglow</code> is
-active), which is the path this cluster runs.</p>
+active), which is the path this cluster runs. The switch-off is not silent: the first time a node sees both gates
+active it logs one warning ("enable_mldsa_slot_signatures is active but so is alpenglow (from slot N): ML-DSA slot
+signatures are neither produced nor checked any more"). It also covers the TowerBFT
+blocks produced between the <code>alpenglow</code> activation and the migration slot: from the activation on, no slot needs
+or carries a slot signature.</p>
 <h3 id="identity-keys-costs">Costs</h3>
 <ul>
 <li>leader: one ML-DSA sign per own slot (866 µs at -87, measured; 0.2% of a core at 400 ms slots);</li>
-<li>every node: one verify per slot (62 µs at -87), plus the signature FEC set: 7,263 B of payload (3,776 B at -44),
+<li>every node: one verify per slot (62 µs at -87), one read of the slot's data shreds with one merkle proof per shred
+  to recompute the chain (SHA-256; not measured separately, it is part of the replay times in the tests), plus the
+  signature FEC set: 7,263 B of payload (3,776 B at -44),
   shredded as one FEC set of 32 data and 32 coding shreds at either level (merkle FEC sets are padded to 32 data
   shreds): 32 × 1,203 + 32 × 1,228 = 77,792 B on the wire per slot, about 194 KB/s (1.6 Mbit/s) received per node at
   400 ms slots, plus the usual retransmit fan-out for nodes that retransmit. Every slot already carries at least one
@@ -3838,28 +3966,97 @@ honest node reaches the same verdict on every slot.</p>
 <h3 id="identity-keys-rule-leader-identity-anchors-ledger-src-blockstore-processor-rs">Rule (<code>leader_identity_anchors</code>, <code>ledger/src/blockstore_processor.rs</code>)</h3>
 <p>For a slot <code>s</code> led by <code>L</code> and built on the block <code>p</code> (its parent):</p>
 <ol>
-<li><strong>Primary vote account.</strong> Of the vote accounts in the stake snapshot of <code>s</code>'s epoch
-   (<code>epoch_vote_accounts(epoch(s))</code>, the set the epoch's leader schedule was computed from) whose node identity is
-   <code>L</code> and that have stake, the one with the most stake; ties go to the smallest address. If there is none, <code>L</code> has
-   no anchor.</li>
-<li><strong>Key.</strong> The primary account's record for <code>L</code> in the state of <code>p</code>, after all of <code>p</code>'s transactions.</li>
-<li><strong>Floor.</strong> If <code>p</code>'s state holds no record for <code>L</code> in that account (account closed, node identity changed, record
-   bytes gone), the primary account's record in the stake snapshot applies.</li>
+<li><strong>Candidates.</strong> The vote accounts in <code>p</code>'s state (the stakes cache: every initialized vote account with lamports,
+   staked or not) whose node identity is <code>L</code> and that hold an <strong>active</strong> record made for <code>L</code>.</li>
+<li><strong>Pin (owner decision 6).</strong> Of those, the one anchored first: the smallest <code>(anchored slot, vote account address)</code>.
+   The anchored slot is the block that executed the set; rotations keep it. Its record's key is <code>L</code>'s anchor.</li>
+<li><strong>No candidate</strong>: <code>L</code> has no anchor, and a valid signature or none is accepted, as before.</li>
 </ol>
 <p>The result is at most one anchor (vote account, level, commitment). With an anchor, <code>s</code> must carry a valid signature
-by that key. Without one, a valid signature or none is accepted, as before.</p>
+by that key.</p>
 <p><strong>Activation delay D = 1 block, the same for set and rotate.</strong> A set or rotation executed in block <code>a</code> applies to
 every block whose parent is <code>a</code> or a descendant of <code>a</code>. Block <code>a</code> itself, and every block on a fork without <code>a</code>, is
 judged by the state before <code>a</code>. In particular, a leader's own slot that carries its set or rotation is judged by
 its parent's state: the old key, or no anchor. The delay counts blocks on the fork, not slots: after skipped slots,
 the next block built on <code>a</code> is already enforced. A rotation revokes the old key in the same block in which the new
-key becomes valid. The record's "slot of the last change" field is <code>a</code>, so <code>anchor_slot + 1</code> is the first slot that
-can be enforced.</p>
+key becomes valid. The record's anchored slot is <code>a</code> for a set, so <code>anchored slot + 1</code> is the first slot that can be
+enforced.</p>
+<h3 id="identity-keys-the-pin-owner-decision-6">The pin (owner decision 6)</h3>
+<p>The owner decided that the leader's primary vote account is the <strong>first</strong> vote account that anchored a key for its
+node identity, and that stake no longer chooses it once an anchor exists. Two designs were considered:</p>
+<ul>
+<li><strong>A per-identity "primary anchor" record</strong> in a new location (a PDA or sysvar keyed by node identity). It would
+  name the primary account explicitly, but it is a second piece of state that must be kept consistent with the
+  vote accounts (closing, identity changes, forks), a new account type and rent payer, and it gives up the "in the
+  vote account" decision of Dec 8.</li>
+<li><strong>A rule over the vote accounts' own records</strong> (built). Every record already carries what is needed: the identity
+  it was made for, whether it is active, and the slot of its set. The pin is a pure function of the parent bank's
+  vote accounts, so it is per fork by construction and needs no extra write.</li>
+</ul>
+<p>The rule handles the cases the decision lists:</p>
+<table>
+<thead>
+<tr>
+<th>case</th>
+<th>result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>no anchor yet for <code>L</code></td>
+<td>no anchor, as with the earlier most-stake rule (which also found no record then)</td>
+</tr>
+<tr>
+<td>a second vote account naming <code>L</code>, unanchored, gets more stake (delegation is permissionless)</td>
+<td>nothing changes: stake is not an input (tested)</td>
+</tr>
+<tr>
+<td>a second vote account naming <code>L</code> anchors later (for example a forger's, section "Ed25519 forger")</td>
+<td>later anchored slot: ignored while the first is active (tested)</td>
+</tr>
+<tr>
+<td>two accounts anchor in the same block</td>
+<td>smaller address wins (tested)</td>
+</tr>
+<tr>
+<td>the pinned account rotates its key</td>
+<td>anchored slot kept: still pinned, the new key applies from the next block (tested)</td>
+</tr>
+<tr>
+<td>the pinned account changes its node identity</td>
+<td>needs the anchored key (decision 7); the record is retired, so the next anchored account naming <code>L</code>, if any, is primary from the next block (tested)</td>
+</tr>
+<tr>
+<td>the pinned account is closed (full withdraw)</td>
+<td>needs the anchored key (decision 7); the account leaves the stakes cache, same as above (tested)</td>
+</tr>
+<tr>
+<td>a fork abandons the first anchor</td>
+<td>each fork computes the pin from its own state; on the fork without the set, <code>L</code> is unanchored or pinned to its own earliest account (tested)</td>
+</tr>
+<tr>
+<td>restart from a snapshot</td>
+<td>the records are account data, so a bank rebuilt from a snapshot gives the same pin (tested with a snapshot archive round trip)</td>
+</tr>
+</tbody>
+</table>
+<p>Because ending the pinned account's record needs its anchored ML-DSA key, nobody with Ed25519 keys only (the node
+identity, the withdrawer, stake authorities) can move the pin once it exists. A successor takes over only after the
+holder of the anchored key has ended the first anchor; that is a deliberate act of the key's owner.</p>
+<p><strong>No snapshot floor any more.</strong> The R6 rule read the primary account from the epoch stake snapshot and kept the
+snapshot's record as a floor when the parent no longer had one (account closed, identity changed, record gone). The
+floor existed because those exits were possible with Ed25519 keys alone. Under decision 7 each of them needs the
+anchored key, so the floor would only keep a key the owner deliberately ended in force for up to an epoch (the case
+the independent review raised as F-3). It was removed: the parent bank alone decides.</p>
+<p><strong>Before any anchor exists.</strong> The decision says to keep the most-stake rule until a leader has an anchor. The
+most-stake rule only chose which account to read a record from; with no record anywhere it yields no anchor, exactly
+like the pin rule with no candidate. So nothing is computed by stake at all, and the two rules agree on every leader
+without an anchor.</p>
 <h3 id="identity-keys-why-it-is-safe-one-verdict-per-slot-on-every-honest-node">Why it is safe: one verdict per slot on every honest node</h3>
 <ul>
-<li><strong>Only fork state goes in.</strong> The verdict on <code>s</code> depends on three things: the slot's leader (from the leader
-  schedule, built from the epoch stake snapshot), the epoch stake snapshot, and the state of <code>s</code>'s parent bank. All
-  three are fixed by the fork <code>s</code> is built on, and every node replays <code>s</code> on the same parent, because a block names
+<li><strong>Only fork state goes in.</strong> The verdict on <code>s</code> depends on two things: the slot's leader (from the leader
+  schedule, built from the epoch stake snapshot) and the state of <code>s</code>'s parent bank (its vote accounts). Both are
+  fixed by the fork <code>s</code> is built on, and every node replays <code>s</code> on the same parent, because a block names
   its parent. Gossip, the binding cache, arrival order and local timing are not inputs. A frozen parent's state never
   changes, so a verdict cannot change afterwards.</li>
 <li><strong>The parent, not the slot itself.</strong> <code>s</code>'s own transactions never decide which key must sign <code>s</code>. The leader knows
@@ -3867,8 +4064,8 @@ can be enforced.</p>
   the same function on the same bank as replay (<code>select_slot_signing_key</code>), and leader and verifiers agree.</li>
 <li><strong>Forks.</strong> Two forks with different anchors judge their blocks by their own history. A set or rotation on an
   abandoned fork never reaches the rooted fork.</li>
-<li><strong>Restarts, snapshots, ledger-tool.</strong> A bank loaded from a snapshot carries the accounts and the epoch stakes, so
-  its children compute what they computed before (tested with a snapshot archive round trip). The snapshot bank is
+<li><strong>Restarts, snapshots, ledger-tool.</strong> A bank loaded from a snapshot carries the accounts (and the genesis hash, set
+  from the genesis config on load), so its children compute what they computed before (tested with a snapshot archive round trip). The snapshot bank is
   the root and is never re-verified. Every slot replayed after it has its parent bank. <code>agave-ledger-tool verify</code> and
   start-up replay use the same path (<code>confirm_slot_with_entries</code>).</li>
 <li><strong>Why not D = 0</strong> (the slot's own state). The key that must sign <code>s</code> would then depend on the transactions in
@@ -3897,30 +4094,34 @@ can be enforced.</p>
 <h3 id="identity-keys-ed25519-forger-what-the-rule-prevents-and-what-remains">Ed25519 forger: what the rule prevents and what remains</h3>
 <ul>
 <li><strong>A new vote account naming the leader.</strong> Creating a vote account with node identity <code>L</code> and anchoring a key on it
-  needs only <code>L</code>'s Ed25519 signature and the forger's own ML-DSA key. The earlier lookup (R5) accepted any vote
-  account naming <code>L</code> in the parent bank's state, so such a forger could pick the key for <code>L</code>'s slots. The rule above
-  reads only <code>L</code>'s primary account in the epoch stake snapshot, which a vote account created during the epoch is not
-  part of (tested).</li>
-<li><strong>A set over an existing record:</strong> refused (op 0 is allowed only while the account has no record for its current
-  node identity). A rotation needs the anchored ML-DSA key. So with Ed25519 signatures of <code>L</code> alone, the anchor of
-  <code>L</code>'s primary account cannot be moved.</li>
-<li><strong>What remains</strong> (it needs more than <code>L</code>'s key):</li>
-<li><strong>The vote account's withdrawer.</strong> If it is an Ed25519 key, a forger holding it can point the account at another
-    identity and back (<code>UpdateValidatorIdentity</code>, also signed by the new identity, which the forger controls or
-    forges). The record then names another identity, and a set may overwrite it. That takes effect from the next
-    block, as with the R5 lookup. The snapshot floor covers only the state in between. An ML-DSA withdrawer (the
-    native ML-DSA account path of #71) closes this. Unchanged from section 11.</li>
-<li><strong>Stake.</strong> A forger's vote account naming <code>L</code> with more stake than <code>L</code>'s primary account becomes the primary from
-    the first epoch whose stake snapshot holds it. That is at least one full epoch later, visible on chain, and it
-    needs that much stake delegated to it. With Ed25519 broken, Ed25519 stake authorities can be forged too.
-    Pinning the primary account (for example, the account that anchored first stays primary until its record is
-    changed with its ML-DSA key) is a decision for the owner (below).</li>
+  needs only <code>L</code>'s Ed25519 signature and the forger's own ML-DSA key. Once <code>L</code> has an anchor, such an account has a
+  later anchored slot and is ignored (tested). Stake delegated to it changes nothing either.</li>
+<li><strong>A set over an existing record:</strong> refused (op 0 is allowed only while the account has no active record for its
+  current node identity). A rotation needs the anchored ML-DSA key.</li>
+<li><strong>The withdrawer</strong> (closed by decision 7): pointing the account at another identity and back, or the reset path
+  (withdraw everything, transfer back, <code>InitializeAccount</code>, set), needs the anchored key's signature while the record
+  is active. With the R6 rule a forger holding an Ed25519 withdrawer could re-anchor from the next block; that is no
+  longer possible. So with Ed25519 keys alone (node identity, withdrawer, stake authorities) neither the anchor of
+  <code>L</code>'s pinned account nor the pin itself can be moved.</li>
+<li><strong>What remains:</strong></li>
+<li><strong>Unanchored validators can be locked out.</strong> A forger with <code>L</code>'s Ed25519 key can anchor its own ML-DSA key for a
+    validator that has no anchor yet (a set needs only the node identity and the new key's proof of possession; on a
+    vote account the forger creates, its own withdrawer). From the next block <code>L</code>'s slots need the forger's key, so
+    <code>L</code>'s honest blocks are dead and the forger's are accepted. Under decision 7 the honest operator cannot end that
+    anchor (it needs the forger's key); recovery is a new identity and vote account. This is the strongest reason to
+    anchor before Ed25519 is at risk: an anchored validator is immune to it, an unanchored one is not.</li>
+<li><strong>The race for the first anchor.</strong> If the forger's set lands in the same block as the operator's first set, the
+    smaller address wins. Again only before the first anchor.</li>
+<li><strong>Leaders without an anchor</strong> remain forgeable (their slots need no signature).</li>
 </ul>
 <h3 id="identity-keys-gates">Gates</h3>
 <p>The lookup runs only while <code>enable_mldsa_slot_signatures</code> is active (replay and broadcast both check
 <code>mldsa_slot_signatures_active</code> first). With the gate off nothing is computed, no signature set is made or accepted,
 and blocks and bank hashes are as before. With <code>enable_mldsa_identity_anchor</code> inactive no record can exist, so every
-leader is unanchored. The lookup changes no account and no bank hash: it reads state.</p>
+leader is unanchored, and decision 7's checks are skipped (vote-program behaviour and bank hashes as before, tested).
+The lookup changes no account and no bank hash: it reads state. Decision 7 is part of the anchor gate (it only
+applies to accounts with an active record, which only that gate can create); the pin is part of the slot-signature
+gate (it is how replay and broadcast read the anchor).</p>
 <h2 id="identity-keys-7-gossip-signing-phased">7. Gossip signing (PHASED)</h2>
 <p>Signing every CRDS value with ML-DSA is impossible: a 4,627-byte signature does not fit a 1,188-byte payload. The
 batched alternative has each node sign, every T seconds, one root over the hashes of the values it originated in that
@@ -4029,14 +4230,14 @@ choice).</p>
 <td>2</td>
 <td><code>enable_mldsa_identity_anchor</code></td>
 <td><code>HpAdT1iXhao5v6XRhDAbFbTcAETmNzw7Mx64552rFpZj</code></td>
-<td>vote-program anchor instruction (both signatures); anchors pin the gossip cache</td>
+<td>vote-program anchor instruction (both signatures); identity change and close of an anchored account need the anchored key; anchors pin the gossip cache</td>
 <td>BUILT</td>
 </tr>
 <tr>
 <td>3</td>
 <td><code>enable_mldsa_slot_signatures</code></td>
 <td><code>36uSbzAU1zyGFgWkkUSeoKo1QcDsfLJfyDmgSZmCBm5u</code></td>
-<td>leaders with a key append the signature FEC set; replay rejects slots of anchored leaders without a valid one</td>
+<td>leaders with a key append the signature FEC set; replay walks the slot's FEC-set chain and rejects slots of anchored leaders without a valid signature; pinned primary vote account</td>
 <td>BUILT (TowerBFT path)</td>
 </tr>
 <tr>
@@ -4056,19 +4257,22 @@ choice).</p>
 </tbody>
 </table>
 <p>Prerequisites: the anchor transaction needs <code>enable_tx_v1</code>, <code>enable_x1_tx_v1_fees</code>, <code>enable_mldsa_precompile</code>, and,
-for both levels, <code>enable_tx_v1_8k</code> (an ML-DSA-87 set is 7,667 bytes; ML-DSA-87 keys also need <code>enable_mldsa_87</code>).
+for both levels, <code>enable_tx_v1_8k</code> (an ML-DSA-87 set is 7,699 bytes; ML-DSA-87 keys also need <code>enable_mldsa_87</code>).
 The slot-signature gate does not depend on the anchor gate (without anchors no leader is required to sign), but it is
-only useful after it.</p>
+only useful after it. It does not depend on <code>validate_chained_block_id</code> either: replay checks the FEC-set chain of a
+signed slot itself (section 6, "What binds the signature to the block").</p>
 <p>Activation rules:</p>
 <ul>
 <li>phase 1: once the stake running this binary is far above the supermajority. A v4.1 node loses only the isolated
-  chunk packets; the gate can be deactivated with no ledger effect.</li>
+  chunk packets. The gate has no ledger effect, so activating it early is low-risk; like every gate it stays active
+  once activated.</li>
 <li>phase 2: a vote-program change (consensus). Activate only when all stake runs this binary, like any feature gate
   that changes execution: an old node would fail the anchor transaction that new nodes execute, and fork off.</li>
 <li>phase 3: a block-format and replay change (consensus). Activate only when all stake runs this binary, and after
   operators who want an anchor run with <code>--mldsa-identity</code> (anchoring before running with the key costs the
   operator its leader slots, by design). An old node marks every slot that ends with the signature set dead
-  (<code>EmptyEntryBatch</code>), so a straggler forks off at the first signed slot; new nodes are unaffected.</li>
+  (<code>InvalidLastTick</code> in live replay, <code>EmptyEntryBatch</code> when the whole slot is present at once), so a straggler forks
+  off at the first signed slot; new nodes are unaffected.</li>
 <li>Order: 1 -&gt; 2 -&gt; 3. Like every feature gate, an activated gate stays active; testing a gate "off" means a cluster
   where it was never activated.</li>
 </ul>
@@ -4119,24 +4323,34 @@ cases).</p>
   adds no enforcement. The attacker cannot re-bind any pinned identity. Every node keeps the honest ML-DSA key of every
   validator it saw before the break, so phases 2 and 3 can be switched on later against keys bound before the break.
   That is why the binding goes first.</li>
-<li><strong>Ed25519 broken, phases 2 and 3 active</strong>: forged blocks are refused for every leader with an anchor (the forger
-  has no ML-DSA key whose commitment is on chain). A forger cannot move an anchor either: a rotation needs the
-  anchored ML-DSA key, and a fresh set over an existing record is refused. A vote account the forger creates for the
-  leader's identity is not consulted: only the leader's primary vote account in the epoch stake snapshot is (section
-  6a). Forged gossip values remain possible:
+<li><strong>Ed25519 broken, phases 2 and 3 active</strong>: forged blocks are refused for every leader with an anchor. The forger
+  has no ML-DSA key whose commitment is on chain, and replay checks the signature over the root it recomputes from
+  the block's own shreds (section 6, "What binds the signature to the block"), so copying a leader's published
+  signature record onto another block for the same slot does not help: that block is dead. What the slot signature
+  does not prevent is the leader itself producing two blocks for one slot (equivocation by the key holder), as with
+  Ed25519 today. A forger cannot move an anchor either: a rotation needs the anchored ML-DSA key, a fresh set over an
+  existing record is refused, and identity changes and closes of an anchored account need the anchored key
+  (decision 7). A vote account the forger creates for the leader's identity is not consulted once the leader has
+  an anchor: the pin is the first anchored account (section 6a). An <strong>unanchored</strong> leader can be locked out by a
+  forger who anchors first (section 6a). Forged gossip values remain possible:
   eclipse attempts and fake gossip votes (gossip votes are hints, while fork choice counts votes in blocks). Forged
   votes in blocks remain possible until the post-quantum Alpenglow certificate (section 8). Leaders without an anchor
   remain forgeable: that is the incentive to anchor.</li>
-<li><strong>Ed25519 broken, <code>UpdateValidatorIdentity</code></strong>: changing a vote account's node identity needs the withdrawer (and
-  the new identity). If the withdrawer is an Ed25519 key, a forger with the withdrawer's key can point the vote account
-  at a new identity and anchor a key for it; the vote account's stake then backs the forger's identity. Pointing it at
-  another identity and back lets the forger replace the anchor of the original identity from the next block (section
-  6a). Protecting the withdrawer is the native ML-DSA account path of #71 (an ML-DSA withdrawer); this PR does not
-  change it.</li>
+<li><strong>Ed25519 broken, <code>UpdateValidatorIdentity</code> and the reset path</strong>: changing an anchored vote account's node identity,
+  or closing it (the first step of the withdraw / transfer / <code>InitializeAccount</code> reset), needs the anchored key's
+  ML-DSA signature on top of the withdrawer (decision 7). A forger holding an Ed25519 withdrawer key can no longer
+  re-anchor an anchored account. It can still withdraw down to the rent-exempt minimum and, on an account that was
+  never anchored, point it anywhere; protecting the lamports is the native ML-DSA account path of #71 (an ML-DSA
+  withdrawer).</li>
 <li><strong>ML-DSA key stolen</strong>: the thief can sign slot roots only together with an Ed25519 signature, as long as Ed25519
   holds. The owner rotates on chain (anchored key + node identity). If the thief rotates first (it also needs the
-  node identity's Ed25519 signature), the owner loses the anchor; recovery is a vote-account identity change by the
-  withdrawer and a fresh set.</li>
+  node identity's Ed25519 signature), the owner loses the anchor and, under decision 7, cannot end it either (that
+  also needs the thief's key); recovery is a new identity and vote account (section 5, "Operator flow"). Keep the
+  node identity keypair and the ML-DSA key on different machines or media.</li>
+<li><strong>ML-DSA key lost</strong>: no rotation, identity change or close of that vote account is possible any more; its slots stay
+  dead. Recovery is a new identity and vote account (section 5). Back up the key.</li>
+<li><strong>Other clusters</strong>: anchor messages carry the genesis hash, so a signed set, rotation, identity change or close
+  cannot be replayed on another cluster (section 5, "Cluster binding").</li>
 <li><strong>Replay of an old binding</strong>: <code>Stale</code>. <strong>Unknown level, oversized record, malformed chunks</strong>: refused by
   <code>sanitize</code>, strict decode and the chunk limits.</li>
 </ul>
@@ -4155,7 +4369,7 @@ cases).</p>
 </tr>
 <tr>
 <td>anchor (phase 2)</td>
-<td>once per validator (and per rotation): 7,667 B transaction, 40,500 CU, 440,630 lamports</td>
+<td>once per validator (and per rotation): 7,699 B transaction, 40,500 CU, 440,950 lamports</td>
 </tr>
 <tr>
 <td>shreds (phase 3)</td>
@@ -4169,15 +4383,23 @@ cases).</p>
 </table>
 <h2 id="identity-keys-13-tests-anchor-and-slot-signatures">13. Tests (anchor and slot signatures)</h2>
 <ul>
-<li><strong>Anchor bytes</strong> (<code>x1-mldsa-program</code> <code>identity_anchor</code>, 5 tests; <code>x1-mldsa-identity</code> <code>anchor</code>): record encode /
-  decode / check hash / V4-only, instruction decode, message layout, precompile parse (one self-contained signature
-  only), commitment over every field.</li>
+<li><strong>Anchor bytes</strong> (<code>x1-mldsa-program</code> <code>identity_anchor</code>, 5 tests; <code>x1-mldsa-identity</code> <code>anchor</code>, 2 tests): record v2
+  encode / decode / check hash / V4-only / retired state, instruction decode, message v2 layout (genesis hash, ops 2
+  and 3), precompile parse (one self-contained signature only), commitment over every field; set / rotate /
+  identity-change / close authorizations verify against the expected messages.</li>
 <li><strong>Vote program in a bank</strong> (<code>solana-runtime</code> <code>bank::tests</code>):
   <code>test_mldsa_identity_anchor_set_rotate_and_rejections</code>, every case a real v1 transaction through the bank with the
   ML-DSA precompile: missing node-identity signer, wrong identity, tampered ML-DSA signature, a signature by another
   key, no ML-DSA instruction; set; replayed set; a "rotation" signed by the new key itself; a rotation with a stale
-  sequence; rotation by the anchored key; replayed rotation; <code>UpdateValidatorIdentity</code> keeps the record and the new
-  identity sets its own with sequence 3. <code>test_mldsa_identity_anchor_gate_off_bank_hash_unchanged</code>: with the gate off
+  sequence; a set signed for another cluster's genesis hash; rotation by the anchored key (anchored slot kept, checked
+  in a child bank); replayed rotation. Decision 7, each a real transaction: <code>UpdateValidatorIdentity</code> without the
+  ML-DSA instruction, signed by the rotated-away key, signed for another new identity, signed for another cluster:
+  refused, record unchanged; withdraw of the whole balance (the first step of the reset path) without the ML-DSA
+  instruction, with the wrong key, or signed for another recipient: refused; a partial withdraw: allowed; the signed
+  identity change: accepted, record retired (sequence 3); pointing the account back at the old identity does not
+  revive it; the old identity sets a new anchor (sequence 4); the signed close: account removed.
+  <code>test_mldsa_identity_change_gate_off_unchanged</code>: with the gate off the same identity change and full withdraw
+  succeed without any ML-DSA instruction. <code>test_mldsa_identity_anchor_gate_off_bank_hash_unchanged</code>: with the gate off
   the anchor transaction and a garbage vote instruction give the same error and the <strong>same bank hash</strong>; with the gate
   on the hash differs.</li>
 <li><strong>Record vs. vote-state writes</strong> (<code>solana-vote-program</code>
@@ -4185,39 +4407,61 @@ cases).</p>
   root, 64 epoch credits, 4 authorized voters: the vote program keeps epochs current - 1 ..= current + 2) is
   2,341 B and ends 1,293 B before the record (36 voter entries would still fit). Over such a state the record's bytes
   are unchanged through TowerSync (root moves, a credit is earned, timestamp), Authorize (voter, reaching 4 entries;
-  withdrawer), UpdateCommission, a partial Withdraw and UpdateValidatorIdentity (the record then names the old
-  identity and no longer counts). A full Withdraw zero-fills the closed account (SIMD-0185). V3 -&gt; V4 conversion: in a
+  withdrawer), UpdateCommission, a partial Withdraw and an <code>UpdateValidatorIdentity</code> to the same identity. With the
+  anchor gate on, an identity change and a full Withdraw without the anchored key's signature are refused
+  (<code>MissingRequiredSignature</code>); with the gate off they go through as before (the record then names the old identity
+  and no longer counts; a full Withdraw zero-fills the closed account, SIMD-0185). V3 -&gt; V4 conversion: in a
   V3 account every voter-chosen byte (authorized and prior voter keys) ends more than 1.5 KB before the record
   offset, the bytes there are program-computed epoch credits, the last timestamp or padding; after conversion they
   stay in place and are not a record (magic and check hash).</li>
 <li><strong>Gossip cache precedence</strong> (<code>x1-mldsa-identity</code> <code>cache</code>): an on-chain anchor overrides a gossip pin, a binding to
-  a non-anchored key is refused, dropped pins are reported.</li>
+  a non-anchored key is refused, dropped pins are reported; capacity is bounded and <code>retain_identities</code> frees room.
+  <code>chunks::newest_complete_set_wins</code>: two complete sets with the same wallclock resolve the same way in either order.
+  Service (<code>solana-core</code> <code>mldsa_identity_service</code>): <code>publishes_the_anchored_key_and_evicts_unstaked</code>, with two keys
+  configured the service publishes the first key, then, once the second is anchored, a rotation binding for it
+  signed by the first; an identity that is not staked in the root bank is evicted.</li>
+<li><strong>Key file</strong> (<code>x1-mldsa-identity</code> <code>keypair</code>): <code>key_file_readable_by_others_is_refused</code> (0640, 0604, 0620, 0602, 0644
+  refused; 0600 and 0400 load).</li>
 <li><strong>Slot signature record and FEC set</strong> (<code>solana-ledger</code> <code>shred::mldsa_slot_root</code>): record round trip and sizes at
   both levels; the signature set as a real final FEC set (chained to the signed root, Ed25519-verified, deshredded);
-  valid with and without an anchor, tampered signature, wrong root, wrong key, key not anchored, missing record.</li>
-<li><strong>Replay</strong> (<code>solana-ledger</code> <code>blockstore_processor</code>, <code>test_process_blockstore_mldsa_slot_signature</code>, 10 cases
+  valid with and without an anchor, tampered signature, wrong root, wrong key, key not anchored, missing record.
+  <code>signed_slot_root_walks_the_chain</code>: over real shreds of several FEC sets the recomputed root is the last entry FEC
+  set's, in any shred order; a broken middle link, the trailing set of another block for the same slot, a slot without
+  FEC set 0, and a trailing set chained to an entry FEC set that does not end a data range are each refused.</li>
+<li><strong>Replay</strong> (<code>solana-ledger</code> <code>blockstore_processor</code>, <code>test_process_blockstore_mldsa_slot_signature</code>, 14 cases
   through <code>process_blockstore_from_root</code>): gate on, anchored leader: signed slot frozen; missing set, other key,
-  other root: dead. Gate on, unanchored leader: unsigned and signed slots frozen, a bad signature dead. Gate off: an
-  unsigned slot frozen, a slot ending with a signature set dead (as on a node without this code).</li>
+  other root: dead. Gate on, unanchored leader: unsigned and signed slots frozen, a bad signature dead. Gate on,
+  anchored and unanchored: the leader's valid signature record copied onto another block of the same slot
+  (<code>reused_record</code>), and a block whose second entry FEC set does not chain to the first (<code>broken_middle_link</code>): dead.
+  These four fail with the R6 code, which took the root from the trailer. Gate off: an unsigned slot frozen, a slot
+  ending with a signature set dead (as on a node without this code). Every case also checks that
+  <code>get_entries_in_data_block</code> returns no entries for the record's range.</li>
 <li><strong>Leader</strong> (<code>solana-turbine</code> <code>test_slot_finish_with_mldsa_slot_signature</code>): with a key, the final tick is not
-  last-in-slot and the slot ends with the signature set; without a key, shreds as before.</li>
-<li><strong>Anchor lookup, section 6a</strong> (<code>solana-ledger</code> <code>blockstore_processor::tests::x1_anchor_lookup</code>, 8 tests; anchors
-  set and rotated by real v1 transactions through the vote program and the ML-DSA precompile):</li>
+  last-in-slot and the slot ends with the signature set, and the root the leader signed equals the root
+  <code>signed_slot_root</code> recomputes from the stored shreds; without a key, shreds as before.</li>
+<li><strong>Anchor lookup, section 6a</strong> (<code>solana-ledger</code> <code>blockstore_processor::tests::x1_anchor_lookup</code>, 8 tests; the leader
+  has two vote accounts from genesis, 1,000 and 5,000 SOL of stake; anchors set and rotated by real v1 transactions
+  through the vote program and the ML-DSA precompile):</li>
 <li><code>test_x1_anchor_set_applies_from_the_next_block</code>: delay boundary. A set in block 1 gives no anchor for block 1
     itself (D - 1), the anchor for block 2 (D) and block 3 (D + 1), and for block 9 on block 1 after skipped slots.
-    The record names slot 1, and the epoch stake snapshot still holds no record;</li>
+    The record's anchored slot is 1;</li>
 <li><code>test_x1_anchor_rotation_in_the_leaders_own_slot</code>: the block carrying the rotation is judged by the old key, its
     child only by the new key. The leader with both keys picks the old key for the first and the new key for the
     second, with only the old key it has nothing to sign the child with, and unanchored it uses its first key;</li>
 <li><code>test_x1_anchor_forks_diverge</code>: two forks rotate to different keys and each judges its children by its own key.
     A sibling without either rotation keeps the old key, and a fork from before the set has no anchor;</li>
-<li><code>test_x1_anchor_other_vote_accounts_of_the_leader_ignored</code>: a new vote account naming the leader with a record
-    for it (the Ed25519-only hijack) and an unstaked one from genesis are ignored, with and without an anchor on the
-    primary account;</li>
-<li><code>test_x1_anchor_snapshot_record_is_a_floor</code> (3 cases): node identity changed, record erased, account closed in
-    the parent: the snapshot's record still applies;</li>
+<li><code>test_x1_anchor_pinned_to_the_first_anchored_vote_account</code>: the smaller-stake account anchors first and is the
+    pin; the larger one, unanchored, does not switch enforcement off, and anchoring it later (or more stake on it)
+    does not move the pin;</li>
+<li><code>test_x1_anchor_same_slot_tie_on_address</code>: both accounts anchor in the same block; the smaller address is the pin;</li>
+<li><code>test_x1_anchor_pinned_account_identity_change_close_rotation</code>: a rotation of the pinned account keeps the pin;
+    after its (signed) identity change the record is retired and the second anchored account is the pin from the
+    next block; pointing the account back does not revive it; after a close the other account is the pin; with
+    neither left the leader is unanchored;</li>
+<li><code>test_x1_anchor_no_snapshot_floor</code>: the parent alone decides; the epoch stake snapshot's record is not consulted;</li>
 <li><code>test_x1_anchor_same_after_restart_from_snapshot</code>: a bank rebuilt from a full snapshot archive (same bank hash,
-    no parent) gives its child the same anchor as the original, the key from a rotation in the snapshot bank itself.</li>
+    same genesis hash, no parent) gives its child the same anchor as the original, the key from a rotation in the
+    snapshot bank itself.</li>
 <li><strong>Leader key choice</strong> (<code>solana-ledger</code> <code>shred::mldsa_slot_root::tests::test_select_slot_signing_key</code>): no anchor:
   the first key and the configured vote account; anchored: the matching key and the anchored vote account; not
   configured, other vote account, wrong level: none or the right account; what the leader signs with passes
@@ -4227,16 +4471,18 @@ cases).</p>
 <li><strong>Three-node local cluster</strong> (<code>local-cluster/tests/mldsa_slot_signatures.rs</code>, every feature active, nodes 0 and 1
   with keys, node 2 without; anchors set on chain for all three through the RPC / TPU path; node 0 also has a next
   key and rotates to it), two variants:</li>
-<li>gate on (<code>test_mldsa_slot_signatures_three_nodes</code>, pass): before the anchors every rooted slot of nodes 0 and 1
-    carried a verified signature set (59 + 44 slots) and node 2's unsigned slots were accepted (22 rooted). Node 2's
-    anchor landed mid-epoch in slot 141 (epoch 2). Every node 2 slot built on 141 or a rooted descendant (142, 164,
-    176, 192, 224, 252, 260, 272) is dead on node 0, the first in the anchor's own epoch: enforced one block after
-    the anchor (section 6a). None of its 30 later slots was rooted (the others build on dead ones). Node 0 rotated in
-    slot 191 and signed its next leader slot (200) with the new key; its rooted slots: 75 with the first key, 20
-    with the next one. Nodes 0 and 1 kept rooting signed slots (36 + 67). Signing in the debug build: 8-32 ms per
-    slot;</li>
+<li>gate on (<code>test_mldsa_slot_signatures_three_nodes</code>, pass, R7 run): before the anchors every rooted slot of nodes 0
+    and 1 carried a verified signature set (58 + 58 slots) and node 2's unsigned slots were accepted (20 rooted).
+    Node 2's anchor landed mid-epoch in slot 139 (epoch 2). Every node 2 slot built on 139 or a rooted descendant
+    (140, 164, 176, 192, 224, 252, 260) is dead on node 0, the first (140) right after the anchor's block: enforced
+    one block after the anchor (section 6a). None of its 28 later slots was rooted (the others build on dead ones).
+    Node 0 rotated in slot 189 and signed its next leader slot (190) with the new key; its rooted slots: 72 with
+    the first key, 22 with the next one. Nodes 0 and 1 kept rooting signed slots (36 + 66). An identity change of
+    node 1's anchored vote account (decision 7), simulated against the cluster: <code>MissingRequiredSignature</code> without
+    the anchored key's ML-DSA signature, no error with it. Signing in the debug build: 8-32 ms per slot;</li>
 <li>gate off (<code>..._gate_off</code>, pass): the same anchors land, no slot carries a signature set, node 2's slots keep
-    being rooted after its anchor (22 of 22), nothing dead.</li>
+    being rooted after its anchor (21 of 21), nothing dead; the identity-change check behaves the same (it is part
+    of the anchor gate, which is on).</li>
 </ul>
 <p>A fresh three-node local cluster in this repository sometimes never confirms a slot (seen in about half of the
   starts, with <code>enable_mldsa_slot_signatures</code> off and no ML-DSA key on any node as well), so the test restarts a
@@ -4244,13 +4490,17 @@ cases).</p>
   <code>ValidatorTpuConfig::new_for_tests</code> (local clusters) accepted TPU streams of at most 1,232 bytes, so every larger
   v1 transaction was silently dropped; it now accepts 8,192 bytes like the validator binary.
 * <strong>e2e</strong> (<code>mldsa-tests/e2e.sh</code>, single validator, then <code>agave-ledger-tool verify</code> over the whole ledger, which is the
-  follower's replay path), 14 rows, all pass:
-  * <code>anchor-on</code> (two keys, both gates on): set (7,667-byte transaction, fee 440,630 lamports); a replayed set, a
-    tampered signature, a rotation signed by a non-anchored key and a wrong node identity are refused with the record
-    unchanged; rotation to the next key (sequence 2), its replay refused; the leader's slots end with the signature
+  follower's replay path), 16 rows, all pass:
+  * <code>anchor-on</code> (two keys, both gates on): set in slot 36 (7,699-byte transaction, fee 440,950 lamports); a replayed
+    set, a tampered signature, a rotation signed by a non-anchored key and a wrong node identity are refused with the
+    record unchanged; rotation to the next key (sequence 2, anchored slot still 36), its replay refused; A6:
+    <code>UpdateValidatorIdentity</code> without the ML-DSA signature, with the rotated-away key and tampered, and a full
+    withdraw without it, refused for a missing signature with the record unchanged, and the identity change signed
+    by the anchored key simulates clean; the leader's slots end with the signature
     set (64 shreds) and are signed with the next key from the block right after the rotation's block (slot 38 -&gt;
     39); the whole ledger replays from genesis with every block valid;
-  * <code>anchor-nokey</code> (no key, gates on): set, rotation (sequence 2), replayed rotation refused, no signature sets;
+  * <code>anchor-nokey</code> (no key, gates on): set, rotation (sequence 2), replayed rotation refused, A6 as above, no
+    signature sets;
     replay accepts every slot up to the anchor's block (36) and rejects exactly the next one (37, "missing ML-DSA
     slot signature");
   * <code>anchor-off</code> (gates off, key given): the anchor instruction fails as an unknown vote instruction, no signature
@@ -4263,19 +4513,28 @@ cases).</p>
    TowerBFT block path; the Alpenglow block path is PHASED.</li>
 <li>Votes: <strong>wait for a post-quantum Alpenglow certificate</strong>. Not built (section 8).</li>
 <li>Slot-signature bandwidth (2026-12-08): <strong>kept as is</strong>, 77,792 B per slot, about 194 KB/s per node (section 6).</li>
-<li>Anchor activation (2026-12-08): <strong>faster than the epoch snapshot, without giving up consensus safety</strong>. BUILT
+<li>
+<p>Anchor activation (2026-12-08): <strong>faster than the epoch snapshot, without giving up consensus safety</strong>. BUILT
    (section 6a): one block after the change, on the same fork. Leaders run with both keys during a rotation
-   (<code>--mldsa-identity-next</code>), so the old "rotation window" question is resolved: there is no window.</li>
+   (<code>--mldsa-identity-next</code>), so the old "rotation window" question is resolved: there is no window.</p>
+</li>
+<li>
+<p>Primary vote account (2026-12-08 2:08 PM): <strong>the first vote account that anchored a key for the node identity</strong>,
+   per fork, no stake selection once an anchor exists. BUILT (section 6a, "The pin"): smallest (anchored slot,
+   address) among the parent bank's vote accounts with an active record for the leader; no snapshot floor.</p>
+</li>
+<li>Identity change (2026-12-08 2:08 PM): <strong>an anchored vote account's node identity change, and its close (the reset
+   path), need the anchored key's ML-DSA signature</strong>, under <code>enable_mldsa_identity_anchor</code>. BUILT (section 5,
+   "Ending an anchor"); the record is retired on an identity change and cannot be revived.</li>
 </ol>
 <p>Open for the owner:</p>
 <ul>
 <li>Gossip pins are not used to reject blocks; only on-chain anchors are (section 4, "Precedence"). Confirm.</li>
-<li>Primary vote account (section 6a): the account with the most stake in the epoch stake snapshot. A forger with
-  stake (or forged Ed25519 stake authorities) could make its own vote account for the leader primary from a later
-  epoch. Pin it instead (the account that anchored first stays primary until changed with its ML-DSA key)?</li>
-<li>Identity changes (<code>UpdateValidatorIdentity</code>) of an anchored vote account by an Ed25519 withdrawer re-anchor from
-  the next block. Require the anchored ML-DSA key for that change (a vote-program rule under the anchor gate), or
-  rely on ML-DSA withdrawers?</li>
+<li>Key loss is unrecoverable for that vote account under decision 7 (section 5, "Operator flow"): recovery is a new
+  identity and vote account. A withdrawer-authorized reset would undo decision 7 for Ed25519 withdrawers; revisit when
+  withdrawers can be ML-DSA accounts?</li>
+<li>A forger with an unanchored validator's Ed25519 key can anchor first and lock it out (section 6a). Anchoring every
+  validator early is the mitigation; confirm that no on-chain remedy is wanted.</li>
 <li>Gate keys are dev keys: rotate them before any public cluster.</li>
 </ul></article><article id="rollout"><p class="gen">rollout.md</p><h1 id="rollout-ml-dsa-feature-rollout">ML-DSA feature rollout</h1>
 <p>All of the PRs named below ship together in the combined ML-DSA release (PR #71, branch <code>feat/mldsa-v41-combined</code>). Recommended activation order: below and <a href="#tech-design-guide">TECH-DESIGN-GUIDE.md</a> §16.</p>
@@ -4358,14 +4617,14 @@ cases).</p>
 <tr>
 <td><code>enable_mldsa_identity_anchor</code></td>
 <td><code>HpAdT1iXhao5v6XRhDAbFbTcAETmNzw7Mx64552rFpZj</code></td>
-<td>the vote program accepts the ML-DSA identity anchor instruction (tag <code>0x58314941</code>): a commitment to the validator's ML-DSA identity key in the last 128 bytes of its vote account, set by the new key (proof of possession) and rotated by the anchored key, always with the node identity's Ed25519 signature; the ML-DSA signature is an ML-DSA precompile instruction in the same transaction; replay-safe (sequence). Before activation the instruction fails like any unknown vote instruction; vote accounts and bank hashes are unchanged. Anchors also pin the gossip binding cache (<a href="#identity-keys">IDENTITY-KEYS.md</a> §5)</td>
+<td>the vote program accepts the ML-DSA identity anchor instruction (tag <code>0x58314941</code>): a commitment to the validator's ML-DSA identity key in the last 128 bytes of its vote account, set by the new key (proof of possession) and rotated by the anchored key, always with the node identity's Ed25519 signature; the ML-DSA signature is an ML-DSA precompile instruction in the same transaction; replay-safe (sequence) and bound to the cluster (genesis hash in the signed message). While a vote account holds an active anchor, <code>UpdateValidatorIdentity</code> to another identity and a withdraw of the whole balance (close, and so the withdraw / re-initialize reset) also need the anchored key's ML-DSA signature (decision of 2026-12-08). Before activation the instruction fails like any unknown vote instruction; vote accounts and bank hashes are unchanged. Anchors also pin the gossip binding cache (<a href="#identity-keys">IDENTITY-KEYS.md</a> §5)</td>
 <td><code>enable_mldsa_precompile</code>, v1 accepted, <code>enable_tx_v1_8k</code> (the transaction is 4.2-7.8 KB); <code>enable_mldsa_87</code> for an ML-DSA-87 key</td>
 <td>7</td>
 </tr>
 <tr>
 <td><code>enable_mldsa_slot_signatures</code></td>
 <td><code>36uSbzAU1zyGFgWkkUSeoKo1QcDsfLJfyDmgSZmCBm5u</code></td>
-<td>leaders started with <code>--mldsa-identity</code> end each slot with a trailing signature FEC set (the ML-DSA signature over the merkle root of the slot's last entry FEC set); replay (TowerBFT blocks) marks dead a full slot whose leader has an anchor and no valid signature, or that carries an invalid one; leaders without an anchor are accepted. Block-format change: before activation nothing is produced and a slot ending with the set is dead (<a href="#identity-keys">IDENTITY-KEYS.md</a> §6)</td>
+<td>leaders started with <code>--mldsa-identity</code> end each slot with a trailing signature FEC set (the ML-DSA signature over the merkle root of the slot's last entry FEC set); replay (TowerBFT blocks) recomputes the signed root from the slot's FEC-set chain and marks dead a full slot whose leader has an anchor and no valid signature, or that carries an invalid one or a broken chain; the leader's anchor is that of its first anchored vote account (the pin) in the parent bank; leaders without an anchor are accepted. Block-format change: before activation nothing is produced and a slot ending with the set is dead (<a href="#identity-keys">IDENTITY-KEYS.md</a> §6)</td>
 <td>– in code; useful after <code>enable_mldsa_identity_anchor</code> (without anchors nobody is required to sign)</td>
 <td>8</td>
 </tr>
@@ -4444,7 +4703,7 @@ cases).</p>
 <li><code>enable_mldsa_accounts</code> and <code>enable_tx_v1_8k</code>.</li>
 <li><code>enable_mldsa_87</code>, with or after <code>enable_mldsa_accounts</code> and <code>enable_tx_v1_8k</code> (before <code>enable_tx_v1_8k</code> a native ML-DSA-87 transaction is simply too large).</li>
 <li><code>enable_mldsa_identity_binding</code>, independent of steps 1-5. It changes gossip only, not bank hashes. It still waits for the release rule: a v4.1 node cannot decode a binding chunk and drops each packet that holds one (one chunk per packet, so nothing else is lost). Operators first add <code>--mldsa-identity &lt;KEYFILE&gt;</code> (from <code>mldsa-cli identity-keygen</code>).</li>
-<li><code>enable_mldsa_identity_anchor</code>, after steps 2, 4 and 5 (the anchor transaction is an ML-DSA precompile transaction over 4,096 bytes). A vote-program change: it changes bank hashes once used. Validators then run with <code>--mldsa-identity</code> and anchor their key (<code>mldsa-cli identity-anchor</code>).</li>
+<li><code>enable_mldsa_identity_anchor</code>, after steps 2, 4 and 5 (the anchor transaction is an ML-DSA precompile transaction over 4,096 bytes). A vote-program change: it changes bank hashes once used. Validators then run with <code>--mldsa-identity</code> and anchor their key (<code>mldsa-cli identity-anchor</code>), early: an anchored validator cannot be locked out by an Ed25519 forger, an unanchored one can. Operators back up the anchored key: changing the vote account's node identity or closing it needs it from then on (<code>mldsa-cli identity-change</code>, <code>vote-close</code>), and a lost key cannot be replaced on that vote account. Key files must be mode 0600 (refused otherwise).</li>
 <li><code>enable_mldsa_slot_signatures</code>, after step 7 and once the validators that anchored run with their key (an anchored leader that does not sign loses its slots). A block-format change: a node without this release marks every signed slot dead. Once it is active, an anchor set or rotated later is enforced from the next block on the same fork (<a href="#identity-keys">IDENTITY-KEYS.md</a> §6a): operators load the key before anchoring it, and both keys (<code>--mldsa-identity</code> + <code>--mldsa-identity-next</code>) before rotating. The trailing signature set costs 77,792 B per slot, about 194 KB/s per node (decided 2026-12-08: kept as is). Votes stay Ed25519 by decision (wait for a post-quantum Alpenglow certificate, <a href="#identity-keys">IDENTITY-KEYS.md</a> §8).</li>
 </ol>
 <h2 id="rollout-release-rule-fork-risk">Release rule (fork risk)</h2>
@@ -5564,9 +5823,10 @@ export type X1MldsaFeature = {
 PR #71, on which code, with which gate setup, and what came out. All runs are local, on x86_64, the only
 supported validator architecture.</p>
 <p><strong>Code under test.</strong> Everything below except the JS SDK and the differential tests ran on the code of
-<code>0229c1f5be</code> (2026-12-08, R6: anchored keys effective one block after the change, <code>--mldsa-identity-next</code>,
-<a href="#identity-keys"><code>IDENTITY-KEYS.md</code></a> §6a). The runs used the working tree before it was split into commits; the
-last of those commits applies CI's pinned nightly rustfmt, formatting only. The JS SDK and differential results are
+<code>4f1fdcd811</code> (2026-12-08, R7: primary vote account pinned to the first anchored one, identity change and close of
+an anchored vote account need the anchored key, replay recomputes the signed root from the FEC-set chain, anchor
+message bound to the genesis hash; <a href="#identity-keys"><code>IDENTITY-KEYS.md</code></a>). The runs used the working tree before it
+was split into commits (same code). The JS SDK and differential results are
 from code head <code>80f2ecdf2e</code>; neither the SDK nor the verifier changed since.</p>
 <h2 id="testing-summary">Summary</h2>
 <table>
@@ -5579,15 +5839,15 @@ from code head <code>80f2ecdf2e</code>; neither the SDK nor the verifier changed
 <tbody>
 <tr>
 <td>localnet e2e gate matrix (<code>run.sh e2e</code>)</td>
-<td><strong>543 / 543 rows pass</strong> over 15 validator runs (12 earlier runs + <code>anchor-on</code>, <code>anchor-nokey</code>, <code>anchor-off</code>, each ending with a ledger replay from genesis; one-block anchor activation and a rotation with both keys asserted), 0 validators left running</td>
+<td><strong>545 / 545 rows pass</strong> over 15 validator runs (12 earlier runs + <code>anchor-on</code>, <code>anchor-nokey</code>, <code>anchor-off</code>, each ending with a ledger replay from genesis; one-block anchor activation, a rotation with both keys that keeps the anchored slot, and identity change / close refused without the anchored key asserted), 0 validators left running</td>
 </tr>
 <tr>
 <td>three-node local cluster (<code>local-cluster/tests/mldsa_slot_signatures.rs</code>)</td>
-<td>gate on and gate off: pass; an anchor set mid-epoch is enforced from the next block (see below)</td>
+<td>gate on and gate off: pass; an anchor set mid-epoch is enforced from the next block; an anchored vote account's identity change is refused without the ML-DSA signature (see below)</td>
 </tr>
 <tr>
 <td>Rust unit tests (<code>run.sh unit</code>, 29 workspace crates + the localnet tool build)</td>
-<td><strong>3,605 pass, 0 fail, 21 ignored</strong>; 7 <code>solana-runtime</code> snapshot tests failed with <code>ENOMEM</code> in the 4-thread run and passed alone at 1 thread (accepted, see below); the scheduler-pool tests did not hang in this run (known upstream hang, see below)</td>
+<td><strong>3,612 pass, 0 fail, 21 ignored</strong>; 9 <code>solana-runtime</code> snapshot tests failed with <code>ENOMEM</code> in the 4-thread run, 7 passed in the 1-thread re-run and 2 when run alone afterwards (accepted, see below); the scheduler-pool tests did not hang in this run (known upstream hang, see below)</td>
 </tr>
 <tr>
 <td>JavaScript SDK (<code>run.sh js</code>, <code>tools/mldsa-js</code>)</td>
@@ -5761,9 +6021,9 @@ including expected rejections. The active gates of every run were read back from
 <td>– (<code>--mldsa-identity K1 --mldsa-identity-next K2</code>, ML-DSA-87)</td>
 <td style="text-align: right;">–</td>
 <td style="text-align: right;">–</td>
-<td style="text-align: right;">6</td>
-<td style="text-align: right;">6</td>
-<td>the identity anchor is set in the vote account (7,667-byte transaction, fee 440,630 lamports, level 87, sequence 1); a replayed set, a tampered signature, a non-anchored key and a wrong node identity are refused, record unchanged; rotation K1 -&gt; K2 (sequence 2), its replay refused; the leader's slots carry the signature FEC set (64 shreds) and switch to K2 in the block right after the rotation's block (rotation in slot 38, first K2 slot 39); <code>agave-ledger-tool verify</code> replays the ledger from genesis with every block valid</td>
+<td style="text-align: right;">7</td>
+<td style="text-align: right;">7</td>
+<td>the identity anchor is set in the vote account in slot 36 (7,699-byte transaction, fee 440,950 lamports, level 87, sequence 1); a replayed set, a tampered signature, a non-anchored key and a wrong node identity are refused, record unchanged; rotation K1 -&gt; K2 (sequence 2, anchored slot still 36), its replay refused; <code>UpdateValidatorIdentity</code> without the ML-DSA signature, with the rotated-away key K1 and tampered, and a full withdraw without it, are refused (missing signature) with the record unchanged, and the identity change signed by K2 simulates clean; the leader's slots carry the signature FEC set (64 shreds) and switch to K2 in the block right after the rotation's block (rotation in slot 38, first K2 slot 39); <code>agave-ledger-tool verify</code> replays the ledger from genesis with every block valid</td>
 </tr>
 <tr>
 <td>14</td>
@@ -5771,9 +6031,9 @@ including expected rejections. The active gates of every run were read back from
 <td>– (no <code>--mldsa-identity</code>)</td>
 <td style="text-align: right;">–</td>
 <td style="text-align: right;">–</td>
-<td style="text-align: right;">5</td>
-<td style="text-align: right;">5</td>
-<td>anchor set and rotated (sequence 2), replayed rotation refused, no signature sets; the ledger replay accepts every slot up to the anchor's block (36) and rejects exactly the next one (37: "slot leader has an ML-DSA identity anchor but the slot has no signature"): one-block activation</td>
+<td style="text-align: right;">6</td>
+<td style="text-align: right;">6</td>
+<td>anchor set and rotated (sequence 2, anchored slot kept), replayed rotation refused, identity change and close refused without the anchored key (as in <code>anchor-on</code>), no signature sets; the ledger replay accepts every slot up to the anchor's block (36) and rejects exactly the next one (37: "slot leader has an ML-DSA identity anchor but the slot has no signature"): one-block activation</td>
 </tr>
 <tr>
 <td>15</td>
@@ -5791,9 +6051,9 @@ including expected rejections. The active gates of every run were read back from
 <td></td>
 <td style="text-align: right;"><strong>443</strong></td>
 <td style="text-align: right;"><strong>76</strong></td>
-<td style="text-align: right;"><strong>24</strong></td>
-<td style="text-align: right;"><strong>543</strong></td>
-<td><strong>543 pass, 0 fail</strong></td>
+<td style="text-align: right;"><strong>26</strong></td>
+<td style="text-align: right;"><strong>545</strong></td>
+<td><strong>545 pass, 0 fail</strong></td>
 </tr>
 </tbody>
 </table>
@@ -5809,15 +6069,24 @@ nodes 0 and 1 run with an ML-DSA-87 key, node 2 without one; all three get an an
 also runs with an ML-DSA-44 next key (<code>--mldsa-identity-next</code>) and rotates to it after the anchors.</p>
 <ul>
 <li><code>test_mldsa_slot_signatures_three_nodes</code> (both gates on, pass): before the anchors, every leader's slots are rooted
-  (nodes 0 and 1 sign, node 2's 22 unsigned slots are accepted: no anchor, no requirement). Node 2's anchor landed
-  <strong>mid-epoch</strong> in slot 141 (epoch 2). Its slots built on slot 141 or a rooted descendant (142, 164, 176, 192, 224,
-  252, 260, 272) are all dead on node 0, the first of them, 142, in the anchor's own epoch: <strong>activation one block
-  after the anchor</strong>, not at the next stake snapshot. None of its 30 scheduled slots after the anchor is rooted (the
-  rest build on dead ones). Node 0 rotated in slot 191; its next leader slot (200) was signed with the new key ("signing
-  key changed"), and its rooted slots split 75 (first key, before) / 20 (next key, after), all valid. Nodes 0 and 1
-  kept rooting signed slots (36 and 67 after the anchors).</li>
+  (nodes 0 and 1 sign, 58 each; node 2's 20 unsigned slots are accepted: no anchor, no requirement). Node 2's anchor
+  landed <strong>mid-epoch</strong> in slot 139 (epoch 2). Its slots built on slot 139 or a rooted descendant (140, 164, 176, 192,
+  224, 252, 260) are all dead on node 0, the first of them, 140, right after the anchor's block: <strong>activation one
+  block after the anchor</strong>. None of its 28 scheduled slots after the anchor is rooted (the rest build on dead ones).
+  Node 0 rotated in slot 189 (its anchored slot stays 73: the pin); its next leader slot (190) was signed with the new
+  key ("signing key changed"), and its rooted slots split 72 (first key) / 22 (next key), all valid. Nodes 0 and 1
+  kept rooting signed slots (36 and 66 after the anchors). Owner decision of 2026-12-08 2:08 PM: an
+  <code>UpdateValidatorIdentity</code> of node 1's anchored vote account, simulated against the cluster, is refused without the
+  anchored key's ML-DSA signature (<code>InstructionError(0, MissingRequiredSignature)</code>) and succeeds with it.</li>
 <li><code>test_mldsa_slot_signatures_three_nodes_gate_off</code> (<code>enable_mldsa_slot_signatures</code> deactivated, pass): no
-  signature sets, node 2's slots are rooted after its anchor (22 / 22 scheduled), nothing dead.</li>
+  signature sets, node 2's slots are rooted after its anchor (21 / 21 scheduled), nothing dead; the identity-change
+  check gives the same result (it belongs to the anchor gate, which is on). This variant needed five cluster starts
+  (the known no-root start, below).</li>
+<li>Not run as a cluster: stake moved to a second, unanchored vote account of the same leader. New stake activates
+  over several epoch boundaries (stake warm-up) and the test cluster's epochs double in length each time, so the
+  scenario would add tens of minutes to a test that already restarts clusters; and the pin has no stake input at
+  all. It is covered by <code>x1_anchor_lookup::test_x1_anchor_pinned_to_the_first_anchored_vote_account</code>: the leader's
+  second vote account, with five times the stake and no anchor, stays ignored.</li>
 </ul>
 <p>Harness fix found by this test: <code>ValidatorTpuConfig::new_for_tests</code> used the QUIC default of 1,232 bytes per
 stream, so every local-cluster transaction over 1,232 bytes (any ML-DSA transaction) was dropped silently; the
@@ -5878,7 +6147,7 @@ the ML-DSA work touches, with 4 test threads; <code>solana-core</code>'s <code>t
 </tr>
 <tr>
 <td><code>solana-core</code></td>
-<td style="text-align: right;">672</td>
+<td style="text-align: right;">673</td>
 <td style="text-align: right;">0</td>
 <td style="text-align: right;">4</td>
 </tr>
@@ -5908,7 +6177,7 @@ the ML-DSA work touches, with 4 test threads; <code>solana-core</code>'s <code>t
 </tr>
 <tr>
 <td><code>solana-ledger</code></td>
-<td style="text-align: right;">363</td>
+<td style="text-align: right;">368</td>
 <td style="text-align: right;">0</td>
 <td style="text-align: right;">3</td>
 </tr>
@@ -5932,8 +6201,8 @@ the ML-DSA work touches, with 4 test threads; <code>solana-core</code>'s <code>t
 </tr>
 <tr>
 <td><code>solana-runtime</code></td>
-<td style="text-align: right;">706</td>
-<td style="text-align: right;">0 (7 <code>ENOMEM</code> in parallel, passed at 1 thread)</td>
+<td style="text-align: right;">705</td>
+<td style="text-align: right;">0 (9 <code>ENOMEM</code> in parallel: 7 passed in the 1-thread re-run, the other 2 hit <code>ENOMEM</code> again there and passed when run alone afterwards)</td>
 <td style="text-align: right;">3</td>
 </tr>
 <tr>
@@ -5998,7 +6267,7 @@ the ML-DSA work touches, with 4 test threads; <code>solana-core</code>'s <code>t
 </tr>
 <tr>
 <td><code>x1-mldsa-identity</code></td>
-<td style="text-align: right;">24</td>
+<td style="text-align: right;">26</td>
 <td style="text-align: right;">0</td>
 <td style="text-align: right;">0</td>
 </tr>
@@ -6016,7 +6285,7 @@ the ML-DSA work touches, with 4 test threads; <code>solana-core</code>'s <code>t
 </tr>
 <tr>
 <td><strong>total</strong></td>
-<td style="text-align: right;"><strong>3,605</strong></td>
+<td style="text-align: right;"><strong>3,612</strong></td>
 <td style="text-align: right;"><strong>0</strong></td>
 <td style="text-align: right;"><strong>21</strong></td>
 </tr>
@@ -6085,6 +6354,42 @@ without <code>agave-unstable-api</code>, which compiles the pool's library (and 
 <li><code>x1-mldsa-identity</code>: set / rotate instructions verify; an on-chain anchor takes precedence over gossip.</li>
 <li><code>solana-local-cluster</code> <code>mldsa_slot_signatures</code> (gate on, gate off; see above).</li>
 </ul>
+<p>Pin, identity change and the independent review of the identity work (R7, <a href="#identity-keys"><code>IDENTITY-KEYS.md</code></a>
+§5 "Ending an anchor", §6 "What binds the signature to the block", §6a "The pin"), tests added or changed:</p>
+<ul>
+<li><code>solana-ledger</code> <code>blockstore_processor::test_process_blockstore_mldsa_slot_signature</code>, now 14 cases: the leader's
+  valid signature record on another block of the same slot (<code>*_reused_record</code>) and a block whose second entry FEC
+  set does not chain to the first (<code>*_broken_middle_link</code>), anchored and unanchored: all four dead. With the R6 code
+  (root taken from the trailer) the four slots were frozen (checked by temporarily restoring the old root source).
+  Every case also checks that the record's range yields no entries (<code>get_entries_in_data_block</code>).</li>
+<li><code>solana-ledger</code> <code>shred::mldsa_slot_root::tests::signed_slot_root_walks_the_chain</code>: the recomputed root over one,
+  three and multi-FEC-set batches, in any shred order; broken middle link, another block's trailing set, no FEC set
+  0, and a trailing set after an entry set that does not end a data range: refused.</li>
+<li><code>solana-ledger</code> <code>x1_anchor_lookup</code>, 8 tests, rewritten for the pin (the leader has two vote accounts from genesis,
+  1,000 and 5,000 SOL): first anchored account pinned (the larger, unanchored one ignored; anchoring it later does
+  not move the pin), same-slot tie on address, rotation keeps the pin, signed identity change and close hand over
+  to the next anchored account, pointing back does not revive, no snapshot floor, the same pin after a restart from
+  a snapshot archive (genesis hash restored too); delay boundary, rotation in the leader's own slot and diverging
+  forks as before.</li>
+<li><code>solana-runtime</code> <code>test_mldsa_identity_anchor_set_rotate_and_rejections</code> (extended) and the new
+  <code>test_mldsa_identity_change_gate_off_unchanged</code>: a set signed for another cluster refused; the anchored slot kept
+  by a rotation; <code>UpdateValidatorIdentity</code> without the ML-DSA instruction, with the rotated-away key, for another
+  identity or another cluster refused; full withdraw without it, with the wrong key or for another recipient
+  refused; partial withdraw allowed; the signed change retires the record (sequence 3), pointing back does not
+  revive it, a new set gives sequence 4; the signed close removes the account; gate off: identity change and full
+  withdraw succeed with no ML-DSA instruction.</li>
+<li><code>solana-vote-program</code> <code>mldsa_identity_anchor_record</code>: the gated identity change and full withdraw are refused
+  without the ML-DSA signature; a same-identity update is allowed.</li>
+<li><code>solana-turbine</code> <code>test_slot_finish_with_mldsa_slot_signature</code>: the root the leader signed equals the root
+  <code>signed_slot_root</code> recomputes from the stored shreds.</li>
+<li><code>x1-mldsa-program</code> / <code>x1-mldsa-identity</code>: record v2 and message v2 layouts, identity-change and close
+  authorizations; <code>key_file_readable_by_others_is_refused</code>; <code>chunks::newest_complete_set_wins</code> (same-wallclock tie
+  in either order); cache capacity frees room after <code>retain_identities</code>.</li>
+<li><code>solana-core</code> <code>mldsa_identity_service::publishes_the_anchored_key_and_evicts_unstaked</code>.</li>
+<li>local cluster: identity change of an anchored vote account refused without the ML-DSA signature, accepted with it;
+  the rotation keeps the anchored slot. e2e: <code>anchor-on</code> / <code>anchor-nokey</code> A3 (anchored slot kept) and A6 (identity
+  change and close need the anchored key).</li>
+</ul>
 <p>Anchor activation one block after the change (R6, <a href="#identity-keys"><code>IDENTITY-KEYS.md</code></a> §6a), tests added:</p>
 <ul>
 <li><code>solana-ledger</code> <code>blockstore_processor::tests::x1_anchor_lookup</code>, 8 tests (anchors set and rotated by real v1
@@ -6144,9 +6449,9 @@ order, AWS-LC unexpected-failure handling and its counter.</p>
   off-repo).</li>
 </ul>
 <h2 id="testing-since-the-e2e-run">Since the e2e run</h2>
-<p>Every result on this page except JS and differential is from the R6 code (<code>0229c1f5be</code>). The commit after it
+<p>Every result on this page except JS and differential is from the R7 code (<code>4f1fdcd811</code>). The commit after it
 changes docs only.</p>
-<p>Earlier revisions' full runs (code head <code>c2a7bb5514</code>: e2e 541 / 541 over 15 runs, Rust 3,596 pass at <code>a3a37e6ed1</code>;
+<p>Earlier revisions' full runs (code head <code>0229c1f5be</code>: e2e 543 / 543 over 15 runs, Rust 3,605 pass; code head <code>c2a7bb5514</code>: e2e 541 / 541 over 15 runs, Rust 3,596 pass at <code>a3a37e6ed1</code>;
 code head <code>3d59bba6be</code>: e2e 529 / 529 over 12 runs, Rust 3,316 pass; code head <code>80f2ecdf2e</code>: e2e 336 / 336 over 10
 runs, Rust 3,056 pass) are in the history of this file.</p>
 <h2 id="testing-how-to-rerun">How to rerun</h2>
@@ -6557,7 +6862,7 @@ followed by my answer and pointers to where the details are. Points I still have
 <tr>
 <td>15</td>
 <td>Post-quantum plan for validator-level signatures?</td>
-<td>Decided: validator identity keys move to ML-DSA. Built in #71: binding in gossip, the on-chain anchor in the vote account (both signatures), and the trailing slot-signature FEC set enforced in replay for anchored leaders. Votes: decided to wait for a post-quantum Alpenglow certificate. Gossip signing and the Alpenglow block path are phased</td>
+<td>Decided: validator identity keys move to ML-DSA. Built in #71: binding in gossip, the on-chain anchor in the vote account (both signatures), and the trailing slot-signature FEC set enforced in replay for anchored leaders (primary vote account pinned to the first anchored one; identity change needs the anchored key). Votes: decided to wait for a post-quantum Alpenglow certificate. Gossip signing and the Alpenglow block path are phased</td>
 <td>Decisions; built in #71</td>
 </tr>
 <tr>
@@ -6710,9 +7015,20 @@ validator's gossip, its shreds as leader and its votes. The design, with measure
   verify and one extra FEC set per node (77,792 B, about 194 KB/s per node; decided 2026-12-08: kept as is).
   Tested in unit tests, a three-node local cluster and the localnet e2e.</li>
 <li><strong>Anchor activation</strong> (built, decided 2026-12-08): a set or rotation applies from the next block on the same
-  fork. Replay reads the anchor from the leader's primary vote account in the epoch stake snapshot, as of the slot's
-  parent bank, so every node reaches the same verdict, after restarts too. The leader signs each slot with whichever
-  configured key is anchored for it (<code>--mldsa-identity-next</code> during a rotation).</li>
+  fork. Replay reads the anchor from the slot's parent bank, so every node reaches the same verdict, after restarts
+  too. The leader signs each slot with whichever configured key is anchored for it (<code>--mldsa-identity-next</code> during a
+  rotation).</li>
+<li><strong>Pin and identity changes</strong> (built, decided 2026-12-08 2:08 PM): the leader's primary vote account is the first
+  vote account that anchored a key for its identity (smallest anchored slot, then address), so moving stake does not
+  switch enforcement off. Changing an anchored vote account's node identity, or closing it, needs the anchored
+  key's ML-DSA signature as well, so Ed25519 keys alone (node identity, withdrawer) can no longer move an anchor.</li>
+<li><strong>Independent review of the identity work</strong> (F-1 to F-9): replay now recomputes the signed root from the slot's
+  FEC-set chain instead of the trailing set's claim (a signature record copied onto another block is dead); the
+  anchor message names the genesis hash; key files must be 0600 and seeds are zeroized; the gossip cache evicts
+  unstaked identities, publishes a rotation binding for the next key and assembles deterministically; the record's
+  range yields no entries for <code>CompletedDataSetsService</code>; the Alpenglow switch-off is logged once. Signing stays
+  deterministic (a fixed design decision of #71); key loss and the forger
+  lock-out of unanchored validators are documented as limits.</li>
 <li><strong>Gossip signing</strong> (phased): per-value ML-DSA does not fit a packet, and batched roots cost about 690 KB/s per
   node at 1,000 validators. ML-DSA stays on the binding, with ContactInfo later.</li>
 <li><strong>Votes</strong> (decided Dec 8: wait for a post-quantum Alpenglow certificate; not built): per-vote ML-DSA-87 at 1,000
@@ -6720,7 +7036,8 @@ validator's gossip, its shreds as leader and its votes. The design, with measure
   voter works on chain through v1 today, but fork choice does not see those votes.</li>
 </ul>
 <p>The owner decisions (anchor: yes; transport: trailing signature FEC set; votes: wait; bandwidth kept; activation one
-block after the change) are recorded in
+block after the change; pin to the first anchored vote account; identity change needs the anchored key) are
+recorded in
 <a href="#identity-keys"><code>IDENTITY-KEYS.md</code></a> and <a href="#decisions"><code>DECISIONS.md</code></a>.</p>
 <h2 id="review-answers-16-splitting-71-and-cleaning-it-up">16. Splitting #71 and cleaning it up</h2>
 <p><em>The PR is very large; could it be cut into pieces that are easier to review, with client tooling kept outside the
@@ -6745,7 +7062,21 @@ implemented in code the commit is given (branch <code>feat/mldsa-v41-combined</c
 <tbody>
 <tr>
 <td>2026-12-08</td>
-<td><strong>Anchored keys take effect one block after the change, on the same fork</strong> (not at the next epoch stake snapshot). Replay reads the slot leader's anchor from the leader's primary vote account in the epoch stake snapshot (most stake; ties: smallest address), with the record as of the slot's <strong>parent bank</strong> (activation delay D = 1 block, the same for set and rotate; a rotation revokes the old key at once); if the parent holds no record for the leader there, the snapshot's record applies. The leader picks, per slot and with the same function, the configured key that is anchored (<code>--mldsa-identity</code> + <code>--mldsa-identity-next</code> during a rotation). Safe because the verdict depends only on the fork (epoch stake snapshot + parent bank state): the same on every node, after a restart from a snapshot and in ledger-tool. A vote account created for the leader's identity is never consulted, which closes an Ed25519-only hijack the earlier lookup allowed.</td>
+<td><strong>Identity change and close of an anchored vote account need the anchored ML-DSA key</strong> (2:08 PM). While a vote account holds an active anchor record for its node identity, <code>UpdateValidatorIdentity</code> to another identity and a withdraw of the whole balance (which closes the account and is the first step of the withdraw / transfer / <code>InitializeAccount</code> reset path) must also carry an ML-DSA precompile signature (AWS-LC) by the anchored key over a message naming the cluster's genesis hash, the vote account, the node identity, the new identity or recipient and the record's sequence. An identity change retires the record (it never counts again, also not after pointing back). Under <code>enable_mldsa_identity_anchor</code>; gate off: unchanged (tested).</td>
+<td>owner (decision), dev team (design)</td>
+<td>with Ed25519 keys alone (node identity, withdrawer) an anchor can no longer be moved or reset; a lost anchored key cannot be recovered on that vote account (new identity + vote account)</td>
+<td><a href="#identity-keys"><code>IDENTITY-KEYS.md</code></a> §5 "Ending an anchor"; <code>mldsa-cli identity-change</code>, <code>vote-close</code></td>
+</tr>
+<tr>
+<td>2026-12-08</td>
+<td><strong>Pin: the leader's primary vote account is the first vote account that anchored a key for its node identity</strong> (2:08 PM). Built as a rule over the parent bank's vote accounts, not a new per-identity record: of the vote accounts naming the leader with an active record for it, the one with the smallest (anchored slot, address); the anchored slot is written by the set and kept by rotations. Stake is no longer an input; no snapshot floor. Before any anchor exists the leader is unanchored, as under the earlier rule. Activation delay stays D = 1 block. Deterministic per fork (parent bank state only); restarts from snapshots give the same pin (tested).</td>
+<td>owner (decision), dev team (design)</td>
+<td>stake moved to another vote account of the leader (delegation is permissionless) or a later anchor on another account no longer switches enforcement off; the pin moves only when its anchored key ends it</td>
+<td><a href="#identity-keys"><code>IDENTITY-KEYS.md</code></a> §6a "The pin"</td>
+</tr>
+<tr>
+<td>2026-12-08</td>
+<td><strong>Anchored keys take effect one block after the change, on the same fork</strong> (not at the next epoch stake snapshot). Replay reads the slot leader's anchor from the leader's primary vote account in the epoch stake snapshot (most stake; ties: smallest address), with the record as of the slot's <strong>parent bank</strong> (activation delay D = 1 block, the same for set and rotate; a rotation revokes the old key at once); if the parent holds no record for the leader there, the snapshot's record applies. The leader picks, per slot and with the same function, the configured key that is anchored (<code>--mldsa-identity</code> + <code>--mldsa-identity-next</code> during a rotation). Safe because the verdict depends only on the fork (epoch stake snapshot + parent bank state): the same on every node, after a restart from a snapshot and in ledger-tool. A vote account created for the leader's identity is never consulted, which closes an Ed25519-only hijack the earlier lookup allowed. The primary-account selection (most stake, snapshot floor) was replaced the same day by the pin (entry above); the parent-bank rule and D = 1 stay.</td>
 <td>owner (decision), dev team (design)</td>
 <td>new keys and rotations effective within one block instead of up to two epochs; no operator window</td>
 <td><a href="#identity-keys"><code>IDENTITY-KEYS.md</code></a> §6a</td>
@@ -6969,7 +7300,9 @@ in the design guide (§17) or the rollout notes where it belongs.</p>
 <p>What is built and what is phased, with reasons and numbers: <a href="#identity-keys"><code>IDENTITY-KEYS.md</code></a>. Owner
 decisions of Dec 8: durable anchor yes (built), trailing signature FEC set (built), votes wait for a post-quantum
 Alpenglow certificate (decided, not built); later on Dec 8: slot-signature bandwidth kept as is (decided), anchored
-keys effective one block after the change (built, section 6a).</p>
+keys effective one block after the change (built, section 6a); at 2:08 PM: the primary vote account is pinned to the
+first anchored one (built, section 6a) and an anchored account's identity change or close needs the anchored key
+(built, section 5).</p>
 <ul>
 <li>
 <p><strong>Slot-signature bandwidth (DECIDED 2026-12-08: kept as is).</strong> One extra FEC set per slot: 77,792 B on the wire,
@@ -6983,23 +7316,35 @@ keys effective one block after the change (built, section 6a).</p>
 </li>
 <li><strong>Slot signatures on the Alpenglow block path are phased.</strong> The trailing set and the replay rule apply to
   TowerBFT blocks; once <code>alpenglow</code> is active, blocks are built from block components with a double-merkle block id,
-  which would need a marker variant.</li>
+  which would need a marker variant. From the <code>alpenglow</code> activation on (also for TowerBFT blocks before the
+  migration slot) no slot signature is produced or checked; each node logs this once.</li>
 <li><strong>Leaders without an anchor are not required to sign</strong> (by design in this phase), so their blocks stay as
-  forgeable as Ed25519. There is no cutoff epoch after which an anchor is mandatory.</li>
+  forgeable as Ed25519. There is no cutoff epoch after which an anchor is mandatory. Once Ed25519 is broken, a
+  forger can also <strong>lock an unanchored validator out</strong>: it anchors its own key for that identity first (a set needs
+  only the node identity's Ed25519 signature), and the validator's honest slots are dead from the next block, with no
+  recovery but a new identity and vote account. Anchoring early is the protection.</li>
 <li><strong>Gossip pins are not used to reject blocks.</strong> Only on-chain anchors are (deterministic on every node); a gossip
   binding is cross-checked against the anchor and otherwise trust-on-first-use.</li>
 <li><strong>Anchor activation is one block</strong> (section 6a): a set or rotation applies from the next block on the same fork,
   and a rotation revokes the old key at once. A leader that rotates must run with both keys
   (<code>--mldsa-identity-next</code>) or it loses its slots from that block on.</li>
-<li><strong>Primary vote account by stake.</strong> Only the leader's vote account with the most stake in the epoch stake snapshot
-  is consulted. A vote account naming the leader with more stake (a forger's, with delegated or forged-authority
-  stake) becomes the primary from the first epoch whose snapshot holds it (open for the owner: pin the primary).</li>
+<li><strong>Primary vote account: the first anchored one (DECIDED 2026-12-08, built).</strong> Stake does not move it. A successor
+  becomes primary only after the pinned account's anchor is ended with its anchored key (identity change or close).
+  The race for the very first anchor of an identity is decided by block order and, within a block, by address.</li>
+<li><strong>A lost anchored key cannot be recovered on its vote account</strong> (decision of 2026-12-08: identity change and close
+  need the anchored key). No rotation, identity change or close is possible, and the leader's slots on it stay dead.
+  Recovery: a new node identity and vote account, anchored with a new key, stake redelegated (slots from the first
+  epoch whose leader schedule includes the new identity). Back up the key. A withdrawer-authorized reset is left for
+  when withdrawers can be ML-DSA accounts.</li>
 <li><strong>An anchored leader that runs without its key loses its slots</strong> (dead on every other node). Operators run with
   <code>--mldsa-identity</code> before anchoring. The keys are not hot-swappable: loading the next key for a rotation
   (<code>--mldsa-identity-next</code>) needs a restart, before the rotation is sent.</li>
-<li><strong>A vote account's withdrawer</strong> can change the node identity and so the anchor's owner (and, by changing it away
-  and back, re-anchor the original identity from the next block); protecting the withdrawer with ML-DSA is the
+<li><strong>A vote account's withdrawer</strong> can no longer change the node identity of an anchored vote account or close it
+  without the anchored key (decision of 2026-12-08). It can still withdraw down to the rent-exempt minimum and
+  change the identity of an account that was never anchored; protecting the lamports with ML-DSA is the
   native-account path, unchanged here.</li>
+<li><strong>Slot-signature replay reads the slot's data shreds once more</strong> to recompute the FEC-set chain (one merkle proof
+  per shred); not measured separately.</li>
 <li><strong>Gossip values stay Ed25519.</strong> Per-value ML-DSA does not fit a gossip packet; it needs an aggregation design.</li>
 <li><strong>An ML-DSA authorized voter</strong> voting through v1 transactions works on chain. Fork choice and the vote listener
   do not see those votes, since the vote parsers read only the first instruction. No dedicated test.</li>
@@ -7187,19 +7532,35 @@ also only in #71:</p>
 <td><code>runtime/src/block_component_processor/vote_reward.rs</code></td>
 </tr>
 <tr>
-<td>anchor client (set / rotate instructions), <code>mldsa-cli identity-anchor</code>, <code>identity-anchor-show</code></td>
+<td>anchor client (set / rotate instructions, identity-change / close authorizations), <code>mldsa-cli identity-anchor</code>, <code>identity-anchor-show</code>, <code>identity-change</code>, <code>vote-close</code></td>
 <td><code>mldsa-identity/src/anchor.rs</code>, <code>tools/mldsa-cli/</code></td>
 </tr>
 <tr>
-<td>on-chain anchors pin the gossip cache (precedence)</td>
-<td><code>mldsa-identity/src/cache.rs</code>, <code>core/src/mldsa_identity_service.rs</code></td>
+<td>identity change / close of an anchored vote account need the anchored key; record retired on identity change</td>
+<td><code>programs/vote/src/{mldsa_identity_anchor,vote_processor}.rs</code></td>
+</tr>
+<tr>
+<td>genesis hash in the anchor message (<code>InvokeContextCallback::get_genesis_hash</code>, <code>Bank::genesis_hash</code>)</td>
+<td><code>svm-callback/src/lib.rs</code>, <code>program-runtime/src/invoke_context.rs</code>, <code>runtime/src/bank.rs</code></td>
+</tr>
+<tr>
+<td><code>debug_assert</code> that the vote state never reaches the record</td>
+<td><code>programs/vote/src/vote_state/handler.rs</code></td>
+</tr>
+<tr>
+<td>key files: refuse group / world-readable, zeroize seeds</td>
+<td><code>mldsa-identity/src/keypair.rs</code></td>
+</tr>
+<tr>
+<td>on-chain anchors pin the gossip cache (precedence); unstaked identities evicted; rotation binding for <code>--mldsa-identity-next</code>; deterministic chunk assembly</td>
+<td><code>mldsa-identity/src/{cache,chunks}.rs</code>, <code>core/src/mldsa_identity_service.rs</code></td>
 </tr>
 <tr>
 <td>trailing signature FEC set at the leader; signer handle on <code>ClusterInfo</code></td>
 <td><code>turbine/src/broadcast_stage{,/standard_broadcast_run}.rs</code>, <code>gossip/src/cluster_info.rs</code>, <code>core/src/validator.rs</code></td>
 </tr>
 <tr>
-<td>slot signature record, replay check, blockstore split of the record, <code>verify_ticks</code>, block errors</td>
+<td>slot signature record, replay check (signed root recomputed from the FEC-set chain, <code>signed_slot_root</code>), blockstore split of the record (no entries for it in <code>get_entries_in_data_block</code>), <code>verify_ticks</code>, block errors</td>
 <td><code>ledger/src/shred/mldsa_slot_root.rs</code>, <code>ledger/src/{blockstore,blockstore_processor,block_error}.rs</code></td>
 </tr>
 <tr>
@@ -7207,7 +7568,7 @@ also only in #71:</p>
 <td><code>core/src/replay_stage.rs</code></td>
 </tr>
 <tr>
-<td>anchor lookup: primary vote account from the epoch stake snapshot, key from the parent bank (one-block activation), snapshot floor</td>
+<td>anchor lookup: pinned primary vote account (first anchored), key from the parent bank (one-block activation)</td>
 <td><code>ledger/src/blockstore_processor.rs</code> (<code>leader_identity_anchors</code>, tests <code>x1_anchor_lookup</code>)</td>
 </tr>
 <tr>
