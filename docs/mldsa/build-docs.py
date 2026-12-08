@@ -29,6 +29,7 @@ DOCS = [
     ("WALLET-EXTENSION-GUIDE.md", "Wallet extension guide"),
     ("TESTING.md", "Testing"),
     ("REVIEWS.md", "Review history"),
+    ("REVIEW-ANSWERS.md", "Answers to the external review"),
     ("DECISIONS.md", "Decisions log"),
     ("KNOWN-LIMITS.md", "Known limits"),
     ("PR-MAP.md", "Old PRs to PR #71"),

@@ -25,7 +25,7 @@ h1{font-size:26px}h2{font-size:21px;margin-top:28px}h3{font-size:17px}
 .gen{color:var(--muted);font-size:12px}
 @media (max-width:800px){.wrap{display:block}nav{position:static;height:auto;border-right:0;border-bottom:1px solid var(--border)}main{padding:16px}}
 </style></head>
-<body><div class="wrap"><nav><a class="doc" href="#readme">Overview and index</a><a class="sec" href="#readme-status-one-pr">Status: one PR</a><a class="sec" href="#readme-documents">Documents</a><a class="sec" href="#readme-components">Components</a><a class="sec" href="#readme-feature-gates">Feature gates</a><a class="sec" href="#readme-fees-compute-units-and-bytes">Fees, compute units and bytes</a><a class="sec" href="#readme-cli-sdk-and-wallets">CLI, SDK and wallets</a><a class="sec" href="#readme-tests">Tests</a><a class="sec" href="#readme-known-limits">Known limits</a><a class="sec" href="#readme-regenerating-the-html">Regenerating the HTML</a><a class="doc" href="#whitepaper">White paper</a><a class="sec" href="#whitepaper-ml-dsa-fips-204-in-the-x1-validator-precompile-syscall-native-accounts">ML-DSA (FIPS 204) in the X1 validator: precompile, syscall, native accounts</a><a class="sec" href="#whitepaper-1-summary">1. Summary</a><a class="sec" href="#whitepaper-2-the-problem">2. The problem</a><a class="sec" href="#whitepaper-3-design-goals">3. Design goals</a><a class="sec" href="#whitepaper-4-what-ships">4. What ships</a><a class="sec" href="#whitepaper-5-sizes">5. Sizes</a><a class="sec" href="#whitepaper-6-fees-and-costs">6. Fees and costs</a><a class="sec" href="#whitepaper-7-threat-model">7. Threat model</a><a class="sec" href="#whitepaper-8-why-this-is-quantum-safe-and-how-to-migrate">8. Why this is quantum-safe, and how to migrate</a><a class="sec" href="#whitepaper-9-activation-and-the-release-rule">9. Activation and the release rule</a><a class="sec" href="#whitepaper-10-known-limits">10. Known limits</a><a class="sec" href="#whitepaper-11-how-it-was-tested">11. How it was tested</a><a class="sec" href="#whitepaper-12-how-this-compares-to-other-chains">12. How this compares to other chains</a><a class="doc" href="#tech-design-guide">Technical design guide</a><a class="sec" href="#tech-design-guide-1-architecture">1. Architecture</a><a class="sec" href="#tech-design-guide-2-crate-map">2. Crate map</a><a class="sec" href="#tech-design-guide-3-feature-gates">3. Feature gates</a><a class="sec" href="#tech-design-guide-4-transaction-formats-and-byte-layouts">4. Transaction formats and byte layouts</a><a class="sec" href="#tech-design-guide-5-addresses">5. Addresses</a><a class="sec" href="#tech-design-guide-6-signing-payloads-and-context-strings">6. Signing payloads and context strings</a><a class="sec" href="#tech-design-guide-7-fees-and-costs">7. Fees and costs</a><a class="sec" href="#tech-design-guide-8-verification-paths">8. Verification paths</a><a class="sec" href="#tech-design-guide-9-rpc">9. RPC</a><a class="sec" href="#tech-design-guide-10-quic-tpu">10. QUIC / TPU</a><a class="sec" href="#tech-design-guide-11-holding-funds-and-verifying-ml-dsa-in-programs">11. Holding funds and verifying ML-DSA in programs</a><a class="sec" href="#tech-design-guide-12-cli-and-js-sdk">12. CLI and JS SDK</a><a class="sec" href="#tech-design-guide-13-test-suite">13. Test suite</a><a class="sec" href="#tech-design-guide-14-test-results">14. Test results</a><a class="sec" href="#tech-design-guide-15-identifying-ml-dsa-transactions-on-chain">15. Identifying ML-DSA transactions on chain</a><a class="sec" href="#tech-design-guide-16-upgrade-and-activation-plan">16. Upgrade and activation plan</a><a class="sec" href="#tech-design-guide-17-known-limits">17. Known limits</a><a class="sec" href="#tech-design-guide-18-related-documents">18. Related documents</a><a class="doc" href="#design">Precompile specification</a><a class="sec" href="#design-1-scope">1. Scope</a><a class="sec" href="#design-2-program-id-and-registration">2. Program id and registration</a><a class="sec" href="#design-3-feature-gates">3. Feature gates</a><a class="sec" href="#design-4-instruction-layout">4. Instruction layout</a><a class="sec" href="#design-5-verification-semantics">5. Verification semantics</a><a class="sec" href="#design-6-parameter-sets">6. Parameter sets</a><a class="sec" href="#design-7-context-strings">7. Context strings</a><a class="sec" href="#design-8-fee-and-block-cost">8. Fee and block cost</a><a class="sec" href="#design-9-errors">9. Errors</a><a class="sec" href="#design-10-security-considerations">10. Security considerations</a><a class="sec" href="#design-11-testing">11. Testing</a><a class="doc" href="#native-accounts">Native accounts</a><a class="sec" href="#native-accounts-summary">Summary</a><a class="sec" href="#native-accounts-address-v2-off-curve">Address (v2, off-curve)</a><a class="sec" href="#native-accounts-wire-format">Wire format</a><a class="sec" href="#native-accounts-where-it-is-enforced">Where it is enforced</a><a class="sec" href="#native-accounts-costs-and-fees">Costs and fees</a><a class="sec" href="#native-accounts-what-mainnet-would-still-need">What mainnet would still need</a><a class="sec" href="#native-accounts-risks">Risks</a><a class="doc" href="#mldsa-87">ML-DSA-87</a><a class="sec" href="#mldsa-87-design-decisions">Design decisions</a><a class="sec" href="#mldsa-87-gate-behaviour">Gate behaviour</a><a class="sec" href="#mldsa-87-price-per-level">Price per level</a><a class="sec" href="#mldsa-87-sizes-4-096-8-192">Sizes (4,096 / 8,192)</a><a class="sec" href="#mldsa-87-block-byte-cap">Block byte cap</a><a class="sec" href="#mldsa-87-known-limits">Known limits</a><a class="doc" href="#rollout">Rollout</a><a class="sec" href="#rollout-gates-and-keys">Gates and keys</a><a class="sec" href="#rollout-v1-fee-rules">v1 fee rules</a><a class="sec" href="#rollout-activation-order">Activation order</a><a class="sec" href="#rollout-release-rule-fork-risk">Release rule (fork risk)</a><a class="sec" href="#rollout-not-gated-what-changes-with-the-binary">Not gated: what changes with the binary</a><a class="doc" href="#wallet-api">Wallet integration</a><a class="sec" href="#wallet-api-1-what-a-wallet-does">1. What a wallet does</a><a class="sec" href="#wallet-api-2-key-generation-and-storage">2. Key generation and storage</a><a class="sec" href="#wallet-api-3-native-account-signing-details">3. Native-account signing details</a><a class="sec" href="#wallet-api-4-rust-sdk">4. Rust SDK</a><a class="sec" href="#wallet-api-5-wallet-standard-extension-proposal">5. Wallet-standard extension (📝 PROPOSAL)</a><a class="sec" href="#wallet-api-6-error-codes">6. Error codes</a><a class="doc" href="#wallet-extension-guide">Wallet extension guide</a><a class="sec" href="#wallet-extension-guide-1-what-changes-for-a-wallet">1. What changes for a wallet</a><a class="sec" href="#wallet-extension-guide-2-account-model-and-address-derivation-in-pr-71">2. Account model and address derivation (In PR #71)</a><a class="sec" href="#wallet-extension-guide-3-key-generation-storage-and-backup-in-the-extension">3. Key generation, storage and backup in the extension</a><a class="sec" href="#wallet-extension-guide-4-building-and-signing-native-ml-dsa-transactions-in-pr-71">4. Building and signing native ML-DSA transactions (In PR #71)</a><a class="sec" href="#wallet-extension-guide-5-size-limits-fees-and-cu-budget-in-pr-71">5. Size limits, fees and CU budget (In PR #71)</a><a class="sec" href="#wallet-extension-guide-6-feature-gate-detection-and-fallback-in-pr-71-gates-and-errors-proposed-the-wallet-logic">6. Feature-gate detection and fallback (In PR #71: gates and errors; 📝 PROPOSED: the wallet logic)</a><a class="sec" href="#wallet-extension-guide-7-receiving-display-and-account-discovery">7. Receiving, display and account discovery</a><a class="sec" href="#wallet-extension-guide-8-token-spl-transfers-from-native-accounts">8. Token (SPL) transfers from native accounts</a><a class="sec" href="#wallet-extension-guide-9-dapp-provider-api-proposed-unless-noted">9. dApp provider API (📝 PROPOSED unless noted)</a><a class="sec" href="#wallet-extension-guide-10-rpc-and-explorer-considerations">10. RPC and explorer considerations</a><a class="sec" href="#wallet-extension-guide-11-performance-in-the-browser">11. Performance in the browser</a><a class="sec" href="#wallet-extension-guide-12-security-checklist">12. Security checklist</a><a class="sec" href="#wallet-extension-guide-13-step-by-step-implementation-plan-proposed-order">13. Step-by-step implementation plan (📝 PROPOSED order)</a><a class="sec" href="#wallet-extension-guide-14-test-plan">14. Test plan</a><a class="sec" href="#wallet-extension-guide-15-open-items">15. Open items</a><a class="sec" href="#wallet-extension-guide-16-references-in-pr-71">16. References in PR #71</a><a class="doc" href="#testing">Testing</a><a class="sec" href="#testing-summary">Summary</a><a class="sec" href="#testing-e2e-gate-matrix">e2e gate matrix</a><a class="sec" href="#testing-rust-unit-tests">Rust unit tests</a><a class="sec" href="#testing-other-checks">Other checks</a><a class="sec" href="#testing-since-the-full-run">Since the full run</a><a class="sec" href="#testing-how-to-rerun">How to rerun</a><a class="doc" href="#reviews">Review history</a><a class="sec" href="#reviews-round-1-internal-review-of-the-first-combined-head-a011041233-approve">Round 1: internal review of the first combined head (a011041233, APPROVE)</a><a class="sec" href="#reviews-external-review-five-consensus-risks-and-three-compatibility-concerns">External review: five consensus risks and three compatibility concerns</a><a class="sec" href="#reviews-round-2-internal-review-of-the-revised-head-952a650d97-needs-changes">Round 2: internal review of the revised head (952a650d97, NEEDS-CHANGES)</a><a class="sec" href="#reviews-re-review-of-the-round-2-fixes-f117f67148-approve">Re-review of the round-2 fixes (f117f67148, APPROVE)</a><a class="doc" href="#decisions">Decisions log</a><a class="doc" href="#known-limits">Known limits</a><a class="sec" href="#known-limits-before-any-activation">Before any activation</a><a class="sec" href="#known-limits-protocol-limits-by-design-for-now">Protocol limits (by design, for now)</a><a class="sec" href="#known-limits-economic-follow-ups">Economic follow-ups</a><a class="sec" href="#known-limits-wallets-and-clients">Wallets and clients</a><a class="sec" href="#known-limits-testing-gaps">Testing gaps</a><a class="sec" href="#known-limits-ci">CI</a><a class="doc" href="#pr-map">Old PRs to PR #71</a><a class="sec" href="#pr-map-map">Map</a><a class="sec" href="#pr-map-coverage-check">Coverage check</a></nav><main>
+<body><div class="wrap"><nav><a class="doc" href="#readme">Overview and index</a><a class="sec" href="#readme-status-one-pr">Status: one PR</a><a class="sec" href="#readme-documents">Documents</a><a class="sec" href="#readme-components">Components</a><a class="sec" href="#readme-feature-gates">Feature gates</a><a class="sec" href="#readme-fees-compute-units-and-bytes">Fees, compute units and bytes</a><a class="sec" href="#readme-cli-sdk-and-wallets">CLI, SDK and wallets</a><a class="sec" href="#readme-tests">Tests</a><a class="sec" href="#readme-known-limits">Known limits</a><a class="sec" href="#readme-regenerating-the-html">Regenerating the HTML</a><a class="doc" href="#whitepaper">White paper</a><a class="sec" href="#whitepaper-ml-dsa-fips-204-in-the-x1-validator-precompile-syscall-native-accounts">ML-DSA (FIPS 204) in the X1 validator: precompile, syscall, native accounts</a><a class="sec" href="#whitepaper-1-summary">1. Summary</a><a class="sec" href="#whitepaper-2-the-problem">2. The problem</a><a class="sec" href="#whitepaper-3-design-goals">3. Design goals</a><a class="sec" href="#whitepaper-4-what-ships">4. What ships</a><a class="sec" href="#whitepaper-5-sizes">5. Sizes</a><a class="sec" href="#whitepaper-6-fees-and-costs">6. Fees and costs</a><a class="sec" href="#whitepaper-7-threat-model">7. Threat model</a><a class="sec" href="#whitepaper-8-why-this-is-quantum-safe-and-how-to-migrate">8. Why this is quantum-safe, and how to migrate</a><a class="sec" href="#whitepaper-9-activation-and-the-release-rule">9. Activation and the release rule</a><a class="sec" href="#whitepaper-10-known-limits">10. Known limits</a><a class="sec" href="#whitepaper-11-how-it-was-tested">11. How it was tested</a><a class="sec" href="#whitepaper-12-how-this-compares-to-other-chains">12. How this compares to other chains</a><a class="doc" href="#tech-design-guide">Technical design guide</a><a class="sec" href="#tech-design-guide-1-architecture">1. Architecture</a><a class="sec" href="#tech-design-guide-2-crate-map">2. Crate map</a><a class="sec" href="#tech-design-guide-3-feature-gates">3. Feature gates</a><a class="sec" href="#tech-design-guide-4-transaction-formats-and-byte-layouts">4. Transaction formats and byte layouts</a><a class="sec" href="#tech-design-guide-5-addresses">5. Addresses</a><a class="sec" href="#tech-design-guide-6-signing-payloads-and-context-strings">6. Signing payloads and context strings</a><a class="sec" href="#tech-design-guide-7-fees-and-costs">7. Fees and costs</a><a class="sec" href="#tech-design-guide-8-verification-paths">8. Verification paths</a><a class="sec" href="#tech-design-guide-9-rpc">9. RPC</a><a class="sec" href="#tech-design-guide-10-quic-tpu">10. QUIC / TPU</a><a class="sec" href="#tech-design-guide-11-holding-funds-and-verifying-ml-dsa-in-programs">11. Holding funds and verifying ML-DSA in programs</a><a class="sec" href="#tech-design-guide-12-cli-and-js-sdk">12. CLI and JS SDK</a><a class="sec" href="#tech-design-guide-13-test-suite">13. Test suite</a><a class="sec" href="#tech-design-guide-14-test-results">14. Test results</a><a class="sec" href="#tech-design-guide-15-identifying-ml-dsa-transactions-on-chain">15. Identifying ML-DSA transactions on chain</a><a class="sec" href="#tech-design-guide-16-upgrade-and-activation-plan">16. Upgrade and activation plan</a><a class="sec" href="#tech-design-guide-17-known-limits">17. Known limits</a><a class="sec" href="#tech-design-guide-18-related-documents">18. Related documents</a><a class="doc" href="#design">Precompile specification</a><a class="sec" href="#design-1-scope">1. Scope</a><a class="sec" href="#design-2-program-id-and-registration">2. Program id and registration</a><a class="sec" href="#design-3-feature-gates">3. Feature gates</a><a class="sec" href="#design-4-instruction-layout">4. Instruction layout</a><a class="sec" href="#design-5-verification-semantics">5. Verification semantics</a><a class="sec" href="#design-6-parameter-sets">6. Parameter sets</a><a class="sec" href="#design-7-context-strings">7. Context strings</a><a class="sec" href="#design-8-fee-and-block-cost">8. Fee and block cost</a><a class="sec" href="#design-9-errors">9. Errors</a><a class="sec" href="#design-10-security-considerations">10. Security considerations</a><a class="sec" href="#design-11-testing">11. Testing</a><a class="doc" href="#native-accounts">Native accounts</a><a class="sec" href="#native-accounts-summary">Summary</a><a class="sec" href="#native-accounts-address-v2-off-curve">Address (v2, off-curve)</a><a class="sec" href="#native-accounts-wire-format">Wire format</a><a class="sec" href="#native-accounts-where-it-is-enforced">Where it is enforced</a><a class="sec" href="#native-accounts-costs-and-fees">Costs and fees</a><a class="sec" href="#native-accounts-what-mainnet-would-still-need">What mainnet would still need</a><a class="sec" href="#native-accounts-risks">Risks</a><a class="doc" href="#mldsa-87">ML-DSA-87</a><a class="sec" href="#mldsa-87-design-decisions">Design decisions</a><a class="sec" href="#mldsa-87-gate-behaviour">Gate behaviour</a><a class="sec" href="#mldsa-87-price-per-level">Price per level</a><a class="sec" href="#mldsa-87-sizes-4-096-8-192">Sizes (4,096 / 8,192)</a><a class="sec" href="#mldsa-87-block-byte-cap">Block byte cap</a><a class="sec" href="#mldsa-87-known-limits">Known limits</a><a class="doc" href="#rollout">Rollout</a><a class="sec" href="#rollout-gates-and-keys">Gates and keys</a><a class="sec" href="#rollout-v1-fee-rules">v1 fee rules</a><a class="sec" href="#rollout-activation-order">Activation order</a><a class="sec" href="#rollout-release-rule-fork-risk">Release rule (fork risk)</a><a class="sec" href="#rollout-not-gated-what-changes-with-the-binary">Not gated: what changes with the binary</a><a class="doc" href="#wallet-api">Wallet integration</a><a class="sec" href="#wallet-api-1-what-a-wallet-does">1. What a wallet does</a><a class="sec" href="#wallet-api-2-key-generation-and-storage">2. Key generation and storage</a><a class="sec" href="#wallet-api-3-native-account-signing-details">3. Native-account signing details</a><a class="sec" href="#wallet-api-4-rust-sdk">4. Rust SDK</a><a class="sec" href="#wallet-api-5-wallet-standard-extension-proposal">5. Wallet-standard extension (📝 PROPOSAL)</a><a class="sec" href="#wallet-api-6-error-codes">6. Error codes</a><a class="doc" href="#wallet-extension-guide">Wallet extension guide</a><a class="sec" href="#wallet-extension-guide-1-what-changes-for-a-wallet">1. What changes for a wallet</a><a class="sec" href="#wallet-extension-guide-2-account-model-and-address-derivation-in-pr-71">2. Account model and address derivation (In PR #71)</a><a class="sec" href="#wallet-extension-guide-3-key-generation-storage-and-backup-in-the-extension">3. Key generation, storage and backup in the extension</a><a class="sec" href="#wallet-extension-guide-4-building-and-signing-native-ml-dsa-transactions-in-pr-71">4. Building and signing native ML-DSA transactions (In PR #71)</a><a class="sec" href="#wallet-extension-guide-5-size-limits-fees-and-cu-budget-in-pr-71">5. Size limits, fees and CU budget (In PR #71)</a><a class="sec" href="#wallet-extension-guide-6-feature-gate-detection-and-fallback-in-pr-71-gates-and-errors-proposed-the-wallet-logic">6. Feature-gate detection and fallback (In PR #71: gates and errors; 📝 PROPOSED: the wallet logic)</a><a class="sec" href="#wallet-extension-guide-7-receiving-display-and-account-discovery">7. Receiving, display and account discovery</a><a class="sec" href="#wallet-extension-guide-8-token-spl-transfers-from-native-accounts">8. Token (SPL) transfers from native accounts</a><a class="sec" href="#wallet-extension-guide-9-dapp-provider-api-proposed-unless-noted">9. dApp provider API (📝 PROPOSED unless noted)</a><a class="sec" href="#wallet-extension-guide-10-rpc-and-explorer-considerations">10. RPC and explorer considerations</a><a class="sec" href="#wallet-extension-guide-11-performance-in-the-browser">11. Performance in the browser</a><a class="sec" href="#wallet-extension-guide-12-security-checklist">12. Security checklist</a><a class="sec" href="#wallet-extension-guide-13-step-by-step-implementation-plan-proposed-order">13. Step-by-step implementation plan (📝 PROPOSED order)</a><a class="sec" href="#wallet-extension-guide-14-test-plan">14. Test plan</a><a class="sec" href="#wallet-extension-guide-15-open-items">15. Open items</a><a class="sec" href="#wallet-extension-guide-16-references-in-pr-71">16. References in PR #71</a><a class="doc" href="#testing">Testing</a><a class="sec" href="#testing-summary">Summary</a><a class="sec" href="#testing-e2e-gate-matrix">e2e gate matrix</a><a class="sec" href="#testing-rust-unit-tests">Rust unit tests</a><a class="sec" href="#testing-other-checks">Other checks</a><a class="sec" href="#testing-since-the-full-run">Since the full run</a><a class="sec" href="#testing-how-to-rerun">How to rerun</a><a class="doc" href="#reviews">Review history</a><a class="sec" href="#reviews-round-1-internal-review-of-the-first-combined-head-a011041233-approve">Round 1: internal review of the first combined head (a011041233, APPROVE)</a><a class="sec" href="#reviews-external-review-five-consensus-risks-and-three-compatibility-concerns">External review: five consensus risks and three compatibility concerns</a><a class="sec" href="#reviews-round-2-internal-review-of-the-revised-head-952a650d97-needs-changes">Round 2: internal review of the revised head (952a650d97, NEEDS-CHANGES)</a><a class="sec" href="#reviews-re-review-of-the-round-2-fixes-f117f67148-approve">Re-review of the round-2 fixes (f117f67148, APPROVE)</a><a class="doc" href="#review-answers">Answers to the external review</a><a class="sec" href="#review-answers-summary">Summary</a><a class="sec" href="#review-answers-1-anza-s-design-and-the-key-registry">1. Anza&#x27;s design and the key registry</a><a class="sec" href="#review-answers-2-precompile-syscall-native-accounts-and-vault-at-once">2. Precompile, syscall, native accounts and vault at once</a><a class="sec" href="#review-answers-3-ml-dsa-87-as-the-default">3. ML-DSA-87 as the default</a><a class="sec" href="#review-answers-4-agility-if-lattices-weaken">4. Agility if lattices weaken</a><a class="sec" href="#review-answers-5-a-single-verification-backend">5. A single verification backend</a><a class="sec" href="#review-answers-6-unexpected-aws-lc-errors">6. Unexpected AWS-LC errors</a><a class="sec" href="#review-answers-7-re-sign-double-execution">7. Re-sign double execution</a><a class="sec" href="#review-answers-8-pricing-the-precompile-in-every-message-version">8. Pricing the precompile in every message version</a><a class="sec" href="#review-answers-9-byte-budget-from-enable-tx-v1">9. Byte budget from enable_tx_v1</a><a class="sec" href="#review-answers-10-own-fee-gate-and-new-feature-ids">10. Own fee gate and new feature ids</a><a class="sec" href="#review-answers-11-ci">11. CI</a><a class="sec" href="#review-answers-12-8-kb-transactions-and-the-16-mib-budget">12. 8 KB transactions and the 16 MiB budget</a><a class="sec" href="#review-answers-13-reserved-signing-contexts">13. Reserved signing contexts</a><a class="sec" href="#review-answers-14-vault-details">14. Vault details</a><a class="sec" href="#review-answers-15-consensus-keys">15. Consensus keys</a><a class="sec" href="#review-answers-16-splitting-71-and-cleaning-it-up">16. Splitting #71 and cleaning it up</a><a class="doc" href="#decisions">Decisions log</a><a class="doc" href="#known-limits">Known limits</a><a class="sec" href="#known-limits-before-any-activation">Before any activation</a><a class="sec" href="#known-limits-protocol-limits-by-design-for-now">Protocol limits (by design, for now)</a><a class="sec" href="#known-limits-economic-follow-ups">Economic follow-ups</a><a class="sec" href="#known-limits-wallets-and-clients">Wallets and clients</a><a class="sec" href="#known-limits-testing-gaps">Testing gaps</a><a class="sec" href="#known-limits-ci">CI</a><a class="doc" href="#pr-map">Old PRs to PR #71</a><a class="sec" href="#pr-map-map">Map</a><a class="sec" href="#pr-map-coverage-check">Coverage check</a></nav><main>
 <p class="gen">Generated from the Markdown files in docs/mldsa by build-docs.py. Do not edit by hand.</p>
 <article id="readme"><p class="gen">README.md</p><h1 id="readme-x1-ml-dsa-documentation-index">X1 ML-DSA: documentation index</h1>
 <p>This directory is the complete record of X1's ML-DSA (FIPS 204, post-quantum signatures) work: what was built,
@@ -87,6 +87,10 @@ code computes the same bank hashes, fees and block costs as <code>v4.1</code>. V
 <tr>
 <td><a href="#reviews"><code>REVIEWS.md</code></a></td>
 <td>every review round, its findings and how each was resolved (commit)</td>
+</tr>
+<tr>
+<td><a href="#review-answers"><code>REVIEW-ANSWERS.md</code></a></td>
+<td>answers to the 16 questions of the external review</td>
 </tr>
 <tr>
 <td><a href="#decisions"><code>DECISIONS.md</code></a></td>
@@ -5064,6 +5068,7 @@ Earlier reviews of the individual PRs #62-#70 are reflected in those PRs and in 
 </tr>
 </tbody>
 </table>
+<p>The review closed with 16 questions; they are answered one by one in <a href="#review-answers"><code>REVIEW-ANSWERS.md</code></a>.</p>
 <p>The review also raised compatibility concerns in three areas, i.e. formats that become hard to change once a
 gate is active on a public cluster. Our summary, with the owner's response (2026-12-07):</p>
 <table>
@@ -5200,7 +5205,249 @@ by the x86_64-only decision) a run on real aarch64 hardware. A mixed-binary clus
 <td><code>c3106d8bd1</code></td>
 </tr>
 </tbody>
-</table></article><article id="decisions"><p class="gen">DECISIONS.md</p><h1 id="decisions-ml-dsa-decisions-log">ML-DSA decisions log</h1>
+</table></article><article id="review-answers"><p class="gen">REVIEW-ANSWERS.md</p><h1 id="review-answers-answers-to-the-external-review-questions">Answers to the external review questions</h1>
+<p>The external review of PR #71 ended with 16 questions for me. Below, each question is paraphrased in a sentence,
+followed by my answer and pointers to where the details are. Points I still have to settle are marked
+<strong>[Jack to confirm]</strong>. The review's findings themselves and what we did about them are in <a href="#reviews"><code>REVIEWS.md</code></a>.</p>
+<h2 id="review-answers-summary">Summary</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>question (paraphrased)</th>
+<th>answer</th>
+<th>status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Hold off on our account format until Anza publishes its design and registry?</td>
+<td>No registry; native accounts stay X1-specific, everything gated and inactive, so we can compare before any activation</td>
+<td>Decision; registry on testnet [Jack to confirm]</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Are all four components needed in the first release?</td>
+<td>Vault removed; the other three stay in #71, each behind its own gate, activated in order</td>
+<td>Decision; precompile stance [Jack to confirm]</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Which level should be the default?</td>
+<td>ML-DSA-87 everywhere; -44 explicit option; -65 verify-only</td>
+<td>Done in #71</td>
+</tr>
+<tr>
+<td>4</td>
+<td>How do accounts survive a weaker lattice scheme; several keys per account?</td>
+<td>Scheme tag per signature, new level or scheme = new address; no multi-key accounts</td>
+<td>Decision; agility plan [Jack to confirm]</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Same verifier everywhere, pure-Rust first; vote refusal on mismatch?</td>
+<td>Other direction: AWS-LC only, RustCrypto as CI oracle, x86_64 validators only</td>
+<td>Decision</td>
+</tr>
+<tr>
+<td>6</td>
+<td>AWS-LC failure: reject instead of abort?</td>
+<td>Reject, log, count; only the start-up self-check aborts</td>
+<td>Done in #71</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Fix for re-signed copies executing twice?</td>
+<td>Signing-payload key in the status cache plus in-batch dedup; deterministic signing only</td>
+<td>Done in #71</td>
+</tr>
+<tr>
+<td>8</td>
+<td>Unpriced precompile use in legacy / v0 messages?</td>
+<td>Rejected in legacy / v0 once the precompile is on; priced per signature in v1, at most 8 counted</td>
+<td>Done in #71</td>
+</tr>
+<tr>
+<td>9</td>
+<td>Which gate turns on the block byte limit?</td>
+<td><code>enable_tx_v1</code>, counting v1 bytes only</td>
+<td>Done in #71</td>
+</tr>
+<tr>
+<td>10</td>
+<td>Separate fee gate; fresh ids for changed gates?</td>
+<td><code>enable_x1_tx_v1_fees</code>; new ids for all six ML-DSA gates</td>
+<td>Done in #71</td>
+</tr>
+<tr>
+<td>11</td>
+<td>Passing CI, with the differential test in it?</td>
+<td>Named failures fixed locally, differential step in the Buildkite pipeline; Buildkite has not reported yet</td>
+<td>Done in #71; Buildkite green [Jack to confirm]</td>
+</tr>
+<tr>
+<td>12</td>
+<td>Justification and economics of 8 KB transactions and the block byte limit?</td>
+<td>8 KB behind its own late gate, budget counts v1 bytes only; economic changes not decided</td>
+<td>Decision; open items [Jack to confirm]</td>
+</tr>
+<tr>
+<td>13</td>
+<td>Protocol contexts usable through general signing APIs?</td>
+<td><code>x1-mldsa-account-v1</code> reserved in precompile, syscall, Rust and JS SDKs, wallet API; vault part n/a</td>
+<td>Done in #71</td>
+</tr>
+<tr>
+<td>14</td>
+<td>Open vault design items?</td>
+<td>Vault removed entirely</td>
+<td>Removed (n/a)</td>
+</tr>
+<tr>
+<td>15</td>
+<td>Post-quantum plan for validator-level signatures?</td>
+<td>They stay Ed25519 in this work</td>
+<td>[Jack to confirm]</td>
+</tr>
+<tr>
+<td>16</td>
+<td>Smaller PRs, tools elsewhere, leftover agent notes?</td>
+<td>One PR by decision; vault gone; no agent notes left in the tree</td>
+<td>Decision; separate repo [Jack to confirm]</td>
+</tr>
+</tbody>
+</table>
+<h2 id="review-answers-1-anza-s-design-and-the-key-registry">1. Anza's design and the key registry</h2>
+<p><em>Anza is working on its own post-quantum account design with a key registry. Would it be better to hold our account
+format back, align with theirs, and trial their registry on testnet?</em></p>
+<p>We decided on Dec 7 not to add a key registry or anything registry-like (<a href="#decisions"><code>DECISIONS.md</code></a>). Native
+accounts stay X1-specific: an ML-DSA key controls a new, plain system account at an off-curve address derived from
+the level and the public key (<code>x1-mldsa-account-v2</code>), and the scheme tag sits in the marker signature slot
+(<a href="#native-accounts"><code>native-accounts.md</code></a>). As I understand a registry, it links a post-quantum key to an address
+that already exists; with native accounts the holder keeps no old address, the funds move to the new one
+(<a href="#whitepaper"><code>WHITEPAPER.md</code></a> §8). Every gate is inactive by default, so nothing is locked in before
+activation; if Anza's design lands first we can compare before turning anything on. Trying the registry on testnet: <strong>[Jack to confirm]</strong> (no decision recorded; today's decision
+is not to add it).</p>
+<h2 id="review-answers-2-precompile-syscall-native-accounts-and-vault-at-once">2. Precompile, syscall, native accounts and vault at once</h2>
+<p><em>Is it necessary to introduce every component in one go, given upstream's dislike of new precompiles, or
+could a smaller first step (syscall on 4 KB v1 transactions) come first?</em></p>
+<p>The vault is removed entirely, so it is not part of the question any more (native accounts hold funds; programs
+verify through the precompile or the syscall). Precompile, syscall and native accounts stay together in #71 (one
+PR, no split), but each has its own gate, all inactive, activated in the order in <a href="#rollout"><code>rollout.md</code></a>. The
+syscall alone on 4 KB v1 is possible by gating: an ML-DSA-44 syscall verify is 2,668 bytes, while a -87 verify
+carrying its signature is 4,875 bytes and needs <code>enable_tx_v1_8k</code>. The precompile is an X1-only interface; our
+stance on the upstream objection to new precompiles: <strong>[Jack to confirm]</strong>.</p>
+<h2 id="review-answers-3-ml-dsa-87-as-the-default">3. ML-DSA-87 as the default</h2>
+<p><em>In light of recent cryptanalysis, which security level should wallets and tools use unless told otherwise, and
+should the lowest level stay at all?</em></p>
+<p>ML-DSA-87, and ML-DSA-44 stays. ML-DSA-87 is the default in the Rust SDK, the CLI (<code>keygen --param 87</code> by default), the JS SDK and the wallet
+API; ML-DSA-44 stays an explicit option; ML-DSA-65 is verify-only (precompile and syscall, no native accounts).
+Commit <code>90fa629146</code>; <a href="#decisions"><code>DECISIONS.md</code></a>.</p>
+<h2 id="review-answers-4-agility-if-lattices-weaken">4. Agility if lattices weaken</h2>
+<p><em>If lattice-based signatures lose more security margin, how does an account move on, and could one account be
+bound to keys of more than one scheme (for example a hash-based one next to ML-DSA)?</em></p>
+<p>Today the scheme is tagged in each marker signature slot (1 = ML-DSA-44, 3 = ML-DSA-87, 2 reserved for -65), and the
+address is derived from level and key. A new level or scheme therefore means a new address, and funds move; there
+is no in-place level change (<a href="#known-limits"><code>KNOWN-LIMITS.md</code></a>). Native accounts do not commit to several keys,
+and the vault part of the question no longer applies. A concrete agility plan, including SLH-DSA: <strong>[Jack to
+confirm]</strong> (no decision recorded).</p>
+<h2 id="review-answers-5-a-single-verification-backend">5. A single verification backend</h2>
+<p><em>Would it be safer for all nodes to share a single implementation (pure Rust to start, AWS-LC later under its own
+gate), and should a node whose backend differs from everyone else's sit out of voting?</em></p>
+<p>We went the other way: AWS-LC is the only consensus verifier on every architecture, RustCrypto <code>ml-dsa</code> is a
+dev-only oracle in a differential test that runs in CI on x86_64 (dispatched SIMD and portable C paths), and X1
+validators are x86_64 only. With a single backend there is no fleet with mixed backends, so the refuse-to-vote case
+does not arise; a mis-built binary is stopped by the start-up version and self-check. Commits <code>9803ef93d5</code>,
+<code>956629037b</code>, <code>d77263f6ca</code>; <a href="#decisions"><code>DECISIONS.md</code></a>, <a href="#testing"><code>TESTING.md</code></a>.</p>
+<h2 id="review-answers-6-unexpected-aws-lc-errors">6. Unexpected AWS-LC errors</h2>
+<p><em>If AWS-LC ever returns an error nobody expected, should that just fail the signature, so that a library upgrade
+cannot take the whole cluster down?</em></p>
+<p>Done. After start-up, an unexpected AWS-LC error rejects the signature, is logged (rate-limited) and counted
+(metric field <code>mldsa_unexpected_failures_total</code>); only the start-up self-check aborts. The remaining risk, that
+such a node-local failure gives a verdict different from the cluster's, is documented with the recovery steps in
+<a href="#rollout"><code>rollout.md</code></a> (review finding F-9 in <a href="#reviews"><code>REVIEWS.md</code></a>). Commits <code>9803ef93d5</code>, <code>956629037b</code>,
+<code>d77263f6ca</code>.</p>
+<h2 id="review-answers-7-re-sign-double-execution">7. Re-sign double execution</h2>
+<p><em>Native transactions could run twice when signed again with fresh randomness; what is the fix?</em></p>
+<p>Done. Under <code>enable_mldsa_accounts</code>, a processed native ML-DSA transaction is also keyed on the hash of its signing
+payload in the status cache, and a batch rejects a second transaction with the same signing payload, so a
+re-signed copy is <code>AlreadyProcessed</code> in a later batch and in the same batch (the in-batch part was the HIGH
+finding of the second internal review). The SDKs sign deterministically only (hedged signing is only a test
+helper), one ML-DSA signer per transaction, and <code>WALLET_API.md</code> says resend, never re-sign. Residual case: on a
+fork without the original, or after its blockhash expired, a re-signed copy is a new transaction
+(<a href="#known-limits"><code>KNOWN-LIMITS.md</code></a>). Commits <code>182fd0ee4e</code>, <code>c9f125e29a</code>, <code>90fa629146</code>.</p>
+<h2 id="review-answers-8-pricing-the-precompile-in-every-message-version">8. Pricing the precompile in every message version</h2>
+<p><em>Legacy and v0 messages could carry precompile instructions without paying for verification; should these be
+charged, or not allowed at all?</em></p>
+<p>Both are done. Once <code>enable_mldsa_precompile</code> is active, a legacy or v0 transaction with an ML-DSA precompile
+instruction is rejected (<code>UnsupportedVersion</code>, no fee). In v1, each signature costs 14,400 CU (38,400 for -87 with
+<code>enable_mldsa_87</code>), at most 8 are counted per instruction in the fee and the block cost (the fee charges a 0-signature instruction as 1; the precompile rejects both cases). There is
+no builtins-default-costs entry; the rejection makes one unnecessary. Commit <code>22cf67f187</code>;
+<a href="#rollout"><code>rollout.md</code></a>.</p>
+<h2 id="review-answers-9-byte-budget-from-enable-tx-v1">9. Byte budget from <code>enable_tx_v1</code></h2>
+<p><em>The per-block byte limit only started with the 8 KB gate; should it start as soon as v1 transactions exist?</em></p>
+<p>Done. The 16 MiB <code>MAX_BLOCK_TX_BYTES</code> budget applies from <code>enable_tx_v1</code> and counts the wire bytes of v1
+transactions only; legacy, v0 and vote transactions count 0, so every block that was valid before stays valid.
+Commits <code>cbacdf104b</code>, <code>da62362787</code>.</p>
+<h2 id="review-answers-10-own-fee-gate-and-new-feature-ids">10. Own fee gate and new feature ids</h2>
+<p><em>Reusing the upstream v1 gate for X1's pricing changes its meaning; should pricing have a gate of its own, and
+should gates whose behavior changed get new ids before anything ships?</em></p>
+<p>Done. The X1 v1 fee rules have their own gate, <code>enable_x1_tx_v1_fees</code>, and v1 is accepted only while it and
+<code>enable_tx_v1</code> are both active (enforced in code: <code>FeatureSnapshot::accepts_tx_v1</code>). All six ML-DSA gates have new
+ids. <code>enable_tx_v1</code> keeps its v4.1 id but changes meaning; that is covered by the release rule, and its feature
+account was absent on mainnet and testnet on Dec 7 (to be re-checked before deploy). The gate keys are dev keys
+held off-repo and get rotated before any public cluster. Commits <code>665f5e5460</code>, <code>9ae6600073</code>;
+<a href="#rollout"><code>rollout.md</code></a>.</p>
+<h2 id="review-answers-11-ci">11. CI</h2>
+<p><em>The CI run stopped early on formatting, lockfile and lint checks; can those be fixed so the test jobs run, and
+the backend comparison test with them?</em></p>
+<p>The three named failures are gone: the vault CLI was removed, and <code>cargo sort --workspace --check</code> and <code>--locked</code>
+pass on every lockfile workspace; <code>ci/nits.sh</code> passes. The differential test (<code>ci/test-mldsa-differential.sh</code>) is a
+step in the Buildkite PR pipeline. Honest status: Buildkite had not reported any status on the PR head at my last
+check, so a green Buildkite run is not confirmed yet: <strong>[Jack to confirm]</strong>. The GitHub Actions workflows only run
+in <code>anza-xyz/agave</code> and are skipped in this fork. Local results: <a href="#testing"><code>TESTING.md</code></a>.</p>
+<h2 id="review-answers-12-8-kb-transactions-and-the-16-mib-budget">12. 8 KB transactions and the 16 MiB budget</h2>
+<p><em>Are 8 KB transactions and a 16 MiB per-block limit warranted while the related upstream proposal (SIMD-0742) is a
+draft, and if they stay, should pricing and scheduling of bytes change (earlier surcharge, protected space for
+votes, bytes in prioritization, a lower limit)?</em></p>
+<p>Decided: 8 KB stays behind its own gate, <code>enable_tx_v1_8k</code>, activated late (step 4); every ML-DSA-87 transaction
+that carries a signature needs it. The byte budget applies from <code>enable_tx_v1</code> and counts v1 bytes only, so votes
+do not share it. Bytes above 4,096 cost 10 lamports each. Not decided: charging bytes from 1,232 rather than 4,096, keeping block
+space aside for votes, weighting bytes when the scheduler orders transactions, lowering the limit, and the
+16 MiB number itself: <strong>[Jack to confirm]</strong> for each. The economics (4,096 minimum-fee v1 transactions fill 16 MiB for about 0.006 XNT, against 0.6 XNT for
+60M CU) are a documented follow-up in <a href="#known-limits"><code>KNOWN-LIMITS.md</code></a>. Our docs only build on SIMD-0385 (v1
+transactions); I make no claim about SIMD-0742 beyond the review's note that it is a draft.</p>
+<h2 id="review-answers-13-reserved-signing-contexts">13. Reserved signing contexts</h2>
+<p><em>Could a general-purpose signing call be tricked into producing a signature that the protocol accepts for an
+account transaction?</em></p>
+<p>Done, except the vault part, which is gone with the vault. The native-account context <code>x1-mldsa-account-v1</code> is
+reserved: the precompile refuses it, the syscall returns <code>ReservedContext</code> (6), the JS SDK's signing functions throw
+for it (<code>RESERVED_SIGNING_CONTEXTS</code>, <code>isReservedSigningContext</code>), <code>mldsa-cli sign</code> refuses it, and the Rust
+builder's <code>sign()</code> only signs a v1 signing payload and refuses anything else. <code>WALLET_API.md</code> requires wallets to
+refuse <code>signMldsa</code> with a reserved context; the error code 4204 there is a proposal, and no wallet implements it
+yet. Commits <code>a7701a0c2b</code>, <code>90fa629146</code>.</p>
+<h2 id="review-answers-14-vault-details">14. Vault details</h2>
+<p><em>The vault left several design items open: how key rotation and its reversal work, closing an account,
+cluster-specific deployment, and running the test vectors on the on-chain build.</em></p>
+<p>Not applicable any more: we removed the vault entirely (program, CLI, SDK parts, tests, docs and the placeholder
+program id), so the rotation, Close and per-cluster id questions fall away with it. Commits <code>cbb26c0b4c</code>,
+<code>2771262206</code>; <a href="#decisions"><code>DECISIONS.md</code></a>. The registered-key account of the syscall example program is that
+example program's own data, not a protocol account.</p>
+<h2 id="review-answers-15-consensus-keys">15. Consensus keys</h2>
+<p><em>Validator-level signatures are still Ed25519; how will those move to post-quantum security, for example together
+with Alpenglow?</em></p>
+<p>As a fact of this work: votes, validator identity, gossip and shreds stay Ed25519
+(<a href="#known-limits"><code>KNOWN-LIMITS.md</code></a>, <a href="#native-accounts"><code>native-accounts.md</code></a>); moving them needs its own design.
+The plan, including a post-quantum Alpenglow variant: <strong>[Jack to confirm]</strong> (no decision recorded).</p>
+<h2 id="review-answers-16-splitting-71-and-cleaning-it-up">16. Splitting #71 and cleaning it up</h2>
+<p><em>The PR is very large; could it be cut into pieces that are easier to review, with client tooling kept outside the
+validator repository, and with leftover agent notes cleaned out?</em></p>
+<p>We decided on Dec 7 to keep one combined PR, without a split, and not to pursue a merge for now; #62-#70 are
+superseded and mapped in <a href="#pr-map"><code>PR-MAP.md</code></a>. The vault is gone. Agent notes: I checked the files this branch
+changes against v4.1; no agent notes, task files or work-machine paths are left (the only hits for "notes" are the
+<code>notes</code> field of the Wycheproof test-vector files). Moving the CLI and SDK to their own repository: <strong>[Jack to
+confirm]</strong> (no decision recorded).</p></article><article id="decisions"><p class="gen">DECISIONS.md</p><h1 id="decisions-ml-dsa-decisions-log">ML-DSA decisions log</h1>
 <p>Decisions that shape the ML-DSA work, newest first. "Owner" is the repository owner (X1). Where a decision is
 implemented in code the commit is given (branch <code>feat/mldsa-v41-combined</code>).</p>
 <table>

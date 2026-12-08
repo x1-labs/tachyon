@@ -29,6 +29,7 @@ code computes the same bank hashes, fees and block costs as `v4.1`. Validators a
 | [`WALLET-EXTENSION-GUIDE.md`](WALLET-EXTENSION-GUIDE.md) | building ML-DSA support into a browser wallet extension |
 | [`TESTING.md`](TESTING.md) | the test matrix, the results of this head, how to rerun them |
 | [`REVIEWS.md`](REVIEWS.md) | every review round, its findings and how each was resolved (commit) |
+| [`REVIEW-ANSWERS.md`](REVIEW-ANSWERS.md) | answers to the 16 questions of the external review |
 | [`DECISIONS.md`](DECISIONS.md) | dated decisions log |
 | [`KNOWN-LIMITS.md`](KNOWN-LIMITS.md) | known limits and follow-ups before any activation |
 | [`PR-MAP.md`](PR-MAP.md) | old PRs #62-#70 → where their work lives in #71; coverage audit |

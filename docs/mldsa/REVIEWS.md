@@ -37,6 +37,8 @@ An external review of PR #71 identified five consensus risks. Summarized in our 
 | 4 | **Unpriced signatures during rollout.** With the precompile on and the fee model off, legacy / v0 transactions could get ML-DSA verification counted in compute without paying for it, and the counted signature number was unbounded. | ML-DSA precompile instructions are rejected in legacy / v0 messages once the precompile is active (`UnsupportedVersion`, no fee); fee and cost models count at most 8 signatures per instruction; no builtins-default-costs entry (rejection instead). | `22cf67f187` |
 | 5 | **Gates changing meaning in place.** The X1 v1 fee rules were switched on by the upstream `enable_tx_v1` gate, and several ML-DSA gates had changed behavior across PR heads under the same id. | New gate `enable_x1_tx_v1_fees` for the X1 v1 fee rules; new ids for all six ML-DSA gates; v1 accepted only while `enable_tx_v1` and `enable_x1_tx_v1_fees` are both active; `enable_tx_v1`'s remaining change of meaning documented and covered by the release rule. | `665f5e5460`, `9ae6600073` |
 
+The review closed with 16 questions; they are answered one by one in [`REVIEW-ANSWERS.md`](REVIEW-ANSWERS.md).
+
 The review also raised compatibility concerns in three areas, i.e. formats that become hard to change once a
 gate is active on a public cluster. Our summary, with the owner's response (2026-12-07):
 
