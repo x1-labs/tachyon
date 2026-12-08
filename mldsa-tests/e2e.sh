@@ -6,6 +6,7 @@
 # Usage: mldsa-tests/e2e.sh [run ...]
 #   runs: on mldsa87-off tx8k-off accts-off fee-off all-off none tx-v1-only
 #         register-on register-mldsa87-off identity-on identity-off
+#         anchor-on anchor-nokey anchor-off
 #   (default: all twelve). Build first with mldsa-tests/build.sh.
 # Exit status: 0 only if every row of every run passed (summarize_e2e.py) and
 # no validator is left running.
@@ -18,11 +19,11 @@ if [ -n "$X1_MLDSA_E2E_LOCK" ] && [ -z "${X1_MLDSA_E2E_LOCKED:-}" ]; then
   exec flock "$X1_MLDSA_E2E_LOCK" "$0" "$@"
 fi
 
-RUNS=${*:-"on mldsa87-off tx8k-off accts-off fee-off all-off none tx-v1-only register-on register-mldsa87-off identity-on identity-off"}
+RUNS=${*:-"on mldsa87-off tx8k-off accts-off fee-off all-off none tx-v1-only register-on register-mldsa87-off identity-on identity-off anchor-on anchor-nokey anchor-off"}
 OUT="$X1_MLDSA_OUT/e2e"
 EXPLORER="$X1_MLDSA_OUT/explorer"
 mkdir -p "$OUT" "$EXPLORER" "$X1_MLDSA_LEDGER_ROOT"
-for b in "$VALIDATOR_BIN" "$E2E_ACCOUNTS" "$LOCALNET_TOOL" "$MLDSA_CLI"; do
+for b in "$VALIDATOR_BIN" "$E2E_ACCOUNTS" "$LOCALNET_TOOL" "$MLDSA_CLI" "$LEDGER_TOOL"; do
   [ -x "$b" ] || [ -f "$b" ] || { echo "missing $b (run mldsa-tests/build.sh)"; exit 2; }
 done
 if pgrep -f tachyon-test-validator >/dev/null; then
@@ -52,7 +53,7 @@ start_validator() { # run-label [validator args]
   rm -rf "$LEDGER"; mkdir -p "$LEDGER"
   echo "tachyon-test-validator --ledger <ledger> --bind-address 127.0.0.1 --rpc-port $X1_MLDSA_RPC_PORT ... ${RUN_PROGS[*]} $*" \
     | sed "s#$REPO/##g" > "$OUT/validator-cmd-$label.txt"
-  RUST_LOG="warn,solana_metrics=info,solana_cost_model=info,solana_core::mldsa_identity_service=info" \
+  RUST_LOG="warn,solana_metrics=info,solana_cost_model=info,solana_core::mldsa_identity_service=info,solana_turbine::broadcast_stage::standard_broadcast_run=info" \
   "$VALIDATOR_BIN" --ledger "$LEDGER" --bind-address 127.0.0.1 \
     --rpc-port "$X1_MLDSA_RPC_PORT" --faucet-port "$X1_MLDSA_FAUCET_PORT" --gossip-port "$X1_MLDSA_GOSSIP_PORT" \
     --dynamic-port-range "$X1_MLDSA_DYNAMIC_PORTS" --limit-ledger-size 200000 \
@@ -69,7 +70,7 @@ start_validator() { # run-label [validator args]
 collect() { # run-label
   grep -h "cost_tracker_stats" "$LEDGER"/validator*.log "$OUT/validator-$1.out" 2>/dev/null | tail -50 > "$OUT/cost-$1.txt" || true
   rpc getVersion > "$OUT/version-$1.json" || true
-  for f in $G_TX_V1 $G_X1_TX_V1_FEES $G_TX_V1_8K $G_PRECOMPILE $G_ACCOUNTS $G_FEE_MODEL $G_SYSCALL $G_MLDSA_87 $G_IDENTITY_BINDING; do
+  for f in $G_TX_V1 $G_X1_TX_V1_FEES $G_TX_V1_8K $G_PRECOMPILE $G_ACCOUNTS $G_FEE_MODEL $G_SYSCALL $G_MLDSA_87 $G_IDENTITY_BINDING $G_IDENTITY_ANCHOR $G_SLOT_SIGNATURES; do
     rpc getAccountInfo "[\"$f\",{\"encoding\":\"base64\"}]" \
       | python3 -c "import sys,json; v=json.load(sys.stdin)['result']['value']; print('$f', 'active' if v else 'inactive')"
   done > "$OUT/features-$1.txt" 2>&1 || true
@@ -120,6 +121,36 @@ tool() { # row-label program level scenarios [extra]
 capture() { # run-label files...
   local run=$1; shift
   python3 "$MLDSA_TESTS_DIR/py/capture.py" "$run" "$URL" "$EXPLORER/$run" "$@" >> "$OUT/capture.log" 2>&1
+}
+
+# ---- ML-DSA identity anchor + slot signature helpers (anchor-* runs) ----
+anchor_cli() { # run-label row-label [identity-anchor args]: one identity-anchor tx, JSON row appended
+  local run=$1 row=$2; shift 2
+  "$MLDSA_CLI" identity-anchor --url "$URL" --vote-account "$VOTE" "$@" --json \
+    > "$OUT/anchor-$run-$row.json" 2> "$OUT/anchor-$run-$row.err"
+  echo $?
+}
+anchor_show() { # -> "<anchored> <current> <level> <sequence>"
+  "$MLDSA_CLI" identity-anchor-show --url "$URL" --vote-account "$VOTE" --json \
+    | python3 -c 'import sys,json; v=json.load(sys.stdin); print(v["anchored"], v["current"], v["level"], v["sequence"])'
+}
+wait_slots() { # n: wait until the cluster advanced n slots
+  local start now; start=$(rpc getSlot | python3 -c 'import sys,json; print(json.load(sys.stdin)["result"])')
+  for _ in $(seq 1 120); do
+    now=$(rpc getSlot | python3 -c 'import sys,json; print(json.load(sys.stdin)["result"])')
+    [ $((now - start)) -ge "$1" ] && break; sleep 1
+  done
+  echo "$now"
+}
+# Replay the whole ledger from genesis with agave-ledger-tool (the same
+# confirm_full_slot path a follower uses), stopping at the first invalid
+# block. Prints "<exit> <invalid-slot-signature lines> <frozen-banks>".
+replay_ledger() { # run-label
+  local log="$OUT/ledger-replay-$1.txt"
+  RUST_LOG=warn,solana_ledger::blockstore_processor=info "$LEDGER_TOOL" --ledger "$LEDGER" --ignore-ulimit-nofile-error verify \
+    --no-snapshot --abort-on-invalid-block > "$log" 2>&1
+  local rc=$?
+  echo "$rc $(grep -c "ML-DSA slot signature of leader" "$log") $(grep -c "ledger processed" "$log")"
 }
 
 ALL44=precompile,precompile-bad-sig,precompile-wrong-message,zero-sig,zero-cu,v1-cbix,legacy-precompile,v0-precompile,reserved-context,register,syscall-only,syscall-only-bad-sig,syscall-wrong-message,hybrid-syscall,hybrid-precompile-bad-mldsa
@@ -281,11 +312,104 @@ for RUN in $RUNS; do
           "nothing published or accepted" "published=$published verified=$verified"
       fi
       ;;
+    anchor-on|anchor-nokey|anchor-off)
+      # On-chain ML-DSA identity anchor (enable_mldsa_identity_anchor) and
+      # per-slot ML-DSA leader signatures in a trailing FEC set
+      # (enable_mldsa_slot_signatures), single node; the replay checks run
+      # agave-ledger-tool over the ledger afterwards (follower code path).
+      # anchor-on: --mldsa-identity, both gates on: every slot is signed, the
+      #   anchor is set (both signatures), negative anchor txs refused, the
+      #   whole ledger replays.
+      # anchor-nokey: no --mldsa-identity, both gates on: the anchor is set
+      #   and rotated; the leader's later slots carry no signature, so replay
+      #   rejects the first one (dead: missing ML-DSA slot signature).
+      # anchor-off: both gates off, --mldsa-identity: no signature sets, the
+      #   anchor instruction is an unknown vote instruction, ledger replays.
+      mkdir -p -m 700 "$X1_MLDSA_KEYS_DIR"
+      K1="$X1_MLDSA_KEYS_DIR/$RUN-id1.json"; K2="$X1_MLDSA_KEYS_DIR/$RUN-id2.json"; K3="$X1_MLDSA_KEYS_DIR/$RUN-id3.json"
+      for k in "$K1" "$K2" "$K3"; do "$MLDSA_CLI" identity-keygen --out "$k" > /dev/null 2>&1; done
+      EDOTHER="$X1_MLDSA_KEYS_DIR/$RUN-other-ed25519.json"
+      "$MLDSA_CLI" ed25519-keygen --out "$EDOTHER" > /dev/null 2>&1
+      ARGS=()
+      [ "$RUN" != anchor-nokey ] && ARGS+=(--mldsa-identity "$K1")
+      [ "$RUN" = anchor-off ] && ARGS+=(--deactivate-feature "$G_IDENTITY_ANCHOR" --deactivate-feature "$G_SLOT_SIGNATURES")
+      start_validator "$RUN" "${ARGS[@]}" || { status "$RUN validator failed"; stop_validator; continue; }
+      IDKP="$LEDGER/validator-keypair.json"
+      VOTE=$("$MLDSA_CLI" ed25519-keygen --show "$LEDGER/vote-account-keypair.json")
+      ID=(--identity "$IDKP" --payer "$IDKP")
+      wait_slots 4 > /dev/null
+      log="$OUT/anchor-log-$RUN.txt"
+      signed_line() { cat "$(ls "$LEDGER"/validator*.log | head -1)" "$OUT/validator-$RUN.out" 2>/dev/null \
+        | grep -m1 "ML-DSA slot signature for slot" | sed 's/.*ML-DSA slot signature/ML-DSA slot signature/' | cut -c1-220; }
+      if [ "$RUN" = anchor-off ]; then
+        rc=$(anchor_cli "$RUN" set "${ID[@]}" --key "$K1")
+        err=$(grep -o "invalid instruction data" "$OUT/anchor-$RUN-set.err" "$OUT/anchor-$RUN-set.json" 2>/dev/null | head -1)
+        read -r anchored _ _ _ <<< "$(anchor_show)"
+        check "$RUN" A1 "$([ "$rc" != 0 ] && [ -n "$err" ] && [ "$anchored" = False ] && echo 1 || echo 0)" \
+          "anchor instruction with enable_mldsa_identity_anchor inactive" \
+          "refused like any unknown vote instruction (invalid instruction data); vote account unchanged" "exit=$rc; $err; anchored=$anchored"
+        wait_slots 8 > /dev/null
+        line=$(signed_line)
+        check "$RUN" A2 "$([ -z "$line" ] && echo 1 || echo 0)" "enable_mldsa_slot_signatures inactive, --mldsa-identity" \
+          "no slot signature FEC set produced" "${line:-none}"
+      else
+        # A1: set the anchor (node identity Ed25519 + ML-DSA precompile).
+        rc=$(anchor_cli "$RUN" set "${ID[@]}" --key "$K1")
+        read -r anchored current level seq <<< "$(anchor_show)"
+        check "$RUN" A1 "$([ "$rc" = 0 ] && [ "$anchored" = True ] && [ "$current" = True ] && [ "$seq" = 1 ] && echo 1 || echo 0)" \
+          "identity-anchor set: node identity + ML-DSA-87 key, v1 8 KB tx" "anchored in the vote account, sequence 1" \
+          "exit=$rc anchored=$anchored current=$current level=$level sequence=$seq $(python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); print("cu=%s fee=%s size=%s" % (v.get("compute_units"), v.get("fee"), v.get("size")))' "$OUT/anchor-$RUN-set.json" 2>/dev/null)"
+        # A2: negative anchor transactions; the record must not move.
+        r_replay=$(anchor_cli "$RUN" replay-set "${ID[@]}" --key "$K1" --sequence 0)
+        r_tamper=$(anchor_cli "$RUN" tampered "${ID[@]}" --key "$K2" --new-key "$K3" --tamper)
+        r_wrongkey=$(anchor_cli "$RUN" wrong-key "${ID[@]}" --key "$K2" --new-key "$K3")
+        r_wrongid=$(anchor_cli "$RUN" wrong-identity --identity "$EDOTHER" --payer "$IDKP" --key "$K1" --new-key "$K2")
+        read -r _ _ _ seq2 <<< "$(anchor_show)"
+        check "$RUN" A2 "$([ "$r_replay" != 0 ] && [ "$r_tamper" != 0 ] && [ "$r_wrongkey" != 0 ] && [ "$r_wrongid" != 0 ] && [ "$seq2" = 1 ] && echo 1 || echo 0)" \
+          "replayed set, tampered ML-DSA signature, rotation not signed by the anchored key, wrong node identity" \
+          "all refused; record unchanged (sequence 1)" "exits=$r_replay/$r_tamper/$r_wrongkey/$r_wrongid sequence=$seq2"
+        if [ "$RUN" = anchor-nokey ]; then
+          # A3: rotation signed by the anchored key, then its replay.
+          r_rot=$(anchor_cli "$RUN" rotate "${ID[@]}" --key "$K1" --new-key "$K2")
+          read -r _ _ level3 seq3 <<< "$(anchor_show)"
+          r_rot_replay=$(anchor_cli "$RUN" replay-rotate "${ID[@]}" --key "$K1" --new-key "$K2" --sequence 1)
+          read -r _ _ _ seq4 <<< "$(anchor_show)"
+          check "$RUN" A3 "$([ "$r_rot" = 0 ] && [ "$seq3" = 2 ] && [ "$r_rot_replay" != 0 ] && [ "$seq4" = 2 ] && echo 1 || echo 0)" \
+            "rotation: the anchored key signs the successor's commitment; replay of it" \
+            "rotated (sequence 2), replay refused" "rotate exit=$r_rot sequence=$seq3 level=$level3; replay exit=$r_rot_replay sequence=$seq4"
+        fi
+        wait_slots 8 > /dev/null
+        line=$(signed_line)
+        if [ "$RUN" = anchor-on ]; then
+          check "$RUN" A4 "$([ -n "$line" ] && echo 1 || echo 0)" "leader with --mldsa-identity, enable_mldsa_slot_signatures active" \
+            "slots end with the ML-DSA slot signature FEC set" "$line"
+        else
+          check "$RUN" A4 "$([ -z "$line" ] && echo 1 || echo 0)" "leader without --mldsa-identity" \
+            "no slot signature FEC set produced" "${line:-none}"
+        fi
+      fi
+      ;;
     *) echo "unknown run $RUN"; continue ;;
   esac
   sleep 3; collect "$RUN"
   capture "$RUN" "$OUT/accounts-$RUN.jsonl" "$TOOL_OUT"
   stop_validator
+  case $RUN in
+    anchor-on|anchor-off)
+      read -r rc bad frozen <<< "$(replay_ledger "$RUN")"
+      check "$RUN" R1 "$([ "$rc" = 0 ] && [ "$bad" = 0 ] && echo 1 || echo 0)" \
+        "replay of the whole ledger from genesis (agave-ledger-tool verify --abort-on-invalid-block)" \
+        "every block valid ($([ "$RUN" = anchor-on ] && echo "slot signatures verified against the anchor" || echo "gates off: unchanged"))" \
+        "exit=$rc invalid-slot-signature=$bad $(grep -m1 -o "ledger processed.*" "$OUT/ledger-replay-$RUN.txt" | cut -c1-120)"
+      ;;
+    anchor-nokey)
+      read -r rc bad frozen <<< "$(replay_ledger "$RUN")"
+      line=$(grep -m1 "ML-DSA slot signature of leader" "$OUT/ledger-replay-$RUN.txt" | sed 's/.*slot \([0-9]*\): ML-DSA/slot \1: ML-DSA/' | cut -c1-200)
+      check "$RUN" R1 "$([ "$rc" != 0 ] && [ "$bad" -ge 1 ] && grep -q "missing ML-DSA slot signature" "$OUT/ledger-replay-$RUN.txt" && echo 1 || echo 0)" \
+        "replay of a leader with an anchor whose slots carry no slot signature" \
+        "first unsigned slot after the anchor rejected (dead: missing ML-DSA slot signature)" "exit=$rc; $line"
+      ;;
+  esac
   status "$RUN done"
 done
 rm -rf "$X1_MLDSA_KEYS_DIR"
