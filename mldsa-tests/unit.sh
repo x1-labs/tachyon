@@ -32,7 +32,7 @@ PKGS="solana-core solana-cost-model solana-entry agave-feature-set solana-fee so
 x1-mldsa-account x1-mldsa-program x1-mldsa-verify solana-perf agave-precompiles
 agave-reserved-account-keys solana-rpc solana-rpc-client solana-runtime solana-runtime-transaction
 agave-scheduling-utils solana-streamer solana-svm-feature-set solana-syscalls solana-test-validator
-x1-mldsa-cli agave-transaction-view agave-validator"
+x1-mldsa-cli agave-transaction-view agave-validator solana-unified-scheduler-pool"
 CORE_TESTS="--test fork-selection --test scheduler_cost_adjustment --test unified_scheduler"
 
 pk=(); feats=""

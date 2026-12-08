@@ -44,7 +44,7 @@ mldsa-tests/run.sh clippy    # clippy -D warnings: workspace crates (--lib --bin
 mldsa-tests/run.sh js        # tools/mldsa-js: npm test
 mldsa-tests/run.sh fmt       # rustfmt check
 mldsa-tests/run.sh build     # release builds for the e2e
-mldsa-tests/run.sh e2e       # all eight validator runs, then analyze
+mldsa-tests/run.sh e2e       # all ten validator runs, then analyze
 mldsa-tests/run.sh e2e on tx8k-off   # selected runs only
 mldsa-tests/run.sh selfcheck # the result judges report failures (no cargo, no validator)
 mldsa-tests/run.sh all
@@ -57,8 +57,12 @@ rely on it:
   test failures are judged by `py/parse_unit.py`; the only accepted failures are
   tests that failed with `ENOMEM` in the 4-thread run and, when re-run alone,
   passed or failed with `ENOMEM` again (see Known-OK failures). A test that fails in parallel for any other
-  reason fails the run even if it passes on the re-run (reported as FLAKY), and a
-  crashed test binary fails it. The stable workspace rustfmt check is reported
+  reason fails the run even if it passes on the re-run (reported as FLAKY). The test
+  step builds exactly what it runs and records each cargo test run's exit status
+  (`unit/exit-codes.txt`); a run that exited non-zero fails unless all its failures
+  are accepted, and a compile error, a test binary that did not exit normally
+  (`process didn't exit successfully`, any status or signal) or a log without a
+  `test result:` line fails it. The stable workspace rustfmt check is reported
   but not counted (`rustfmt.toml` needs nightly); with nightly installed it counts.
 * `e2e`: non-zero if any row of any run did not have its expected outcome, a
   driver exited non-zero, a validator failed to start, or a validator is still
@@ -98,12 +102,14 @@ SBPF v3 upgradeable at `7cj8…uBi3`) loaded at genesis.
 | `accts-off` | `enable_mldsa_accounts` | native accounts rejected at both levels; precompile and syscall unaffected |
 | `fee-off` | `enable_mldsa_fee_model` | precompile on, fee model off: v1 ML-DSA transactions priced per signature by the v1 fee rules (`enable_x1_tx_v1_fees`), a compute-budget instruction in the v1 message ignored; legacy / v0 transactions with a precompile instruction refused (`UnsupportedVersion`, no fee); reserved context refused |
 | `all-off` | every ML-DSA gate: `enable_mldsa_precompile`, `enable_mldsa_verify_syscall`, `enable_mldsa_fee_model`, `enable_mldsa_accounts`, `enable_mldsa_87`, `enable_tx_v1_8k` (`enable_tx_v1` and `enable_x1_tx_v1_fees` stay on) | the state this release ships in, apart from v1. First the validator is started with the verify-example programs and must refuse to start (`Unresolved symbol (sol_mldsa_verify)`: programs that call the syscall cannot be loaded while it does not exist). Then, without them: native ML-DSA transfers refused at both levels (RPC names the gate for -44; -87 is over 4,096 bytes), the precompile refused in v1 and legacy transactions (`ProgramAccountNotFound`, charged like an unknown program), Ed25519 legacy and v1 transfers work at 1,500 lamports as before |
+| `none` | every gate, `enable_tx_v1` and `enable_x1_tx_v1_fees` included | the state this binary ships in: native ML-DSA transfers (both levels), an Ed25519 v1 transfer and the precompile refused, never landed, no balance change; Ed25519 legacy transfer works at 1,500 lamports. No genesis programs (see `all-off`) |
+| `tx-v1-only` | every gate except `enable_tx_v1` | `enable_tx_v1` alone does not accept v1 (needs `enable_x1_tx_v1_fees` too): same rows and outcomes as `none` (small v1 refused as an unsupported version, large v1 by the RPC size guard) |
 | `register-on` | – | verify-example Register + syscall verify for -44/-87 on v0 and v3 programs |
 | `register-mldsa87-off` | `enable_mldsa_87` | Register of a level-87 key rejected (level gate on Register); -44 unaffected |
 
 Each driver marks every step with the expected outcome for the run's gates
 (`pass` = outcome as expected, including expected rejections). Expected counts
-(all passing, at the PR head; 314 in total):
+(all passing, at the PR head; 336 in total over ten runs):
 
 | run | accounts | localnet tool | checked rows |
 |---|---|---|---|
@@ -113,6 +119,8 @@ Each driver marks every step with the expected outcome for the run's gates
 | `accts-off` | 37 | 4 | – |
 | `fee-off` | – | 8 | 1 (legacy / v0 precompile refused) |
 | `all-off` | 39 | 3 | 1 (start-up refusal) |
+| `none` | 8 | 3 | – |
+| `tx-v1-only` | 8 | 3 | – |
 | `register-on` | – | 8 | – |
 | `register-mldsa87-off` | – | 4 | – |
 
@@ -120,17 +128,20 @@ See `out/e2e-summary.txt` for the exact numbers of a run.
 
 ## Not covered by the matrix
 
-* Single-gate-off runs for `enable_mldsa_precompile`, `enable_mldsa_verify_syscall`,
-  `enable_x1_tx_v1_fees` and `enable_tx_v1`, and a run with `enable_tx_v1` off as
-  well as every ML-DSA gate. With v1 off every ML-DSA transaction is refused before
-  any ML-DSA code runs (unsupported version or too large); those paths and each
-  gate's off behaviour are covered by unit and bank tests (`solana-fee`,
-  `solana-cost-model`, `agave-precompiles`, `solana-syscalls`, `solana-runtime`,
-  `solana-rpc`), not by a validator run.
+* Single-gate-off runs for `enable_mldsa_precompile`, `enable_mldsa_verify_syscall`
+  and `enable_x1_tx_v1_fees` (the last one is covered by `tx-v1-only`'s outcome: v1
+  refused). Each gate's off behaviour is covered by unit and bank tests
+  (`solana-fee`, `solana-cost-model`, `agave-precompiles`, `solana-syscalls`,
+  `solana-runtime`, `solana-rpc`), not by a validator run.
+* An original and a re-signed native copy in the same banking batch: a localnet
+  run cannot force two transactions into one batch. Covered by runtime, banking
+  consumer, `process_entries` and unified-scheduler tests (copy `AlreadyProcessed`).
 * The verify-example programs in `all-off`: they cannot be loaded without
   `sol_mldsa_verify`; the run checks that the validator refuses them, instead of
   running their instructions.
-* A mixed-binary cluster (v4.1 validators next to this release).
+* A mixed-binary cluster (v4.1 validators next to this release): left for later.
+* aarch64: the differential tests were run once under qemu-user
+  (`ci/test-mldsa-differential.sh --aarch64-qemu`); the e2e runs on x86_64 only.
 
 ## Reading the results
 
