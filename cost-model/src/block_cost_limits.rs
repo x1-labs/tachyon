@@ -64,20 +64,26 @@ pub const MAX_BLOCK_ACCOUNTS_DATA_SIZE_DELTA: u64 = 100_000_000;
 /// transactions do not count, so the budget never affects a block without v1
 /// transactions.
 ///
-/// A slot holds at most `MAX_DATA_SHREDS_PER_SLOT` (32,768) data shreds. A
-/// chained Merkle data shred in a 32:32 erasure batch carries 963 bytes of
-/// payload (899 in the retransmitter-signed last batch), so a slot carries at
-/// most ~31.5 MB of serialized entries. Blocks are otherwise bounded only in
-/// compute units, and v1 transactions (4 KiB, or 8 KiB with `enable_tx_v1_8k`)
-/// are cheap per byte, so without a byte budget a leader could pack a block
-/// whose entries do not fit in a slot.
+/// **What it bounds: the v1 bytes of a block, nothing else.** It does not
+/// bound the block's total size and does not guarantee that a block fits in a
+/// slot: legacy and v0 bytes are uncounted, so a block may carry 16 MiB of v1
+/// transactions plus whatever legacy / v0 bytes its compute-unit limit admits
+/// (as upstream, where legacy / v0 blocks are bounded only in compute units).
+/// Counting only v1 keeps every block that was valid before `enable_tx_v1`
+/// valid (a full byte bound would have changed the validity of old blocks).
 ///
-/// 16 MiB is ~53% of that ceiling. The remaining ~14.7 MB covers entry framing
-/// (48 bytes per entry plus an 8-byte transaction count), the slot's ticks and
-/// the padding of partially filled erasure batches at broadcast boundaries.
-/// It still admits 2,048 maximal 8,192-byte or 4,096 maximal 4,096-byte v1
-/// transactions per block. Enforced once `enable_tx_v1` is active (also when
-/// only `enable_tx_v1_8k` is).
+/// Why v1 needs its own budget: a slot holds at most `MAX_DATA_SHREDS_PER_SLOT`
+/// (32,768) data shreds; a chained Merkle data shred in a 32:32 erasure batch
+/// carries 963 bytes of payload (899 in the retransmitter-signed last batch),
+/// so a slot carries at most ~31.5 MB of serialized entries. v1 transactions
+/// (4 KiB, or 8 KiB with `enable_tx_v1_8k`) are large and cheap per compute
+/// unit, so without a budget the v1 transactions alone could exceed that.
+/// 16 MiB is ~53% of that ceiling, which leaves room for entry framing (48
+/// bytes per entry plus an 8-byte transaction count), the slot's ticks, the
+/// padding of partially filled erasure batches and the legacy / v0
+/// transactions of the same block. It still admits 2,048 maximal 8,192-byte
+/// or 4,096 maximal 4,096-byte v1 transactions per block. Enforced once
+/// `enable_tx_v1` is active (also when only `enable_tx_v1_8k` is).
 pub const MAX_BLOCK_TX_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Return the block limits that will be used upon activation of SIMD-0286.
