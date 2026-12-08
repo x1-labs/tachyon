@@ -16,6 +16,7 @@ The single gate table (checked against `feature-set/src/lib.rs`: ids, `FEATURE_N
 | `enable_mldsa_verify_syscall` | `AHanGrTupWzUi8wgUgbWUQiwuBViBcRedgMqCsCMUiE9` | the `sol_mldsa_verify` syscall (public key read from account data); refuses the reserved context (`ReservedContext`, 6) | – in code; in practice v1, since a signature carried in the transaction (2,420 / 4,627 B) does not fit a 1,232-byte legacy one | 2 or 3 (with the precompile or later) |
 | `enable_mldsa_accounts` | `J8YeiSAMewRp3RNK6wZhct8TrXZZFaRdMTEDsjdSJBUh` | native ML-DSA accounts ([native-accounts.md](native-accounts.md)); a processed native ML-DSA transaction is also keyed on its signing payload in the status cache, and a batch also rejects a second transaction with the same signing payload, so a re-signed copy is `AlreadyProcessed` in a later batch and in the same batch (banking and replay agree) | v1 accepted (native signers exist only in v1) | 4 |
 | `enable_mldsa_87` | `GzxqSKRLMNGVr9CL3ZezfJBoskgeQrmoQLEMx4Na8yVB` | ML-DSA-87 in the precompile, `sol_mldsa_verify` and native accounts, priced at 38,400 CU per signature ([mldsa-87.md](mldsa-87.md)) | `enable_tx_v1_8k` for every ML-DSA-87 transaction that carries a signature; acts through the precompile, the syscall and `enable_mldsa_accounts` | 5 |
+| `enable_mldsa_identity_binding` | `D1MQRyXT4hVcR5JVRU5cuGQMrY4t9XQ1TNySEH8QJpdz` | validators started with `--mldsa-identity` publish the binding of their ML-DSA identity key to their node identity in gossip (`MlDsaIdentityBindingChunk` values, one per packet); every node assembles, verifies (AWS-LC) and caches the bindings ([IDENTITY-KEYS.md](IDENTITY-KEYS.md)). Not a consensus rule: no bank-hash effect. While inactive, nothing is produced, accepted or forwarded | – | 6 (any time after the release rule; independent of the others) |
 
 The X1 dev team holds every key except `enable_tx_v1` (v4.1 base). The keypairs are kept off-repo. This is dev code: rotate the keys before any public cluster.
 
@@ -59,6 +60,7 @@ Recommended order:
 3. `enable_mldsa_verify_syscall`, at the same time as the precompile or later.
 4. `enable_mldsa_accounts` and `enable_tx_v1_8k`.
 5. `enable_mldsa_87`, with or after `enable_mldsa_accounts` and `enable_tx_v1_8k` (before `enable_tx_v1_8k` a native ML-DSA-87 transaction is simply too large).
+6. `enable_mldsa_identity_binding`, independent of steps 1-5. It changes gossip only, not bank hashes. It still waits for the release rule: a v4.1 node cannot decode a binding chunk and drops each packet that holds one (one chunk per packet, so nothing else is lost). Operators first add `--mldsa-identity <KEYFILE>` (from `mldsa-cli identity-keygen`). Later identity phases (slot signatures, enforcement, votes) need new gates: [IDENTITY-KEYS.md](IDENTITY-KEYS.md) §8.
 
 ## Release rule (fork risk)
 

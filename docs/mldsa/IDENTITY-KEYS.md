@@ -11,9 +11,9 @@ shreds and votes are byte-identical to a node without this code.
 | part | status | where | tests |
 |---|---|---|---|
 | ML-DSA identity key type, key file, `mldsa-cli identity-keygen` | BUILT | `mldsa-identity/src/keypair.rs`, `tools/mldsa-cli` | `keypair::tests::*`, `mldsa-cli` tests |
-| Validator flag `--mldsa-identity <PATH>` (loaded, level checked, short pk logged) | BUILT | `validator/src/commands/run/{args,execute}.rs`, `ValidatorConfig::mldsa_identity` | `validator` arg tests, e2e `identity` run |
+| Validator flag `--mldsa-identity <PATH>` (loaded, level checked, short pk logged) | BUILT | `validator/src/commands/run/{args,execute}.rs`, `ValidatorConfig::mldsa_identity` | `validator` arg tests, e2e runs `identity-on`, `identity-off` |
 | Binding record: ML-DSA key bound to the Ed25519 identity, rotation by the old ML-DSA key | BUILT | `mldsa-identity/src/binding.rs` | `binding::tests::*` |
-| Binding in gossip: chunked CRDS value, gate, old-node isolation, staked-only | BUILT | `gossip/src/{crds_data,cluster_info,protocol}.rs` | `gossip` `mldsa_identity` tests |
+| Binding in gossip: chunked CRDS value, gate, old-node isolation, staked-only | BUILT | `gossip/src/{crds_data,cluster_info,protocol}.rs` | `gossip` `mldsa_identity_tests::*` |
 | Identity -> ML-DSA key cache (pin, refresh, rotation, replay, capacity) | BUILT | `mldsa-identity/src/cache.rs`, `core/src/mldsa_identity_service.rs` | `cache::tests::*`, service tests |
 | Per-slot ML-DSA signature over the shred merkle root: sign / verify library | BUILT | `mldsa-identity/src/slot_root.rs`, `ledger/src/shred/mldsa_slot_root.rs` | `mldsa_slot_root::tests::*` (real merkle shreds) |
 | Carrying the slot signature (turbine / repair / gossip) and acting on it in replay | PHASED | – | – |
@@ -94,7 +94,7 @@ the levels named, no trailing bytes.
 ### Transport: a new CRDS value, chunked
 
 `CrdsData::MlDsaIdentityBindingChunk { from, wallclock, binding_hash, index, num_chunks, bytes }` is the last variant
-(bincode tag 16), with label `MlDsaIdentityBindingChunk(index, from)`. Each chunk carries at most 1,000 bytes. The
+(bincode tag 14; v4.1 knows tags 0 to 13), with label `MlDsaIdentityBindingChunk(index, from)`. Each chunk carries at most 1,000 bytes. The
 serialized value is 64 + 4 + 32 + 8 + 32 + 1 + 1 + 8 + 1,000 = 1,150 B, which fits the 1,188-byte payload of a push
 or pull-response packet on its own. An ML-DSA-87 binding takes 8 chunks, -44 takes 4, and a rotation takes up to 12.
 The maximum is 16 (`sanitize` rejects anything else). A node assembles the chunks it holds for an origin, picks the

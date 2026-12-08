@@ -25,7 +25,7 @@ h1{font-size:26px}h2{font-size:21px;margin-top:28px}h3{font-size:17px}
 .gen{color:var(--muted);font-size:12px}
 @media (max-width:800px){.wrap{display:block}nav{position:static;height:auto;border-right:0;border-bottom:1px solid var(--border)}main{padding:16px}}
 </style></head>
-<body><div class="wrap"><nav><a class="doc" href="#readme">Overview and index</a><a class="sec" href="#readme-status-one-pr">Status: one PR</a><a class="sec" href="#readme-documents">Documents</a><a class="sec" href="#readme-components">Components</a><a class="sec" href="#readme-feature-gates">Feature gates</a><a class="sec" href="#readme-fees-compute-units-and-bytes">Fees, compute units and bytes</a><a class="sec" href="#readme-cli-sdk-and-wallets">CLI, SDK and wallets</a><a class="sec" href="#readme-tests">Tests</a><a class="sec" href="#readme-known-limits">Known limits</a><a class="sec" href="#readme-regenerating-the-html">Regenerating the HTML</a><a class="doc" href="#whitepaper">White paper</a><a class="sec" href="#whitepaper-ml-dsa-fips-204-in-the-x1-validator-precompile-syscall-native-accounts">ML-DSA (FIPS 204) in the X1 validator: precompile, syscall, native accounts</a><a class="sec" href="#whitepaper-1-summary">1. Summary</a><a class="sec" href="#whitepaper-2-the-problem">2. The problem</a><a class="sec" href="#whitepaper-3-design-goals">3. Design goals</a><a class="sec" href="#whitepaper-4-what-ships">4. What ships</a><a class="sec" href="#whitepaper-5-sizes">5. Sizes</a><a class="sec" href="#whitepaper-6-fees-and-costs">6. Fees and costs</a><a class="sec" href="#whitepaper-7-threat-model">7. Threat model</a><a class="sec" href="#whitepaper-8-why-this-is-quantum-safe-and-how-to-migrate">8. Why this is quantum-safe, and how to migrate</a><a class="sec" href="#whitepaper-9-activation-and-the-release-rule">9. Activation and the release rule</a><a class="sec" href="#whitepaper-10-known-limits">10. Known limits</a><a class="sec" href="#whitepaper-11-how-it-was-tested">11. How it was tested</a><a class="sec" href="#whitepaper-12-how-this-compares-to-other-chains">12. How this compares to other chains</a><a class="doc" href="#tech-design-guide">Technical design guide</a><a class="sec" href="#tech-design-guide-1-architecture">1. Architecture</a><a class="sec" href="#tech-design-guide-2-crate-map">2. Crate map</a><a class="sec" href="#tech-design-guide-3-feature-gates">3. Feature gates</a><a class="sec" href="#tech-design-guide-4-transaction-formats-and-byte-layouts">4. Transaction formats and byte layouts</a><a class="sec" href="#tech-design-guide-5-addresses">5. Addresses</a><a class="sec" href="#tech-design-guide-6-signing-payloads-and-context-strings">6. Signing payloads and context strings</a><a class="sec" href="#tech-design-guide-7-fees-and-costs">7. Fees and costs</a><a class="sec" href="#tech-design-guide-8-verification-paths">8. Verification paths</a><a class="sec" href="#tech-design-guide-9-rpc">9. RPC</a><a class="sec" href="#tech-design-guide-10-quic-tpu">10. QUIC / TPU</a><a class="sec" href="#tech-design-guide-11-holding-funds-and-verifying-ml-dsa-in-programs">11. Holding funds and verifying ML-DSA in programs</a><a class="sec" href="#tech-design-guide-12-cli-and-js-sdk">12. CLI and JS SDK</a><a class="sec" href="#tech-design-guide-13-test-suite">13. Test suite</a><a class="sec" href="#tech-design-guide-14-test-results">14. Test results</a><a class="sec" href="#tech-design-guide-15-identifying-ml-dsa-transactions-on-chain">15. Identifying ML-DSA transactions on chain</a><a class="sec" href="#tech-design-guide-16-upgrade-and-activation-plan">16. Upgrade and activation plan</a><a class="sec" href="#tech-design-guide-17-known-limits">17. Known limits</a><a class="sec" href="#tech-design-guide-18-related-documents">18. Related documents</a><a class="doc" href="#design">Precompile specification</a><a class="sec" href="#design-1-scope">1. Scope</a><a class="sec" href="#design-2-program-id-and-registration">2. Program id and registration</a><a class="sec" href="#design-3-feature-gates">3. Feature gates</a><a class="sec" href="#design-4-instruction-layout">4. Instruction layout</a><a class="sec" href="#design-5-verification-semantics">5. Verification semantics</a><a class="sec" href="#design-6-parameter-sets">6. Parameter sets</a><a class="sec" href="#design-7-context-strings">7. Context strings</a><a class="sec" href="#design-8-fee-and-block-cost">8. Fee and block cost</a><a class="sec" href="#design-9-errors">9. Errors</a><a class="sec" href="#design-10-security-considerations">10. Security considerations</a><a class="sec" href="#design-11-testing">11. Testing</a><a class="doc" href="#native-accounts">Native accounts</a><a class="sec" href="#native-accounts-summary">Summary</a><a class="sec" href="#native-accounts-address-v2-off-curve">Address (v2, off-curve)</a><a class="sec" href="#native-accounts-wire-format">Wire format</a><a class="sec" href="#native-accounts-where-it-is-enforced">Where it is enforced</a><a class="sec" href="#native-accounts-costs-and-fees">Costs and fees</a><a class="sec" href="#native-accounts-what-mainnet-would-still-need">What mainnet would still need</a><a class="sec" href="#native-accounts-risks">Risks</a><a class="doc" href="#mldsa-87">ML-DSA-87</a><a class="sec" href="#mldsa-87-design-decisions">Design decisions</a><a class="sec" href="#mldsa-87-gate-behaviour">Gate behaviour</a><a class="sec" href="#mldsa-87-price-per-level">Price per level</a><a class="sec" href="#mldsa-87-sizes-4-096-8-192">Sizes (4,096 / 8,192)</a><a class="sec" href="#mldsa-87-block-byte-cap">Block byte cap</a><a class="sec" href="#mldsa-87-known-limits">Known limits</a><a class="doc" href="#rollout">Rollout</a><a class="sec" href="#rollout-gates-and-keys">Gates and keys</a><a class="sec" href="#rollout-v1-fee-rules">v1 fee rules</a><a class="sec" href="#rollout-activation-order">Activation order</a><a class="sec" href="#rollout-release-rule-fork-risk">Release rule (fork risk)</a><a class="sec" href="#rollout-not-gated-what-changes-with-the-binary">Not gated: what changes with the binary</a><a class="doc" href="#wallet-api">Wallet integration</a><a class="sec" href="#wallet-api-1-what-a-wallet-does">1. What a wallet does</a><a class="sec" href="#wallet-api-2-key-generation-and-storage">2. Key generation and storage</a><a class="sec" href="#wallet-api-3-native-account-signing-details">3. Native-account signing details</a><a class="sec" href="#wallet-api-4-rust-sdk">4. Rust SDK</a><a class="sec" href="#wallet-api-5-wallet-standard-extension-proposal">5. Wallet-standard extension (📝 PROPOSAL)</a><a class="sec" href="#wallet-api-6-error-codes">6. Error codes</a><a class="doc" href="#wallet-extension-guide">Wallet extension guide</a><a class="sec" href="#wallet-extension-guide-1-what-changes-for-a-wallet">1. What changes for a wallet</a><a class="sec" href="#wallet-extension-guide-2-account-model-and-address-derivation-in-pr-71">2. Account model and address derivation (In PR #71)</a><a class="sec" href="#wallet-extension-guide-3-key-generation-storage-and-backup-in-the-extension">3. Key generation, storage and backup in the extension</a><a class="sec" href="#wallet-extension-guide-4-building-and-signing-native-ml-dsa-transactions-in-pr-71">4. Building and signing native ML-DSA transactions (In PR #71)</a><a class="sec" href="#wallet-extension-guide-5-size-limits-fees-and-cu-budget-in-pr-71">5. Size limits, fees and CU budget (In PR #71)</a><a class="sec" href="#wallet-extension-guide-6-feature-gate-detection-and-fallback-in-pr-71-gates-and-errors-proposed-the-wallet-logic">6. Feature-gate detection and fallback (In PR #71: gates and errors; 📝 PROPOSED: the wallet logic)</a><a class="sec" href="#wallet-extension-guide-7-receiving-display-and-account-discovery">7. Receiving, display and account discovery</a><a class="sec" href="#wallet-extension-guide-8-token-spl-transfers-from-native-accounts">8. Token (SPL) transfers from native accounts</a><a class="sec" href="#wallet-extension-guide-9-dapp-provider-api-proposed-unless-noted">9. dApp provider API (📝 PROPOSED unless noted)</a><a class="sec" href="#wallet-extension-guide-10-rpc-and-explorer-considerations">10. RPC and explorer considerations</a><a class="sec" href="#wallet-extension-guide-11-performance-in-the-browser">11. Performance in the browser</a><a class="sec" href="#wallet-extension-guide-12-security-checklist">12. Security checklist</a><a class="sec" href="#wallet-extension-guide-13-step-by-step-implementation-plan-proposed-order">13. Step-by-step implementation plan (📝 PROPOSED order)</a><a class="sec" href="#wallet-extension-guide-14-test-plan">14. Test plan</a><a class="sec" href="#wallet-extension-guide-15-open-items">15. Open items</a><a class="sec" href="#wallet-extension-guide-16-references-in-pr-71">16. References in PR #71</a><a class="doc" href="#testing">Testing</a><a class="sec" href="#testing-summary">Summary</a><a class="sec" href="#testing-e2e-gate-matrix">e2e gate matrix</a><a class="sec" href="#testing-rust-unit-tests">Rust unit tests</a><a class="sec" href="#testing-other-checks">Other checks</a><a class="sec" href="#testing-since-the-full-run">Since the full run</a><a class="sec" href="#testing-how-to-rerun">How to rerun</a><a class="doc" href="#reviews">Review history</a><a class="sec" href="#reviews-round-1-internal-review-of-the-first-combined-head-a011041233-approve">Round 1: internal review of the first combined head (a011041233, APPROVE)</a><a class="sec" href="#reviews-external-review-five-consensus-risks-and-three-compatibility-concerns">External review: five consensus risks and three compatibility concerns</a><a class="sec" href="#reviews-round-2-internal-review-of-the-revised-head-952a650d97-needs-changes">Round 2: internal review of the revised head (952a650d97, NEEDS-CHANGES)</a><a class="sec" href="#reviews-re-review-of-the-round-2-fixes-f117f67148-approve">Re-review of the round-2 fixes (f117f67148, APPROVE)</a><a class="doc" href="#review-answers">Answers to the external review</a><a class="sec" href="#review-answers-summary">Summary</a><a class="sec" href="#review-answers-1-anza-s-design-and-the-key-registry">1. Anza&#x27;s design and the key registry</a><a class="sec" href="#review-answers-2-precompile-syscall-native-accounts-and-vault-at-once">2. Precompile, syscall, native accounts and vault at once</a><a class="sec" href="#review-answers-3-ml-dsa-87-as-the-default">3. ML-DSA-87 as the default</a><a class="sec" href="#review-answers-4-agility-if-lattices-weaken">4. Agility if lattices weaken</a><a class="sec" href="#review-answers-5-a-single-verification-backend">5. A single verification backend</a><a class="sec" href="#review-answers-6-unexpected-aws-lc-errors">6. Unexpected AWS-LC errors</a><a class="sec" href="#review-answers-7-re-sign-double-execution">7. Re-sign double execution</a><a class="sec" href="#review-answers-8-pricing-the-precompile-in-every-message-version">8. Pricing the precompile in every message version</a><a class="sec" href="#review-answers-9-byte-budget-from-enable-tx-v1">9. Byte budget from enable_tx_v1</a><a class="sec" href="#review-answers-10-own-fee-gate-and-new-feature-ids">10. Own fee gate and new feature ids</a><a class="sec" href="#review-answers-11-ci">11. CI</a><a class="sec" href="#review-answers-12-8-kb-transactions-and-the-16-mib-budget">12. 8 KB transactions and the 16 MiB budget</a><a class="sec" href="#review-answers-13-reserved-signing-contexts">13. Reserved signing contexts</a><a class="sec" href="#review-answers-14-vault-details">14. Vault details</a><a class="sec" href="#review-answers-15-consensus-keys">15. Consensus keys</a><a class="sec" href="#review-answers-16-splitting-71-and-cleaning-it-up">16. Splitting #71 and cleaning it up</a><a class="doc" href="#decisions">Decisions log</a><a class="doc" href="#known-limits">Known limits</a><a class="sec" href="#known-limits-before-any-activation">Before any activation</a><a class="sec" href="#known-limits-protocol-limits-by-design-for-now">Protocol limits (by design, for now)</a><a class="sec" href="#known-limits-economic-follow-ups">Economic follow-ups</a><a class="sec" href="#known-limits-wallets-and-clients">Wallets and clients</a><a class="sec" href="#known-limits-testing-gaps">Testing gaps</a><a class="sec" href="#known-limits-ci">CI</a><a class="doc" href="#pr-map">Old PRs to PR #71</a><a class="sec" href="#pr-map-map">Map</a><a class="sec" href="#pr-map-coverage-check">Coverage check</a></nav><main>
+<body><div class="wrap"><nav><a class="doc" href="#readme">Overview and index</a><a class="sec" href="#readme-status-one-pr">Status: one PR</a><a class="sec" href="#readme-documents">Documents</a><a class="sec" href="#readme-components">Components</a><a class="sec" href="#readme-feature-gates">Feature gates</a><a class="sec" href="#readme-fees-compute-units-and-bytes">Fees, compute units and bytes</a><a class="sec" href="#readme-cli-sdk-and-wallets">CLI, SDK and wallets</a><a class="sec" href="#readme-tests">Tests</a><a class="sec" href="#readme-known-limits">Known limits</a><a class="sec" href="#readme-regenerating-the-html">Regenerating the HTML</a><a class="doc" href="#whitepaper">White paper</a><a class="sec" href="#whitepaper-ml-dsa-fips-204-in-the-x1-validator-precompile-syscall-native-accounts">ML-DSA (FIPS 204) in the X1 validator: precompile, syscall, native accounts</a><a class="sec" href="#whitepaper-1-summary">1. Summary</a><a class="sec" href="#whitepaper-2-the-problem">2. The problem</a><a class="sec" href="#whitepaper-3-design-goals">3. Design goals</a><a class="sec" href="#whitepaper-4-what-ships">4. What ships</a><a class="sec" href="#whitepaper-5-sizes">5. Sizes</a><a class="sec" href="#whitepaper-6-fees-and-costs">6. Fees and costs</a><a class="sec" href="#whitepaper-7-threat-model">7. Threat model</a><a class="sec" href="#whitepaper-8-why-this-is-quantum-safe-and-how-to-migrate">8. Why this is quantum-safe, and how to migrate</a><a class="sec" href="#whitepaper-9-activation-and-the-release-rule">9. Activation and the release rule</a><a class="sec" href="#whitepaper-10-known-limits">10. Known limits</a><a class="sec" href="#whitepaper-11-how-it-was-tested">11. How it was tested</a><a class="sec" href="#whitepaper-12-how-this-compares-to-other-chains">12. How this compares to other chains</a><a class="doc" href="#tech-design-guide">Technical design guide</a><a class="sec" href="#tech-design-guide-1-architecture">1. Architecture</a><a class="sec" href="#tech-design-guide-2-crate-map">2. Crate map</a><a class="sec" href="#tech-design-guide-3-feature-gates">3. Feature gates</a><a class="sec" href="#tech-design-guide-4-transaction-formats-and-byte-layouts">4. Transaction formats and byte layouts</a><a class="sec" href="#tech-design-guide-5-addresses">5. Addresses</a><a class="sec" href="#tech-design-guide-6-signing-payloads-and-context-strings">6. Signing payloads and context strings</a><a class="sec" href="#tech-design-guide-7-fees-and-costs">7. Fees and costs</a><a class="sec" href="#tech-design-guide-8-verification-paths">8. Verification paths</a><a class="sec" href="#tech-design-guide-9-rpc">9. RPC</a><a class="sec" href="#tech-design-guide-10-quic-tpu">10. QUIC / TPU</a><a class="sec" href="#tech-design-guide-11-holding-funds-and-verifying-ml-dsa-in-programs">11. Holding funds and verifying ML-DSA in programs</a><a class="sec" href="#tech-design-guide-12-cli-and-js-sdk">12. CLI and JS SDK</a><a class="sec" href="#tech-design-guide-13-test-suite">13. Test suite</a><a class="sec" href="#tech-design-guide-14-test-results">14. Test results</a><a class="sec" href="#tech-design-guide-15-identifying-ml-dsa-transactions-on-chain">15. Identifying ML-DSA transactions on chain</a><a class="sec" href="#tech-design-guide-16-upgrade-and-activation-plan">16. Upgrade and activation plan</a><a class="sec" href="#tech-design-guide-17-known-limits">17. Known limits</a><a class="sec" href="#tech-design-guide-18-related-documents">18. Related documents</a><a class="doc" href="#design">Precompile specification</a><a class="sec" href="#design-1-scope">1. Scope</a><a class="sec" href="#design-2-program-id-and-registration">2. Program id and registration</a><a class="sec" href="#design-3-feature-gates">3. Feature gates</a><a class="sec" href="#design-4-instruction-layout">4. Instruction layout</a><a class="sec" href="#design-5-verification-semantics">5. Verification semantics</a><a class="sec" href="#design-6-parameter-sets">6. Parameter sets</a><a class="sec" href="#design-7-context-strings">7. Context strings</a><a class="sec" href="#design-8-fee-and-block-cost">8. Fee and block cost</a><a class="sec" href="#design-9-errors">9. Errors</a><a class="sec" href="#design-10-security-considerations">10. Security considerations</a><a class="sec" href="#design-11-testing">11. Testing</a><a class="doc" href="#native-accounts">Native accounts</a><a class="sec" href="#native-accounts-summary">Summary</a><a class="sec" href="#native-accounts-address-v2-off-curve">Address (v2, off-curve)</a><a class="sec" href="#native-accounts-wire-format">Wire format</a><a class="sec" href="#native-accounts-where-it-is-enforced">Where it is enforced</a><a class="sec" href="#native-accounts-costs-and-fees">Costs and fees</a><a class="sec" href="#native-accounts-what-mainnet-would-still-need">What mainnet would still need</a><a class="sec" href="#native-accounts-risks">Risks</a><a class="doc" href="#mldsa-87">ML-DSA-87</a><a class="sec" href="#mldsa-87-design-decisions">Design decisions</a><a class="sec" href="#mldsa-87-gate-behaviour">Gate behaviour</a><a class="sec" href="#mldsa-87-price-per-level">Price per level</a><a class="sec" href="#mldsa-87-sizes-4-096-8-192">Sizes (4,096 / 8,192)</a><a class="sec" href="#mldsa-87-block-byte-cap">Block byte cap</a><a class="sec" href="#mldsa-87-known-limits">Known limits</a><a class="doc" href="#identity-keys">Validator identity keys</a><a class="sec" href="#identity-keys-status">Status</a><a class="sec" href="#identity-keys-1-what-the-identity-key-signs-today">1. What the identity key signs today</a><a class="sec" href="#identity-keys-2-sizes-and-measured-costs">2. Sizes and measured costs</a><a class="sec" href="#identity-keys-3-the-identity-key-built">3. The identity key (BUILT)</a><a class="sec" href="#identity-keys-4-binding-the-ml-dsa-key-to-the-node-identity-built">4. Binding the ML-DSA key to the node identity (BUILT)</a><a class="sec" href="#identity-keys-5-shreds-one-ml-dsa-signature-per-slot-library-built-transport-phased">5. Shreds: one ML-DSA signature per slot (library BUILT, transport PHASED)</a><a class="sec" href="#identity-keys-6-gossip-signing-phased">6. Gossip signing (PHASED)</a><a class="sec" href="#identity-keys-7-votes-phased">7. Votes (PHASED)</a><a class="sec" href="#identity-keys-8-rollout-phases-and-gates">8. Rollout phases and gates</a><a class="sec" href="#identity-keys-9-mixed-cluster-safety-per-phase">9. Mixed-cluster safety per phase</a><a class="sec" href="#identity-keys-10-threat-model">10. Threat model</a><a class="sec" href="#identity-keys-11-performance-budget-ml-dsa-87-n-1-000">11. Performance budget (ML-DSA-87, N = 1,000)</a><a class="sec" href="#identity-keys-decisions-for-the-owner">Decisions for the owner</a><a class="doc" href="#rollout">Rollout</a><a class="sec" href="#rollout-gates-and-keys">Gates and keys</a><a class="sec" href="#rollout-v1-fee-rules">v1 fee rules</a><a class="sec" href="#rollout-activation-order">Activation order</a><a class="sec" href="#rollout-release-rule-fork-risk">Release rule (fork risk)</a><a class="sec" href="#rollout-not-gated-what-changes-with-the-binary">Not gated: what changes with the binary</a><a class="doc" href="#wallet-api">Wallet integration</a><a class="sec" href="#wallet-api-1-what-a-wallet-does">1. What a wallet does</a><a class="sec" href="#wallet-api-2-key-generation-and-storage">2. Key generation and storage</a><a class="sec" href="#wallet-api-3-native-account-signing-details">3. Native-account signing details</a><a class="sec" href="#wallet-api-4-rust-sdk">4. Rust SDK</a><a class="sec" href="#wallet-api-5-wallet-standard-extension-proposal">5. Wallet-standard extension (📝 PROPOSAL)</a><a class="sec" href="#wallet-api-6-error-codes">6. Error codes</a><a class="doc" href="#wallet-extension-guide">Wallet extension guide</a><a class="sec" href="#wallet-extension-guide-1-what-changes-for-a-wallet">1. What changes for a wallet</a><a class="sec" href="#wallet-extension-guide-2-account-model-and-address-derivation-in-pr-71">2. Account model and address derivation (In PR #71)</a><a class="sec" href="#wallet-extension-guide-3-key-generation-storage-and-backup-in-the-extension">3. Key generation, storage and backup in the extension</a><a class="sec" href="#wallet-extension-guide-4-building-and-signing-native-ml-dsa-transactions-in-pr-71">4. Building and signing native ML-DSA transactions (In PR #71)</a><a class="sec" href="#wallet-extension-guide-5-size-limits-fees-and-cu-budget-in-pr-71">5. Size limits, fees and CU budget (In PR #71)</a><a class="sec" href="#wallet-extension-guide-6-feature-gate-detection-and-fallback-in-pr-71-gates-and-errors-proposed-the-wallet-logic">6. Feature-gate detection and fallback (In PR #71: gates and errors; 📝 PROPOSED: the wallet logic)</a><a class="sec" href="#wallet-extension-guide-7-receiving-display-and-account-discovery">7. Receiving, display and account discovery</a><a class="sec" href="#wallet-extension-guide-8-token-spl-transfers-from-native-accounts">8. Token (SPL) transfers from native accounts</a><a class="sec" href="#wallet-extension-guide-9-dapp-provider-api-proposed-unless-noted">9. dApp provider API (📝 PROPOSED unless noted)</a><a class="sec" href="#wallet-extension-guide-10-rpc-and-explorer-considerations">10. RPC and explorer considerations</a><a class="sec" href="#wallet-extension-guide-11-performance-in-the-browser">11. Performance in the browser</a><a class="sec" href="#wallet-extension-guide-12-security-checklist">12. Security checklist</a><a class="sec" href="#wallet-extension-guide-13-step-by-step-implementation-plan-proposed-order">13. Step-by-step implementation plan (📝 PROPOSED order)</a><a class="sec" href="#wallet-extension-guide-14-test-plan">14. Test plan</a><a class="sec" href="#wallet-extension-guide-15-open-items">15. Open items</a><a class="sec" href="#wallet-extension-guide-16-references-in-pr-71">16. References in PR #71</a><a class="doc" href="#testing">Testing</a><a class="sec" href="#testing-summary">Summary</a><a class="sec" href="#testing-e2e-gate-matrix">e2e gate matrix</a><a class="sec" href="#testing-rust-unit-tests">Rust unit tests</a><a class="sec" href="#testing-other-checks">Other checks</a><a class="sec" href="#testing-since-the-full-run">Since the full run</a><a class="sec" href="#testing-how-to-rerun">How to rerun</a><a class="doc" href="#reviews">Review history</a><a class="sec" href="#reviews-round-1-internal-review-of-the-first-combined-head-a011041233-approve">Round 1: internal review of the first combined head (a011041233, APPROVE)</a><a class="sec" href="#reviews-external-review-five-consensus-risks-and-three-compatibility-concerns">External review: five consensus risks and three compatibility concerns</a><a class="sec" href="#reviews-round-2-internal-review-of-the-revised-head-952a650d97-needs-changes">Round 2: internal review of the revised head (952a650d97, NEEDS-CHANGES)</a><a class="sec" href="#reviews-re-review-of-the-round-2-fixes-f117f67148-approve">Re-review of the round-2 fixes (f117f67148, APPROVE)</a><a class="doc" href="#review-answers">Answers to the external review</a><a class="sec" href="#review-answers-summary">Summary</a><a class="sec" href="#review-answers-1-anza-s-design-and-the-key-registry">1. Anza&#x27;s design and the key registry</a><a class="sec" href="#review-answers-2-precompile-syscall-native-accounts-and-vault-at-once">2. Precompile, syscall, native accounts and vault at once</a><a class="sec" href="#review-answers-3-ml-dsa-87-as-the-default">3. ML-DSA-87 as the default</a><a class="sec" href="#review-answers-4-agility-if-lattices-weaken">4. Agility if lattices weaken</a><a class="sec" href="#review-answers-5-a-single-verification-backend">5. A single verification backend</a><a class="sec" href="#review-answers-6-unexpected-aws-lc-errors">6. Unexpected AWS-LC errors</a><a class="sec" href="#review-answers-7-re-sign-double-execution">7. Re-sign double execution</a><a class="sec" href="#review-answers-8-pricing-the-precompile-in-every-message-version">8. Pricing the precompile in every message version</a><a class="sec" href="#review-answers-9-byte-budget-from-enable-tx-v1">9. Byte budget from enable_tx_v1</a><a class="sec" href="#review-answers-10-own-fee-gate-and-new-feature-ids">10. Own fee gate and new feature ids</a><a class="sec" href="#review-answers-11-ci">11. CI</a><a class="sec" href="#review-answers-12-8-kb-transactions-and-the-16-mib-budget">12. 8 KB transactions and the 16 MiB budget</a><a class="sec" href="#review-answers-13-reserved-signing-contexts">13. Reserved signing contexts</a><a class="sec" href="#review-answers-14-vault-details">14. Vault details</a><a class="sec" href="#review-answers-15-consensus-keys">15. Consensus keys</a><a class="sec" href="#review-answers-16-splitting-71-and-cleaning-it-up">16. Splitting #71 and cleaning it up</a><a class="doc" href="#decisions">Decisions log</a><a class="doc" href="#known-limits">Known limits</a><a class="sec" href="#known-limits-before-any-activation">Before any activation</a><a class="sec" href="#known-limits-protocol-limits-by-design-for-now">Protocol limits (by design, for now)</a><a class="sec" href="#known-limits-validator-identity-keys-phased">Validator identity keys (phased)</a><a class="sec" href="#known-limits-economic-follow-ups">Economic follow-ups</a><a class="sec" href="#known-limits-wallets-and-clients">Wallets and clients</a><a class="sec" href="#known-limits-testing-gaps">Testing gaps</a><a class="sec" href="#known-limits-ci">CI</a><a class="doc" href="#pr-map">Old PRs to PR #71</a><a class="sec" href="#pr-map-map">Map</a><a class="sec" href="#pr-map-coverage-check">Coverage check</a></nav><main>
 <p class="gen">Generated from the Markdown files in docs/mldsa by build-docs.py. Do not edit by hand.</p>
 <article id="readme"><p class="gen">README.md</p><h1 id="readme-x1-ml-dsa-documentation-index">X1 ML-DSA: documentation index</h1>
 <p>This directory is the complete record of X1's ML-DSA (FIPS 204, post-quantum signatures) work: what was built,
@@ -67,6 +67,10 @@ code computes the same bank hashes, fees and block costs as <code>v4.1</code>. V
 <tr>
 <td><a href="#mldsa-87"><code>mldsa-87.md</code></a></td>
 <td>ML-DSA-87: decisions, price method, sizes</td>
+</tr>
+<tr>
+<td><a href="#identity-keys"><code>IDENTITY-KEYS.md</code></a></td>
+<td>ML-DSA validator identity keys: binding in gossip, per-slot shred signature, what is built and what is phased (gossip signing, votes), costs, rollout phases, threat model</td>
 </tr>
 <tr>
 <td><a href="#rollout"><code>rollout.md</code></a></td>
@@ -145,7 +149,7 @@ commands).</p>
 <tr>
 <td>verify backend</td>
 <td><code>mldsa-verify/</code></td>
-<td><strong>AWS-LC</strong> (<code>aws-lc-sys =0.47.0</code>, vendored) is the only consensus verifier; version and known-answer self-check at start-up (abort if wrong); an unexpected AWS-LC error after start-up rejects the signature, is logged (rate-limited) and counted (<code>mldsa_unexpected_failures_total</code> metric). RustCrypto <code>ml-dsa =0.1.2</code> is a dev-only differential oracle</td>
+<td><strong>AWS-LC</strong> (<code>aws-lc-sys =0.47.0</code>, vendored) is the only consensus verifier; version and known-answer self-check at start-up (abort if wrong); an unexpected AWS-LC error after start-up rejects the signature, is logged (rate-limited) and counted (<code>mldsa_unexpected_failures_total</code> metric). RustCrypto <code>ml-dsa =0.1.2</code> is a dev-only differential oracle for verification; it is used only to sign (deterministically): in the SDKs, the CLI and, for the identity key, the validator</td>
 <td>guide §2, §8, <a href="#rollout">rollout</a></td>
 </tr>
 <tr>
@@ -171,6 +175,12 @@ commands).</p>
 <td><code>tools/mldsa-cli/</code>, <code>tools/mldsa-js/</code></td>
 <td><code>mldsa-cli</code> (Rust) and <code>x1-mldsa-sdk</code> (JavaScript, with an <code>x1-mldsa</code> CLI), byte-identical transactions</td>
 <td><a href="#readme-cli-sdk-and-wallets">CLI, SDK and wallets</a> below</td>
+</tr>
+<tr>
+<td>validator identity keys</td>
+<td><code>mldsa-identity/</code>, <code>gossip</code>, <code>core/src/mldsa_identity_service.rs</code>, <code>ledger/src/shred/mldsa_slot_root.rs</code></td>
+<td><code>--mldsa-identity &lt;KEYFILE&gt;</code> (ML-DSA-87 default, -44 option); with <code>enable_mldsa_identity_binding</code> the key's binding to the node identity is published in gossip (8 chunk values, one per packet), verified with AWS-LC and pinned (a re-bind needs a rotation signed by the pinned key); per-slot ML-DSA signature over the last shred merkle root as a library; transport, enforcement, gossip signing and votes phased</td>
+<td><a href="#identity-keys">IDENTITY-KEYS</a></td>
 </tr>
 <tr>
 <td>localnet tooling</td>
@@ -265,6 +275,13 @@ cluster.</p>
 <td>level 87 in the precompile, the syscall and native accounts, at 38,400 CU</td>
 <td><code>enable_tx_v1_8k</code> for any transaction carrying a -87 signature</td>
 </tr>
+<tr>
+<td>6</td>
+<td><code>enable_mldsa_identity_binding</code></td>
+<td><code>D1MQRyXT4hVcR5JVRU5cuGQMrY4t9XQ1TNySEH8QJpdz</code></td>
+<td>ML-DSA validator identity bindings in gossip (gossip only, no bank-hash effect)</td>
+<td>– (independent)</td>
+</tr>
 </tbody>
 </table>
 <p>Steps are the recommended activation order (one epoch or more apart); the release rule comes first: <strong>no gate
@@ -356,13 +373,15 @@ has a non-builtin instruction (unset = 0). A vote transaction pays only the size
   native address. A native ML-DSA-87 transaction needs <code>enable_mldsa_87</code> and, at ~7.5 KB, <code>enable_tx_v1_8k</code>.</li>
 <li><strong>Deterministic signing only</strong> in the Rust and JS SDKs (the JS <code>sign</code> rejects an options argument such as
   <code>{ hedged }</code>); there is no level-less <code>from_seed</code>.</li>
-<li><strong>Reserved context.</strong> <code>x1-mldsa-account-v1</code> is refused by <code>mldsa-cli sign</code>, the JS signing APIs
+<li><strong>Reserved context.</strong> The validator identity contexts (<code>x1-mldsa-identity-binding-v1</code>,
+  <code>x1-mldsa-identity-rotation-v1</code>, <code>x1-mldsa-slot-root-v1</code>) are refused by <code>mldsa-cli sign</code> as well.
+  <code>x1-mldsa-account-v1</code> is refused by <code>mldsa-cli sign</code>, the JS signing APIs
   (<code>isReservedSigningContext</code>, <code>RESERVED_SIGNING_CONTEXTS</code>), the precompile and the syscall. The Rust SDK signs
   that context only over a v1 signing payload it built itself.</li>
 <li><strong>Wallets resend, never re-sign.</strong> A re-signed copy of a processed native transaction is <code>AlreadyProcessed</code>;
   resend the same signed bytes (<a href="#wallet-api"><code>WALLET_API.md</code></a>). The wallet error code 4204
   <code>ReservedContext</code> in <a href="#wallet-extension-guide"><code>WALLET-EXTENSION-GUIDE.md</code></a> is a proposal.</li>
-<li><strong><code>mldsa-cli</code> commands:</strong> <code>keygen</code>, <code>ed25519-keygen</code>, <code>pubkey</code>, <code>native-address</code>, <code>sign</code>, <code>verify</code>,
+<li><strong><code>mldsa-cli</code> commands:</strong> <code>keygen</code>, <code>identity-keygen</code> (validator identity key for <code>--mldsa-identity</code>), <code>ed25519-keygen</code>, <code>pubkey</code>, <code>native-address</code>, <code>sign</code>, <code>verify</code>,
   <code>verify-send</code> (precompile), <code>hybrid-send</code> (ML-DSA + Ed25519 precompiles over one message), <code>account airdrop |
   transfer | show</code> (native accounts; the ML-DSA key is the only signer and the fee payer). Every send command
   takes <code>--dry-run</code>, <code>--json</code>, <code>--blockhash</code> (offline), <code>--cu-limit</code>, <code>--loaded-data-limit</code>, <code>--priority-fee</code>.</li>
@@ -372,16 +391,19 @@ has a non-builtin instruction (unset = 0). A vote transaction pays only the size
   CLI (tested).</li>
 </ul>
 <h2 id="readme-tests">Tests</h2>
-<p>At code head <code>80f2ecdf2e</code> (later commits change only docs, test scripts, a metrics field and a test name):
-e2e <strong>336/336</strong> rows over 10 validator runs; Rust unit tests <strong>3,056 pass, 0 fail, 12 ignored</strong> (25 crates; 6
-<code>ENOMEM</code> snapshot tests accepted, they pass at 1 thread); JS <strong>29/29</strong>; differential AWS-LC vs RustCrypto on
-x86_64 (dispatched 11 + 7, portable 7); clippy with the repository flags clean; <code>cargo sort</code>, lockfiles,
+<p>At code head <code>3d59bba6be</code> (validator identity keys; later commits change only test scripts and docs): e2e
+<strong>529/529</strong> rows over 12 validator runs, including <code>identity-on</code> / <code>identity-off</code>; Rust unit tests <strong>3,316 pass,
+21 ignored</strong> (27 crates). The only failures were <code>ENOMEM</code> snapshot tests, accepted: 7 passed at 1 thread, and 2
+are memlock-limited. JS <strong>29/29</strong> and differential AWS-LC vs RustCrypto on x86_64 (dispatched 11 + 7, portable 7)
+at <code>80f2ecdf2e</code>, unchanged since. Clippy with the repository flags is clean; <code>cargo sort</code>, lockfiles,
 <code>ci/nits.sh</code>, crate order and dev-context checks pass. Details and how to rerun: <a href="#testing"><code>TESTING.md</code></a>.</p>
 <h2 id="readme-known-limits">Known limits</h2>
 <p>Summary (full list: <a href="#known-limits"><code>KNOWN-LIMITS.md</code></a>): no mixed-binary cluster test; dev gate keys must be
 rotated before any public cluster; <code>enable_tx_v1</code> must be re-checked inactive on every cluster before deploy;
 one ML-DSA signer per transaction; validators x86_64 only; the 16 MiB byte budget is cheaper to fill than the
-CU budget (follow-up).</p>
+CU budget (follow-up); validator identity keys: bindings are pinned in memory only (on-chain anchor phased), and
+slot signatures are not yet carried or enforced; gossip values and votes stay Ed25519
+(<a href="#identity-keys"><code>IDENTITY-KEYS.md</code></a>).</p>
 <h2 id="readme-regenerating-the-html">Regenerating the HTML</h2>
 <pre><code class="language-sh">python3 docs/mldsa/build-docs.py     # rewrites docs/mldsa/mldsa-docs.html from the Markdown files
 </code></pre></article><article id="whitepaper"><p class="gen">WHITEPAPER.md</p><h1 id="whitepaper-post-quantum-signatures-for-x1">Post-quantum signatures for X1</h1>
@@ -3211,7 +3233,535 @@ checks it with real ML-DSA-87 transfers:</p>
 <li>ML-DSA-65 native accounts are not supported. Tag 2 is reserved.</li>
 <li><code>enable_mldsa_87</code> gates all three entry points (precompile, syscall,
   native) together. They cannot be activated separately.</li>
-</ul></article><article id="rollout"><p class="gen">rollout.md</p><h1 id="rollout-ml-dsa-feature-rollout">ML-DSA feature rollout</h1>
+</ul></article><article id="identity-keys"><p class="gen">IDENTITY-KEYS.md</p><h1 id="identity-keys-ml-dsa-validator-identity-keys">ML-DSA validator identity keys</h1>
+<p>Decision of Dec 7: validator identity keys move to ML-DSA. Anyone who can forge Ed25519 signatures can forge a
+validator's gossip, its shreds as leader and its votes. This document is the design. For each part it says what this
+PR builds (<strong>BUILT</strong>, with the tests) and what is left for later (<strong>PHASED</strong>, with the reason). Nothing here changes
+consensus. The one new gate, <code>enable_mldsa_identity_binding</code>, is inactive by default. While it is inactive, gossip,
+shreds and votes are byte-identical to a node without this code.</p>
+<h2 id="identity-keys-status">Status</h2>
+<table>
+<thead>
+<tr>
+<th>part</th>
+<th>status</th>
+<th>where</th>
+<th>tests</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>ML-DSA identity key type, key file, <code>mldsa-cli identity-keygen</code></td>
+<td>BUILT</td>
+<td><code>mldsa-identity/src/keypair.rs</code>, <code>tools/mldsa-cli</code></td>
+<td><code>keypair::tests::*</code>, <code>mldsa-cli</code> tests</td>
+</tr>
+<tr>
+<td>Validator flag <code>--mldsa-identity &lt;PATH&gt;</code> (loaded, level checked, short pk logged)</td>
+<td>BUILT</td>
+<td><code>validator/src/commands/run/{args,execute}.rs</code>, <code>ValidatorConfig::mldsa_identity</code></td>
+<td><code>validator</code> arg tests, e2e runs <code>identity-on</code>, <code>identity-off</code></td>
+</tr>
+<tr>
+<td>Binding record: ML-DSA key bound to the Ed25519 identity, rotation by the old ML-DSA key</td>
+<td>BUILT</td>
+<td><code>mldsa-identity/src/binding.rs</code></td>
+<td><code>binding::tests::*</code></td>
+</tr>
+<tr>
+<td>Binding in gossip: chunked CRDS value, gate, old-node isolation, staked-only</td>
+<td>BUILT</td>
+<td><code>gossip/src/{crds_data,cluster_info,protocol}.rs</code></td>
+<td><code>gossip</code> <code>mldsa_identity_tests::*</code></td>
+</tr>
+<tr>
+<td>Identity -&gt; ML-DSA key cache (pin, refresh, rotation, replay, capacity)</td>
+<td>BUILT</td>
+<td><code>mldsa-identity/src/cache.rs</code>, <code>core/src/mldsa_identity_service.rs</code></td>
+<td><code>cache::tests::*</code>, service tests</td>
+</tr>
+<tr>
+<td>Per-slot ML-DSA signature over the shred merkle root: sign / verify library</td>
+<td>BUILT</td>
+<td><code>mldsa-identity/src/slot_root.rs</code>, <code>ledger/src/shred/mldsa_slot_root.rs</code></td>
+<td><code>mldsa_slot_root::tests::*</code> (real merkle shreds)</td>
+</tr>
+<tr>
+<td>Carrying the slot signature (turbine / repair / gossip) and acting on it in replay</td>
+<td>PHASED</td>
+<td>–</td>
+<td>–</td>
+</tr>
+<tr>
+<td>Durable anchor of the binding (on-chain), pin across restarts</td>
+<td>PHASED</td>
+<td>–</td>
+<td>–</td>
+</tr>
+<tr>
+<td>Gossip values signed with ML-DSA (batched)</td>
+<td>PHASED</td>
+<td>–</td>
+<td>–</td>
+</tr>
+<tr>
+<td>Votes signed with ML-DSA</td>
+<td>PHASED</td>
+<td>–</td>
+<td>–</td>
+</tr>
+<tr>
+<td>QUIC TLS identity, repair requests, ping/pong on ML-DSA</td>
+<td>PHASED</td>
+<td>–</td>
+<td>–</td>
+</tr>
+</tbody>
+</table>
+<h2 id="identity-keys-1-what-the-identity-key-signs-today">1. What the identity key signs today</h2>
+<table>
+<thead>
+<tr>
+<th>use</th>
+<th>signer</th>
+<th>where</th>
+<th>effect of a forged Ed25519 signature</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>gossip values (<code>CrdsValue</code>: ContactInfo, votes, EpochSlots, DuplicateShred, ...)</td>
+<td>node identity</td>
+<td><code>gossip/src/crds_value.rs</code></td>
+<td>fake addresses (eclipse), fake gossip votes, fake duplicate proofs</td>
+</tr>
+<tr>
+<td>prune / pull request / ping / pong</td>
+<td>node identity</td>
+<td><code>gossip/src/protocol.rs</code>, <code>ping_pong.rs</code></td>
+<td>pruning a node out of push trees; address spoofing</td>
+</tr>
+<tr>
+<td>shreds: merkle root of every FEC set (and the retransmitter signature of resigned shreds)</td>
+<td>slot leader's identity</td>
+<td><code>ledger/src/shred/merkle.rs</code>, <code>ledger/src/sigverify_shreds.rs</code>, <code>turbine/src/sigverify_shreds.rs</code></td>
+<td>a forged block for a slot where the victim is leader (equivocation in its name)</td>
+</tr>
+<tr>
+<td>repair requests</td>
+<td>node identity</td>
+<td><code>core/src/repair/serve_repair.rs</code></td>
+<td>repair DoS in another node's name</td>
+</tr>
+<tr>
+<td>TPU QUIC TLS certificate (staked QoS)</td>
+<td>node identity</td>
+<td><code>streamer</code>, <code>tls-utils</code></td>
+<td>using a staked node's bandwidth share</td>
+</tr>
+<tr>
+<td>vote transactions</td>
+<td>authorized voter (often the identity as fee payer)</td>
+<td><code>vote</code> program, <code>core/src/voting_service.rs</code></td>
+<td>votes in the victim's name: lockouts, fork choice, rewards</td>
+</tr>
+</tbody>
+</table>
+<p>The leader schedule is keyed by the identity pubkey (<code>ledger/src/leader_schedule_cache.rs</code>, stake from vote accounts'
+<code>node_pubkey</code>). That stays as it is: the ML-DSA key is looked up from the identity, never the other way round.</p>
+<h2 id="identity-keys-2-sizes-and-measured-costs">2. Sizes and measured costs</h2>
+<p>ML-DSA-87: public key 2,592 B, signature 4,627 B. ML-DSA-44: 1,312 B / 2,420 B. A gossip or shred packet is 1,232 B,
+and a gossip packet carries at most 1,188 B of values (<code>PUSH_MESSAGE_MAX_PAYLOAD_SIZE</code>). No ML-DSA signature fits a
+packet next to the data it signs.</p>
+<p>Measured on this development machine (Intel Xeon, <code>cargo run --release -p x1-mldsa-identity --example
+identity_bench -- 1000</code>). Signing uses RustCrypto <code>ml-dsa</code>, deterministic. Verifying uses AWS-LC through
+<code>x1-mldsa-verify</code>, the same entry point as every other ML-DSA verify in the validator.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>ML-DSA-87</th>
+<th>ML-DSA-44</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>sign (slot root, deterministic)</td>
+<td>866 µs</td>
+<td>435 µs</td>
+</tr>
+<tr>
+<td>verify (slot root, AWS-LC)</td>
+<td>62 µs</td>
+<td>24 µs</td>
+</tr>
+<tr>
+<td>binding: assemble chunks + decode + verify</td>
+<td>76 µs</td>
+<td>31 µs</td>
+</tr>
+<tr>
+<td>encoded binding (no rotation)</td>
+<td>7,262 B, 8 chunks</td>
+<td>3,775 B, 4 chunks</td>
+</tr>
+<tr>
+<td>encoded binding with a rotation from an -87 key</td>
+<td>11,922 B, 12 chunks</td>
+<td>8,435 B (from -87), 9 chunks</td>
+</tr>
+<tr>
+<td>slot root signature record</td>
+<td>4,701 B</td>
+<td>2,494 B</td>
+</tr>
+</tbody>
+</table>
+<h2 id="identity-keys-3-the-identity-key-built">3. The identity key (BUILT)</h2>
+<ul>
+<li><strong>Key file</strong>: the <code>mldsa-cli</code> key file (<code>{"kind":"x1-mldsa-key","version":1,"parameter_set":87,"seed":…,"public_key":…}</code>,
+  the 32-byte FIPS 204 seed, mode 0600, the stored public key checked against the seed on load). An identity key must be
+  level 87 (default) or 44; 65 and Ed25519 keypair files are refused. <code>mldsa-cli identity-keygen --out &lt;path&gt; [--param 44]</code>
+  writes one and prints its short form only. <code>Debug</code> of the key prints the level and the short commitment, never the seed.</li>
+<li><strong>Short form</strong> in logs: <code>87:1a2b..9f0e</code>, the level and the first and last four hex digits of
+  <code>key_commitment = sha256("x1-mldsa-identity-key-v1" || level || public_key)</code>.</li>
+<li><strong>Contexts</strong> (FIPS 204 context strings; the identity key signs nothing else, and nothing caller-chosen):
+  <code>x1-mldsa-identity-binding-v1</code>, <code>x1-mldsa-identity-rotation-v1</code>, <code>x1-mldsa-slot-root-v1</code>. <code>mldsa-cli sign</code> refuses
+  them, like the native-account context. The precompile and the syscall do not refuse them. A user who verifies an
+  identity signature on chain gains nothing from it, and changing what the precompile accepts would need a new gate.</li>
+<li><strong>Validator flag</strong>: <code>--mldsa-identity &lt;PATH&gt;</code> (also on <code>tachyon-test-validator</code>). The key is loaded and checked at
+  start-up, and a bad file stops the validator. The short form is logged and the key goes into
+  <code>ValidatorConfig::mldsa_identity</code>. The gate does not affect loading. It decides whether the binding is published.</li>
+<li><strong>Hot swap</strong> (<code>set-identity</code>): the binding names the identity. When the node identity changes, the service publishes
+  a new binding for the new identity with the same ML-DSA key. An operator who moves a staked identity to a standby
+  machine moves the ML-DSA key file with it.</li>
+</ul>
+<h2 id="identity-keys-4-binding-the-ml-dsa-key-to-the-node-identity-built">4. Binding the ML-DSA key to the node identity (BUILT)</h2>
+<h3 id="identity-keys-record">Record</h3>
+<pre><code class="language-text">payload   = version:u8 (=1) || identity:[u8;32] || level:u8 || public_key || issued_at:u64 LE (ms)
+            || has_rotation:u8 [|| prev_level:u8 || prev_commitment:[u8;32]]
+encoded   = payload [|| rotation_signature] || signature
+signature          = ML-DSA.Sign(new key,  payload, &quot;x1-mldsa-identity-binding-v1&quot;)
+rotation_signature = ML-DSA.Sign(prev key, payload, &quot;x1-mldsa-identity-rotation-v1&quot;)
+</code></pre>
+<p>Each direction is signed. The ML-DSA key signs the identity: this is proof of possession, so nobody can claim
+somebody else's ML-DSA key. The identity signs the record: every gossip chunk that carries it is an Ed25519-signed
+<code>CrdsValue</code> from that identity, and the cache requires chunk signer == <code>identity</code>. Decoding is strict: exact lengths for
+the levels named, no trailing bytes.</p>
+<h3 id="identity-keys-transport-a-new-crds-value-chunked">Transport: a new CRDS value, chunked</h3>
+<p><code>CrdsData::MlDsaIdentityBindingChunk { from, wallclock, binding_hash, index, num_chunks, bytes }</code> is the last variant
+(bincode tag 14; v4.1 knows tags 0 to 13), with label <code>MlDsaIdentityBindingChunk(index, from)</code>. Each chunk carries at most 1,000 bytes. The
+serialized value is 64 + 4 + 32 + 8 + 32 + 1 + 1 + 8 + 1,000 = 1,150 B, which fits the 1,188-byte payload of a push
+or pull-response packet on its own. An ML-DSA-87 binding takes 8 chunks, -44 takes 4, and a rotation takes up to 12.
+The maximum is 16 (<code>sanitize</code> rejects anything else). A node assembles the chunks it holds for an origin, picks the
+newest complete set with the same <code>binding_hash</code>, checks the SHA-256, decodes, verifies with AWS-LC and applies the
+cache rules.</p>
+<p>ContactInfo was considered as the carrier and rejected. ContactInfo has TLV extensions that look forward-compatible,
+but a v4.1 node keeps only the extensions it knows (<code>tlv::parse</code> in <code>ContactInfo::try_from</code>). When it relays the value
+it re-serializes without the unknown ones, so the Ed25519 signature no longer verifies at the next hop. Any new
+ContactInfo extension would break ContactInfo propagation through v4.1 nodes. A new CRDS value cannot do that.</p>
+<h3 id="identity-keys-old-nodes-and-the-gate">Old nodes and the gate</h3>
+<ul>
+<li><strong>Gate inactive</strong> (default): <code>ClusterInfo::push_mldsa_identity_binding</code> produces nothing. The ingress filter drops
+  any chunk a peer sends, and the egress push and pull-response filters never forward one. Packet splitting is
+  unchanged when there are no chunks (<code>split_crds_values</code> equals <code>split_gossip_messages</code> then; tested). Gossip bytes
+  are identical to a node without this code.</li>
+<li><strong>Gate active</strong>: the cluster is expected to have upgraded before activation (see the rollout rule). A v4.1 node that
+  is still running cannot decode a packet that holds the new variant. bincode rejects the unknown tag and the whole
+  packet is dropped, with no crash. So every chunk travels in a packet of its own (<code>protocol::split_crds_values</code>), and
+  such a node loses only those packets, never a vote or a ContactInfo that shares a packet with a chunk. The cost is
+  bounded waste: its pull requests never list chunk hashes, so new nodes may keep offering chunks in pull responses,
+  within the existing pull-response byte budget.</li>
+<li><strong>Staked only</strong>: chunks from unstaked origins are not forwarded or stored once the cluster has enough staked nodes,
+  the same rule as other consensus-related values (<code>crds_filter.rs</code>).</li>
+<li><strong>Activation timing</strong>: each node reads the gate from its root bank, once a second. Nodes flip within the same few
+  seconds around the epoch boundary. Chunks dropped by a node that had not flipped yet come back through pull.</li>
+</ul>
+<h3 id="identity-keys-refresh-and-bandwidth">Refresh and bandwidth</h3>
+<p>The binding (<code>issued_at</code> = start-up time) is signed once. Its chunks are re-pushed with a new gossip wallclock every
+hour, Ed25519 only, the same bytes. That keeps them well inside the staked-value timeout, which is one epoch. A
+re-push of an unchanged binding costs a receiver one hash lookup and no ML-DSA verify (the cache sees <code>Stale</code> before
+verifying). Load per receiving node with N staked validators: N × 9.2 KB per hour. For N = 1,000 that is 2.6 KB/s.
+A node joining the cluster pulls N × 9.2 KB once (9.2 MB for N = 1,000). Each new binding costs one ML-DSA verify:
+76 µs at -87.</p>
+<h3 id="identity-keys-cache-rules-mldsaidentitycache">Cache rules (<code>MlDsaIdentityCache</code>)</h3>
+<ul>
+<li>The chunk signer must equal the binding's identity, and the binding signature must verify.</li>
+<li>First binding for an identity: <strong>pinned</strong> (trust on first use).</li>
+<li>Same key, larger <code>issued_at</code>: refreshed. The same or a smaller <code>issued_at</code> is <code>Stale</code>, so replaying an older
+  binding has no effect.</li>
+<li>A different key is accepted only as a <strong>rotation</strong>: <code>prev_commitment</code> names the pinned key, the pinned key signed it,
+  and it is newer. Anything else is <code>RebindWithoutRotation</code>.</li>
+<li>Capacity: 8,192 identities (<code>CRDS_UNIQUE_PUBKEY_CAPACITY</code>).</li>
+</ul>
+<p>Why a later Ed25519 break cannot re-bind: the attacker can sign gossip chunks as the victim. The attacker cannot
+produce the rotation signature of the victim's pinned ML-DSA key. Every node that has pinned the honest binding
+refuses the forged one.</p>
+<p>Limit (PHASED): the pin is in memory. A node that starts after an Ed25519 break, and whose first view of a victim is
+the forged binding, pins the forged key. Two pieces close this gap:</p>
+<ol>
+<li><strong>Durable anchor (PHASED)</strong>: record <code>key_commitment</code> on chain, in the validator's vote account. A new vote
+   instruction would require both the node identity's signature and a native ML-DSA signer for the same key, so the
+   chain itself checks proof of possession. The commitment then comes from the epoch stakes in the snapshot, every
+   node has the same anchor, and changing it requires the old ML-DSA key. This needs a vote-program change and a gate.
+   It is not a separate registry, but it is on-chain state, so the owner has to decide it (see Decisions below).</li>
+<li><strong>Persisting pins</strong> across restarts in the ledger directory (PHASED). This is small, but it only helps nodes that
+   were up before the break.</li>
+</ol>
+<h2 id="identity-keys-5-shreds-one-ml-dsa-signature-per-slot-library-built-transport-phased">5. Shreds: one ML-DSA signature per slot (library BUILT, transport PHASED)</h2>
+<p>The leader already signs every FEC set's merkle root with Ed25519. Each FEC set also carries the previous FEC set's
+root (the chained merkle root). So the merkle root of the slot's last FEC set (the one with the last-in-slot data
+shred) commits to the whole slot. The leader signs that one root with the ML-DSA identity key:</p>
+<pre><code class="language-text">payload = version:u8 (=1) || slot:u64 LE || leader:[u8;32] || merkle_root:[u8;32]
+record  = payload || level:u8 || ML-DSA.Sign(identity key, payload, &quot;x1-mldsa-slot-root-v1&quot;)   (4,701 B at -87)
+</code></pre>
+<p>BUILT: <code>x1_mldsa_identity::SlotRootSignature</code> (sign, encode, decode, verify against the key bound to the expected
+slot leader) and <code>solana_ledger::shred::mldsa_slot_root</code>:</p>
+<ul>
+<li><code>slot_signing_root(shreds)</code>: the leader needs only the last FEC set.</li>
+<li><code>verify_slot_chain(shreds)</code>: FEC set 0 present, each FEC set chained to the one before, and the last-in-slot shred in
+  the last FEC set.</li>
+<li><code>sign_slot</code>, <code>verify_slot</code>.</li>
+</ul>
+<p>The tests build real chained merkle shreds with <code>Shredder</code>, in three FEC sets, and cover:</p>
+<ul>
+<li>round trip at -87 and -44;</li>
+<li>a tampered root;</li>
+<li>a signature over another block of the same slot (equivocation);</li>
+<li>a tampered signature;</li>
+<li>a missing middle FEC set, a missing first FEC set, a FEC set spliced in from another block, and no last shred;</li>
+<li>an ML-DSA key that is not the bound one, the wrong slot leader, a leader with no binding, and a level mismatch.</li>
+</ul>
+<p>Cost per slot: the leader signs once (866 µs at -87, 0.2% of a core at 400 ms slots). Each receiver verifies once
+(62 µs) and receives 4,701 B, which is 11.8 KB/s per node. One FEC set alone is 32 data shreds, about 39 KB, so the
+signature is small next to the block data. The Ed25519 signature on every shred stays: it is what turbine and
+sigverify check per shred, before the block is complete.</p>
+<p>PHASED: getting the signature to every node, and what replay does with it. The options, and why none is in this PR:</p>
+<ul>
+<li><strong>A trailing "signature" FEC set</strong>: the leader appends a FEC set after the last data FEC set. It carries the
+  ML-DSA signature over its own chained merkle root, which is the root of the last data FEC set. The signature cannot
+  sit inside the FEC set whose root it signs. Turbine, retransmit, repair and erasure recovery then carry it like any
+  shreds. But it changes the block format: today <code>last_in_slot</code> ends the slot and deshredding expects entries. So it
+  needs a gate, a deshred/replay change on every node, and blockstore rules for the extra set. This is the
+  recommended route.</li>
+<li><strong>Gossip</strong> (a chunked value like the binding, 5 chunks at -87): reuses this PR's transport, but gossip latency is
+  seconds and bandwidth is O(N) values per slot cluster-wide. It fits metrics and slashing evidence, not per-slot
+  replay.</li>
+<li><strong>Repair</strong>: a new request type to fetch a slot's signature. Needed in either case for nodes that miss it.</li>
+</ul>
+<p>Before the signature arrives (phase 2), receivers process shreds exactly as today and verify the signature when it
+comes, for metrics only. In phase 3 (gate <code>require_mldsa_slot_signatures</code>, PHASED), replay would not vote on a slot
+whose leader has a binding until its signature has arrived and verified. Leaders without a binding would be handled by
+policy (allow until a cutoff epoch, then skip).</p>
+<h2 id="identity-keys-6-gossip-signing-phased">6. Gossip signing (PHASED)</h2>
+<p>Signing every CRDS value with ML-DSA is impossible: a 4,627-byte signature does not fit a 1,188-byte payload. The
+batched alternative has each node sign, every T seconds, one root over the hashes of the values it originated in that
+window. That is a chunked value: signature, a list of 32-byte hashes, about 6 chunks per root at -87 with T = 10 s.
+For N = 1,000 that is about 600 chunk values per second, about 690 KB/s into every node. And a value stays
+unauthenticated until its root arrives. That is costly for little gain: the values that matter (votes, blocks)
+carry their own signatures, and those are what phases 2 and 3 move to ML-DSA. Recommendation: keep Ed25519 on CRDS
+values; put ML-DSA on the binding (built) and, later, on ContactInfo only (one signed root per ContactInfo change,
+a few per hour). PHASED until the shred and vote phases settle.</p>
+<p>Ping/pong (address verification) and prune messages stay Ed25519. Forging them enables gossip DoS, not identity theft.</p>
+<h2 id="identity-keys-7-votes-phased">7. Votes (PHASED)</h2>
+<p>What works today with #71, and what does not:</p>
+<ul>
+<li>The vote program only checks that the authorized voter signed. A native ML-DSA account (<code>enable_mldsa_accounts</code>) is
+  a signer of a v1 transaction once its auth instruction verifies. So an ML-DSA address can be set as
+  <code>authorized_voter</code> (<code>VoteAuthorize::Voter</code>, signed by the current voter or the withdrawer). The vote program then
+  updates the vote state from a v1 transaction <code>[auth, vote]</code> signed by that ML-DSA account. This PR has no dedicated
+  test for that path.</li>
+<li>What does not work: the validator's own voting path (<code>core/src/voting_service.rs</code>, tower) builds legacy transactions
+  signed with Ed25519 keypairs and sends them to TPU-vote. The vote parsers (<code>vote/src/vote_parser.rs</code>, used by the
+  vote listener, optimistic confirmation and fork choice) look only at the first instruction. In a native ML-DSA
+  transaction the first instruction is the auth instruction, so these votes are invisible to consensus tracking.
+  They are not "simple vote" transactions either (no vote-only cost and no vote-limit handling).</li>
+</ul>
+<p>Numbers for one vote per validator per slot (about 2.5 votes/s), N validators:</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>Ed25519 (today)</th>
+<th>ML-DSA-44 voter</th>
+<th>ML-DSA-87 voter</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>bytes per vote tx</td>
+<td>&lt; 1,232 (one packet)</td>
+<td>≥ 3,736 auth data + vote ix (≈ 4 KB)</td>
+<td>≥ 7,223 auth data + vote ix (≈ 7.5 KB, needs <code>enable_tx_v1_8k</code>)</td>
+</tr>
+<tr>
+<td>block bytes per slot, N = 1,000</td>
+<td>&lt; 1.2 MB</td>
+<td>≈ 4 MB (10 MB/s)</td>
+<td>≈ 7.5 MB (19 MB/s, ≈ 150 Mbit/s into every node)</td>
+</tr>
+<tr>
+<td>verify CU per vote</td>
+<td>3,428 (simple vote total)</td>
+<td>14,400</td>
+<td>38,400</td>
+</tr>
+<tr>
+<td>vote CU per slot, N = 1,000</td>
+<td>3.4 M</td>
+<td>14.4 M</td>
+<td>38.4 M (&gt; <code>MAX_VOTE_UNITS</code> = 36 M)</td>
+</tr>
+<tr>
+<td>verify CPU per node, N = 1,000</td>
+<td>–</td>
+<td>2,500 × 24 µs = 6% of a core</td>
+<td>2,500 × 62 µs = 16% of a core</td>
+</tr>
+</tbody>
+</table>
+<p>ML-DSA-87 votes do not fit the vote CU budget at N = 1,000, and the bytes are at least six times today's (a vote today fits one 1,232-byte packet). A vote-sized
+scheme needs aggregation: one ML-DSA signature per node per several slots over a vote root (the tower), or a
+post-quantum aggregate in an Alpenglow-style certificate. Each needs vote-program and tower changes, so it is PHASED.
+What to do now: nothing in consensus. Validators that want the vote authority under a post-quantum key can set an
+ML-DSA authorized voter and vote through v1. That works on chain, with the limits above (fee-paying, invisible to fork
+choice).</p>
+<h2 id="identity-keys-8-rollout-phases-and-gates">8. Rollout phases and gates</h2>
+<table>
+<thead>
+<tr>
+<th>phase</th>
+<th>gate</th>
+<th>id</th>
+<th>what</th>
+<th>status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td>–</td>
+<td>–</td>
+<td>this binary, every gate off: no change</td>
+<td>BUILT</td>
+</tr>
+<tr>
+<td>1</td>
+<td><code>enable_mldsa_identity_binding</code></td>
+<td><code>D1MQRyXT4hVcR5JVRU5cuGQMrY4t9XQ1TNySEH8QJpdz</code></td>
+<td>bindings published, verified, cached; no consensus effect</td>
+<td>BUILT</td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>enable_mldsa_slot_signatures</code> (new)</td>
+<td>–</td>
+<td>leaders publish per-slot signatures (trailing FEC set); receivers verify, metrics only</td>
+<td>PHASED</td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>require_mldsa_identity</code> (new)</td>
+<td>–</td>
+<td>durable on-chain anchor; replay requires a valid slot signature for leaders with a binding; cutoff for leaders without</td>
+<td>PHASED</td>
+</tr>
+<tr>
+<td>4</td>
+<td>–</td>
+<td>–</td>
+<td>votes and ContactInfo on ML-DSA (aggregated)</td>
+<td>PHASED</td>
+</tr>
+</tbody>
+</table>
+<p>Activation rule for phase 1: activate only once the stake running this binary is far above the supermajority. A v4.1
+node does not fork or crash because of it. It loses only the isolated chunk packets. Since nothing in consensus reads
+the bindings, the gate can be deactivated (or never activated) without any ledger effect. Order: after the account
+gates, or independently, since nothing depends on them.</p>
+<h2 id="identity-keys-9-mixed-cluster-safety-per-phase">9. Mixed-cluster safety per phase</h2>
+<table>
+<thead>
+<tr>
+<th>phase</th>
+<th>v4.1 node</th>
+<th>upgraded node, gate off</th>
+<th>upgraded node, gate on</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td>unchanged</td>
+<td>unchanged, wire byte-identical</td>
+<td>–</td>
+</tr>
+<tr>
+<td>1</td>
+<td>drops the packets holding a chunk (one chunk per packet), nothing else</td>
+<td>drops chunks at ingress, never forwards</td>
+<td>publishes, verifies, caches</td>
+</tr>
+<tr>
+<td>2 (PHASED)</td>
+<td>must not see the trailing FEC set: needs all stake upgraded (consensus change)</td>
+<td>–</td>
+<td>–</td>
+</tr>
+<tr>
+<td>3 (PHASED)</td>
+<td>a consensus change: a v4.1 node would vote on slots the others reject</td>
+<td>–</td>
+<td>–</td>
+</tr>
+</tbody>
+</table>
+<h2 id="identity-keys-10-threat-model">10. Threat model</h2>
+<ul>
+<li><strong>Ed25519 broken, phase 1 active</strong>: the attacker can forge gossip values, shreds and votes exactly as before; phase 1
+  adds no enforcement. The attacker cannot re-bind any pinned identity. Every node keeps the honest ML-DSA key of every
+  validator it saw before the break, so phases 2 and 3 can be switched on later against keys bound before the break.
+  That is why the binding goes first.</li>
+<li><strong>Ed25519 broken, phase 3 active</strong>: forged blocks are refused for leaders with a binding. Forged gossip values
+  remain possible: eclipse attempts and fake gossip votes (gossip votes are hints, while fork choice counts votes in
+  blocks). Forged votes in blocks still need phase 4.</li>
+<li><strong>ML-DSA key stolen</strong>: the thief can sign slot roots only together with an Ed25519 signature, as long as Ed25519
+  holds. The owner rotates with a rotation signature, and the pin moves to the new key. If the thief rotates first,
+  the owner loses the binding. Recovery then needs the durable anchor's governance (PHASED).</li>
+<li><strong>Replay of an old binding</strong>: <code>Stale</code>. <strong>Unknown level, oversized record, malformed chunks</strong>: refused by
+  <code>sanitize</code>, strict decode and the chunk limits.</li>
+</ul>
+<h2 id="identity-keys-11-performance-budget-ml-dsa-87-n-1-000">11. Performance budget (ML-DSA-87, N = 1,000)</h2>
+<table>
+<thead>
+<tr>
+<th>item</th>
+<th>cost</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>gossip, binding refresh (phase 1)</td>
+<td>2.6 KB/s in per node; one verify (76 µs) per new binding</td>
+</tr>
+<tr>
+<td>shreds (phase 2)</td>
+<td>4,701 B per slot (11.8 KB/s) per node; leader sign 866 µs per own slot; verify 62 µs per slot</td>
+</tr>
+<tr>
+<td>votes (phase 4, per-vote ML-DSA)</td>
+<td>not viable: about 19 MB/s per node and 38.4 M CU per slot; needs aggregation</td>
+</tr>
+</tbody>
+</table>
+<h2 id="identity-keys-decisions-for-the-owner">Decisions for the owner</h2>
+<ol>
+<li>Durable anchor: is a vote-account field (key commitment, set with both signatures) acceptable under "no registry"?</li>
+<li>Slot-signature transport: a trailing signature FEC set (recommended), or gossip for phase 2 only?</li>
+<li>Votes: per-vote ML-DSA is out at this cluster size. Aggregate per node (tower root every K slots), or wait for a
+   post-quantum Alpenglow certificate?</li>
+<li>Gate keys are dev keys: rotate them before any public cluster.</li>
+</ol></article><article id="rollout"><p class="gen">rollout.md</p><h1 id="rollout-ml-dsa-feature-rollout">ML-DSA feature rollout</h1>
 <p>All of the PRs named below ship together in the combined ML-DSA release (PR #71, branch <code>feat/mldsa-v41-combined</code>). Recommended activation order: below and <a href="#tech-design-guide">TECH-DESIGN-GUIDE.md</a> §16.</p>
 <h2 id="rollout-gates-and-keys">Gates and keys</h2>
 <p>The single gate table (checked against <code>feature-set/src/lib.rs</code>: ids, <code>FEATURE_NAMES</code>, <code>FeatureSnapshot::accepts_tx_v1</code>). "activation step" refers to the recommended order below.</p>
@@ -3281,6 +3831,13 @@ checks it with real ML-DSA-87 transfers:</p>
 <td>ML-DSA-87 in the precompile, <code>sol_mldsa_verify</code> and native accounts, priced at 38,400 CU per signature (<a href="#mldsa-87">mldsa-87.md</a>)</td>
 <td><code>enable_tx_v1_8k</code> for every ML-DSA-87 transaction that carries a signature; acts through the precompile, the syscall and <code>enable_mldsa_accounts</code></td>
 <td>5</td>
+</tr>
+<tr>
+<td><code>enable_mldsa_identity_binding</code></td>
+<td><code>D1MQRyXT4hVcR5JVRU5cuGQMrY4t9XQ1TNySEH8QJpdz</code></td>
+<td>validators started with <code>--mldsa-identity</code> publish the binding of their ML-DSA identity key to their node identity in gossip (<code>MlDsaIdentityBindingChunk</code> values, one per packet); every node assembles, verifies (AWS-LC) and caches the bindings (<a href="#identity-keys">IDENTITY-KEYS.md</a>). Not a consensus rule: no bank-hash effect. While inactive, nothing is produced, accepted or forwarded</td>
+<td>–</td>
+<td>6 (any time after the release rule; independent of the others)</td>
 </tr>
 </tbody>
 </table>
@@ -3356,6 +3913,7 @@ checks it with real ML-DSA-87 transfers:</p>
 <li><code>enable_mldsa_verify_syscall</code>, at the same time as the precompile or later.</li>
 <li><code>enable_mldsa_accounts</code> and <code>enable_tx_v1_8k</code>.</li>
 <li><code>enable_mldsa_87</code>, with or after <code>enable_mldsa_accounts</code> and <code>enable_tx_v1_8k</code> (before <code>enable_tx_v1_8k</code> a native ML-DSA-87 transaction is simply too large).</li>
+<li><code>enable_mldsa_identity_binding</code>, independent of steps 1-5. It changes gossip only, not bank hashes. It still waits for the release rule: a v4.1 node cannot decode a binding chunk and drops each packet that holds one (one chunk per packet, so nothing else is lost). Operators first add <code>--mldsa-identity &lt;KEYFILE&gt;</code> (from <code>mldsa-cli identity-keygen</code>). Later identity phases (slot signatures, enforcement, votes) need new gates: <a href="#identity-keys">IDENTITY-KEYS.md</a> §8.</li>
 </ol>
 <h2 id="rollout-release-rule-fork-risk">Release rule (fork risk)</h2>
 <p>Binaries with and without these fee, cost and verification rules disagree on bank hashes as soon as any of the gates above is active. Therefore none of them (and <code>enable_tx_v1</code>) may be activated on any cluster (mainnet, testnet, every long-lived devnet) until every validator runs a release that contains this work. All gate ids except <code>enable_tx_v1</code> are new in this revision, so no cluster can have activated them. <code>enable_tx_v1</code> was checked on 2026-12-07 (feature account absent on mainnet and testnet, so neither active nor pending); check again before the binary is deployed:</p>
@@ -4473,10 +5031,9 @@ export type X1MldsaFeature = {
 <p>The test suite lives in <code>mldsa-tests/</code> (details: <code>mldsa-tests/README.md</code>). This page records what was run for
 PR #71, on which code, with which gate setup, and what came out. All runs are local, on x86_64, the only
 supported validator architecture.</p>
-<p><strong>Code under test.</strong> The full runs below were made at code head <code>80f2ecdf2e</code> (2026-12-07). Later commits change
-only docs, test scripts and test names, plus one non-consensus metrics field (<code>d77263f6ca</code>: the AWS-LC
-unexpected-failure count in the sigverify datapoints), for which the affected tests were rerun (see
-<a href="#testing-since-the-full-run">Since the full run</a>).</p>
+<p><strong>Code under test.</strong> The full runs below (e2e matrix, Rust unit tests, clippy, CI-local checks) were made at code
+head <code>3d59bba6be</code> (2026-12-07, ML-DSA validator identity keys, <a href="#identity-keys"><code>IDENTITY-KEYS.md</code></a>). The JS
+SDK and differential results are from code head <code>80f2ecdf2e</code>; neither the SDK nor the verifier changed since.</p>
 <h2 id="testing-summary">Summary</h2>
 <table>
 <thead>
@@ -4488,11 +5045,11 @@ unexpected-failure count in the sigverify datapoints), for which the affected te
 <tbody>
 <tr>
 <td>localnet e2e gate matrix (<code>run.sh e2e</code>)</td>
-<td><strong>336 / 336 rows pass</strong> over 10 validator runs, 0 validators left running</td>
+<td><strong>529 / 529 rows pass</strong> over 12 validator runs (10 earlier runs + <code>identity-on</code>, <code>identity-off</code>), 0 validators left running</td>
 </tr>
 <tr>
-<td>Rust unit tests (<code>run.sh unit</code>, 25 workspace crates + the localnet tool build)</td>
-<td><strong>3,056 pass, 0 fail, 12 ignored</strong>; 6 accepted <code>ENOMEM</code> snapshot failures in the 4-thread run, each passed alone at 1 thread</td>
+<td>Rust unit tests (<code>run.sh unit</code>, 27 workspace crates + the localnet tool build)</td>
+<td><strong>3,316 pass, 21 ignored</strong>; 9 <code>solana-runtime</code> snapshot tests failed with <code>ENOMEM</code> in the 4-thread run (see below): 7 passed alone at 1 thread, 2 fail with <code>ENOMEM</code> at 1 thread too (memlock limit, accepted)</td>
 </tr>
 <tr>
 <td>JavaScript SDK (<code>run.sh js</code>, <code>tools/mldsa-js</code>)</td>
@@ -4641,14 +5198,34 @@ including expected rejections. The active gates of every run were read back from
 <td>Register of a level-87 key refused; -44 unaffected</td>
 </tr>
 <tr>
+<td>11</td>
+<td><code>identity-on</code></td>
+<td>– (<code>--mldsa-identity &lt;ML-DSA-87 key&gt;</code>)</td>
+<td style="text-align: right;">93</td>
+<td style="text-align: right;">–</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">97</td>
+<td>an Ed25519 keypair file given as <code>--mldsa-identity</code> stops the validator at start-up; the ML-DSA-87 key is loaded (short form logged); the binding is published in gossip (7,262 B, 8 chunks), read back, assembled, verified with AWS-LC and cached, nothing refused; every native-account row as in <code>on</code></td>
+</tr>
+<tr>
+<td>12</td>
+<td><code>identity-off</code></td>
+<td><code>enable_mldsa_identity_binding</code> (<code>--mldsa-identity</code> given)</td>
+<td style="text-align: right;">93</td>
+<td style="text-align: right;">–</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">96</td>
+<td>key loaded and checked, but nothing published or accepted; every native-account row as in <code>on</code></td>
+</tr>
+<tr>
 <td></td>
 <td><strong>total</strong></td>
 <td></td>
-<td style="text-align: right;"><strong>257</strong></td>
+<td style="text-align: right;"><strong>443</strong></td>
 <td style="text-align: right;"><strong>76</strong></td>
-<td style="text-align: right;"><strong>3</strong></td>
-<td style="text-align: right;"><strong>336</strong></td>
-<td><strong>336 pass, 0 fail</strong></td>
+<td style="text-align: right;"><strong>10</strong></td>
+<td style="text-align: right;"><strong>529</strong></td>
+<td><strong>529 pass, 0 fail</strong></td>
 </tr>
 </tbody>
 </table>
@@ -4675,7 +5252,7 @@ the ML-DSA work touches, with 4 test threads; <code>solana-core</code>'s <code>t
 <tbody>
 <tr>
 <td><code>agave-feature-set</code></td>
-<td style="text-align: right;">305</td>
+<td style="text-align: right;">306</td>
 <td style="text-align: right;">0</td>
 <td style="text-align: right;">0</td>
 </tr>
@@ -4705,13 +5282,13 @@ the ML-DSA work touches, with 4 test threads; <code>solana-core</code>'s <code>t
 </tr>
 <tr>
 <td><code>agave-validator</code></td>
-<td style="text-align: right;">157</td>
+<td style="text-align: right;">158</td>
 <td style="text-align: right;">0</td>
 <td style="text-align: right;">0</td>
 </tr>
 <tr>
 <td><code>solana-core</code></td>
-<td style="text-align: right;">666</td>
+<td style="text-align: right;">671</td>
 <td style="text-align: right;">0</td>
 <td style="text-align: right;">4</td>
 </tr>
@@ -4734,8 +5311,14 @@ the ML-DSA work touches, with 4 test threads; <code>solana-core</code>'s <code>t
 <td style="text-align: right;">0</td>
 </tr>
 <tr>
+<td><code>solana-gossip</code></td>
+<td style="text-align: right;">229</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">9</td>
+</tr>
+<tr>
 <td><code>solana-ledger</code></td>
-<td style="text-align: right;">338</td>
+<td style="text-align: right;">342</td>
 <td style="text-align: right;">0</td>
 <td style="text-align: right;">3</td>
 </tr>
@@ -4759,8 +5342,8 @@ the ML-DSA work touches, with 4 test threads; <code>solana-core</code>'s <code>t
 </tr>
 <tr>
 <td><code>solana-runtime</code></td>
-<td style="text-align: right;">704</td>
-<td style="text-align: right;">0</td>
+<td style="text-align: right;">701</td>
+<td style="text-align: right;">3 (ENOMEM)</td>
 <td style="text-align: right;">3</td>
 </tr>
 <tr>
@@ -4807,9 +5390,15 @@ the ML-DSA work touches, with 4 test threads; <code>solana-core</code>'s <code>t
 </tr>
 <tr>
 <td><code>x1-mldsa-cli</code></td>
-<td style="text-align: right;">34</td>
+<td style="text-align: right;">35</td>
 <td style="text-align: right;">0</td>
 <td style="text-align: right;">1</td>
+</tr>
+<tr>
+<td><code>x1-mldsa-identity</code></td>
+<td style="text-align: right;">22</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
 </tr>
 <tr>
 <td><code>x1-mldsa-program</code></td>
@@ -4825,24 +5414,42 @@ the ML-DSA work touches, with 4 test threads; <code>solana-core</code>'s <code>t
 </tr>
 <tr>
 <td><strong>total</strong></td>
-<td style="text-align: right;"><strong>3,056</strong></td>
-<td style="text-align: right;"><strong>0</strong></td>
-<td style="text-align: right;"><strong>12</strong></td>
+<td style="text-align: right;"><strong>3,316</strong></td>
+<td style="text-align: right;"><strong>3 (ENOMEM, accepted)</strong></td>
+<td style="text-align: right;"><strong>21</strong></td>
 </tr>
 </tbody>
 </table>
-<p><strong>Accepted failures (known environment limit).</strong> Six <code>solana-runtime</code> snapshot tests failed with <code>ENOMEM</code> in the
-4-thread run (io_uring under the sandbox's small locked-memory limit) and passed when re-run alone at 1 thread:
-<code>accounts_lt_hash::tests::test_snapshots::all_features</code>,
-<code>accounts_lt_hash::tests::test_verify_accounts_lt_hash_at_startup::features_all_indexlimit_minimal_expects</code>,
-<code>snapshot_bank_utils::tests::test_bank_fields_from_snapshot::_allow_deprecated_storageaccess_mmap_expects</code>,
-<code>snapshot_bank_utils::tests::test_bank_fields_from_snapshot::storageaccess_file_expects</code>,
-<code>snapshot_bank_utils::tests::test_bank_from_latest_snapshot_archives</code>,
-<code>snapshot_bank_utils::tests::test_roundtrip_bank_to_and_from_full_snapshot_simple</code>. <code>v4.1</code> fails them the same
-way in such a sandbox. The judge (<code>mldsa-tests/py/parse_unit.py</code>) accepts only <code>ENOMEM</code> failures that pass or
-fail with <code>ENOMEM</code> again when re-run alone; any other failure, a compile error, an abnormal test-binary exit or
-a log without a result line fails the run.</p>
-<p>Tests added by this work include: re-signed native transaction <code>AlreadyProcessed</code> (-44/-87) across batches and
+<p><strong>Accepted failures (known environment limit).</strong> Nine <code>solana-runtime</code> snapshot tests failed with <code>ENOMEM</code> in the
+4-thread run (io_uring under the sandbox's small locked-memory limit; the e2e validator ran on the same host at the
+time). Seven passed when re-run alone at 1 thread. <code>test_bank_from_snapshot_archives_bad_capitalization</code> is one of
+them: in the parallel run its snapshot write failed, so it saw an error other than the capitalization mismatch it
+expects. Two fail with <code>ENOMEM</code> at 1 thread too: <code>snapshot_bank_utils::tests::test_bank_fields_from_snapshot::storageaccess_file_expects</code>
+and <code>snapshot_bank_utils::tests::test_roundtrip_bank_to_and_from_incremental_snapshot</code>. These are the known
+memlock tests; <code>v4.1</code> fails them the same way in such a sandbox, and no runtime code changed in this revision.
+The judge (<code>mldsa-tests/py/parse_unit.py</code>) accepts only <code>ENOMEM</code> failures that pass, or fail with <code>ENOMEM</code> again,
+when re-run alone. Any other failure, a compile error, an abnormal test-binary exit or a log without a result line
+fails the run.</p>
+<p>Validator identity keys (<a href="#identity-keys"><code>IDENTITY-KEYS.md</code></a>), tests added in this revision:</p>
+<ul>
+<li><code>x1-mldsa-identity</code>, 22 tests: key files (0600, levels, mismatched public key, seed hidden from <code>Debug</code>), binding
+  encode / decode / verify, rotation, chunk split and assemble, cache pin / refresh / rotation / replay / capacity,
+  and the slot-root record.</li>
+<li><code>solana-gossip</code> <code>cluster_info::mldsa_identity_tests</code>, 6 tests:</li>
+<li>a chunk value fits one packet, sanitizes and verifies;</li>
+<li>the message split isolates chunks and is unchanged without them;</li>
+<li>an unknown variant drops the whole packet (old-node behaviour);</li>
+<li>an unknown ContactInfo extension is dropped on relay (why ContactInfo is not the carrier);</li>
+<li>the gate controls produce, accept and forward;</li>
+<li>chunks are staked-only.</li>
+<li><code>solana-ledger</code> <code>shred::mldsa_slot_root</code>, 4 tests: sign and verify over real chained merkle shreds; a tampered
+  root, a broken or incomplete chain, the wrong leader key or a missing binding are rejected.</li>
+<li><code>solana-core</code> <code>mldsa_identity_service</code>, 4 tests: key loading; gate off produces nothing; gate on publishes and
+  verifies own and peer bindings; refresh, identity change, a forged re-bind refused, a signed rotation accepted.</li>
+<li><code>agave-validator</code>: <code>--mldsa-identity</code> parsing. <code>mldsa-cli</code>: <code>identity-keygen</code> levels and file mode; the identity
+  contexts are refused by <code>sign</code>.</li>
+</ul>
+<p>Tests added by earlier revisions include: re-signed native transaction <code>AlreadyProcessed</code> (-44/-87) across batches and
 in the same batch (bank, banking consumer, <code>process_entries</code>, unified scheduler; the bank and consumer tests
 fail without the fix), legacy / v0 precompile rejection with precompile on and fee model off, the 8-signature
 cap in fee and signature details, the byte budget from <code>enable_tx_v1</code> (bank and replay), <code>accepts_tx_v1</code>,
@@ -4868,37 +5475,11 @@ order, AWS-LC unexpected-failure handling and its counter.</p>
   off-repo).</li>
 </ul>
 <h2 id="testing-since-the-full-run">Since the full run</h2>
-<table>
-<thead>
-<tr>
-<th>commit</th>
-<th>change</th>
-<th>rerun</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>5ee1ca32a3</code>, <code>f91294b8d9</code>, <code>f117f67148</code></td>
-<td>docs, test-suite README, regenerated HTML</td>
-<td>self-check</td>
-</tr>
-<tr>
-<td><code>d77263f6ca</code></td>
-<td><code>mldsa_unexpected_failures_total</code> field in the <code>tpu-verifier</code> / <code>tpu-vote-verifier</code> datapoints (metrics only)</td>
-<td><code>solana-core</code> <code>sigverify_stage</code> 15 / 15, <code>x1-mldsa-verify</code> 11 + 7, clippy</td>
-</tr>
-<tr>
-<td><code>c3106d8bd1</code></td>
-<td>test renamed (<code>test_mldsa_accounts_gate_off_in_batch_upstream_results</code>)</td>
-<td><code>solana-runtime</code> <code>test_mldsa</code> 25 / 25</td>
-</tr>
-<tr>
-<td>documentation commits after <code>c3106d8bd1</code></td>
-<td>docs, comments in <code>ci/test-mldsa-differential.sh</code></td>
-<td><code>run.sh selfcheck</code>, CI-local checks</td>
-</tr>
-</tbody>
-</table>
+<p>The e2e matrix ran with the <code>identity-on</code> / <code>identity-off</code> runs already in <code>mldsa-tests/e2e.sh</code>. The commits
+after <code>3d59bba6be</code> change only test scripts (the e2e runs, <code>unit.sh</code> crate list, <code>build.sh</code> builds <code>mldsa-cli</code>)
+and docs; rerun: <code>run.sh selfcheck</code> 20 / 20, CI-local checks.</p>
+<p>Earlier revisions' full runs (code head <code>80f2ecdf2e</code>: e2e 336 / 336 over 10 runs, Rust 3,056 pass) are in the
+history of this file.</p>
 <h2 id="testing-how-to-rerun">How to rerun</h2>
 <pre><code class="language-sh"># from the repository root; every path and port is configurable (mldsa-tests/lib/common.sh)
 mldsa-tests/run.sh selfcheck   # the result judges (no cargo, no validator)
@@ -4906,7 +5487,7 @@ mldsa-tests/run.sh unit        # cargo test of every touched crate + localnet to
 mldsa-tests/run.sh clippy
 mldsa-tests/run.sh js
 mldsa-tests/run.sh build       # release validator and drivers for the e2e
-mldsa-tests/run.sh e2e         # all ten runs (one validator at a time), then the analysis
+mldsa-tests/run.sh e2e         # all twelve runs (one validator at a time), then the analysis
 mldsa-tests/run.sh e2e on none # selected runs only
 ci/test-mldsa-differential.sh  # differential tests (add --aarch64-qemu for the optional qemu run)
 </code></pre>
@@ -5307,8 +5888,8 @@ followed by my answer and pointers to where the details are. Points I still have
 <tr>
 <td>15</td>
 <td>Post-quantum plan for validator-level signatures?</td>
-<td>They stay Ed25519 in this work</td>
-<td>[Jack to confirm]</td>
+<td>Decided: validator identity keys move to ML-DSA. Binding in gossip and the per-slot signature library are built in #71; slot-signature transport and enforcement, the on-chain anchor, gossip signing and votes are phased</td>
+<td>Decision; partly built in #71</td>
 </tr>
 <tr>
 <td>16</td>
@@ -5437,9 +6018,28 @@ example program's own data, not a protocol account.</p>
 <h2 id="review-answers-15-consensus-keys">15. Consensus keys</h2>
 <p><em>Validator-level signatures are still Ed25519; how will those move to post-quantum security, for example together
 with Alpenglow?</em></p>
-<p>As a fact of this work: votes, validator identity, gossip and shreds stay Ed25519
-(<a href="#known-limits"><code>KNOWN-LIMITS.md</code></a>, <a href="#native-accounts"><code>native-accounts.md</code></a>); moving them needs its own design.
-The plan, including a post-quantum Alpenglow variant: <strong>[Jack to confirm]</strong> (no decision recorded).</p>
+<p>Decided on Dec 7: validator identity keys move to ML-DSA, because anyone who breaks Ed25519 could forge a
+validator's gossip, its shreds as leader and its votes. The design, with measured costs, is in
+<a href="#identity-keys"><code>IDENTITY-KEYS.md</code></a>. What #71 contains now:</p>
+<ul>
+<li><strong>Identity key</strong> (built): <code>mldsa-cli identity-keygen</code> (ML-DSA-87 default, -44 option) and
+  <code>--mldsa-identity &lt;KEYFILE&gt;</code> on the validator and the test validator.</li>
+<li><strong>Binding</strong> (built): the ML-DSA key signs the node identity, and the node identity signs the gossip values that
+  carry the record. The record travels as 8 chunk values (ML-DSA-87), one per packet, behind the new gate
+  <code>enable_mldsa_identity_binding</code>. Every node verifies with AWS-LC and pins the first binding. A key change needs
+  a rotation signed by the pinned ML-DSA key, so a later Ed25519 break cannot re-bind a pinned validator.</li>
+<li><strong>Shreds</strong> (library built, transport phased): one ML-DSA signature per slot over the merkle root of the last
+  FEC set, which chains to every FEC set of the slot. Sign and verify are tested on real merkle shreds; cost
+  4,701 B and one 62 µs verify per slot. Carrying it (a trailing signature FEC set) and refusing slots without
+  it change the block format and need their own gates.</li>
+<li><strong>Gossip signing</strong> (phased): per-value ML-DSA does not fit a packet, and batched roots cost about 690 KB/s per
+  node at 1,000 validators. ML-DSA stays on the binding, with ContactInfo later.</li>
+<li><strong>Votes</strong> (phased): an ML-DSA authorized voter works on chain through v1 today, but fork choice does not see
+  those votes. Per-vote ML-DSA-87 at 1,000 validators would be 38.4 M CU per slot (above <code>MAX_VOTE_UNITS</code>) and
+  about 19 MB/s per node. Votes need aggregation, or a post-quantum Alpenglow certificate.</li>
+</ul>
+<p>Open owner decisions are listed at the end of <a href="#identity-keys"><code>IDENTITY-KEYS.md</code></a>: the on-chain anchor, the
+slot-signature transport, and the vote approach.</p>
 <h2 id="review-answers-16-splitting-71-and-cleaning-it-up">16. Splitting #71 and cleaning it up</h2>
 <p><em>The PR is very large; could it be cut into pieces that are easier to review, with client tooling kept outside the
 validator repository, and with leftover agent notes cleaned out?</em></p>
@@ -5461,6 +6061,13 @@ implemented in code the commit is given (branch <code>feat/mldsa-v41-combined</c
 </tr>
 </thead>
 <tbody>
+<tr>
+<td>2026-12-07</td>
+<td><strong>Validator identity keys move to ML-DSA</strong>, in #71. Anyone who breaks Ed25519 could forge a validator's gossip, its shreds as leader or its votes. Built now: the ML-DSA identity key (<code>--mldsa-identity</code>, ML-DSA-87 default, -44 option), its binding to the Ed25519 identity in gossip behind a new gate <code>enable_mldsa_identity_binding</code> (<code>D1MQRy…</code>), the pin / rotation cache, and the per-slot ML-DSA signature over the shred merkle root as a library. Phased: carrying and enforcing slot signatures, the durable on-chain anchor, ML-DSA gossip signing, ML-DSA votes.</td>
+<td>owner</td>
+<td>bind every validator's ML-DSA key while Ed25519 still holds, so that later enforcement can rely on bindings made before any break</td>
+<td><a href="#identity-keys"><code>IDENTITY-KEYS.md</code></a></td>
+</tr>
 <tr>
 <td>2026-12-07</td>
 <td><strong>One PR for everything, merge not pursued.</strong> PR #71 holds all ML-DSA work with its documentation; #62-#70 are superseded. The old PRs and branches are left untouched (closing them is the owner's call).</td>
@@ -5650,7 +6257,30 @@ in the design guide (§17) or the rollout notes where it belongs.</p>
 <li><strong>The precompile runs only in v1 transactions</strong>; legacy / v0 transactions referencing it are rejected once it
   is active. There is no builtins-default-costs entry for it (rejection instead of pricing).</li>
 <li><strong>Legacy / v0 transactions stay at 1,232 bytes</strong>; v1 has no address lookup tables.</li>
-<li><strong>Consensus signatures</strong> (votes, validator identity, gossip, shreds) stay Ed25519.</li>
+<li><strong>Consensus signatures</strong> (votes, gossip values, shreds) are still verified as Ed25519. ML-DSA validator identity
+  keys are bound to node identities in gossip (<code>enable_mldsa_identity_binding</code>), and per-slot ML-DSA signatures
+  over the shred merkle root exist as a library, but nothing in consensus requires them yet. See
+  <a href="#identity-keys"><code>IDENTITY-KEYS.md</code></a> and the next section.</li>
+</ul>
+<h2 id="known-limits-validator-identity-keys-phased">Validator identity keys (phased)</h2>
+<p>What is built and what is phased, with reasons and numbers: <a href="#identity-keys"><code>IDENTITY-KEYS.md</code></a>.</p>
+<ul>
+<li><strong>Pins live in memory.</strong> A node that first sees a validator after an Ed25519 break may pin a forged binding.
+  The durable anchor (the key commitment in the vote account, set with both signatures) is phased and is the
+  owner's decision. Persisting pins across restarts is also phased.</li>
+<li><strong>Slot signatures are not carried or enforced.</strong> The sign / verify library and its tests exist
+  (<code>ledger/src/shred/mldsa_slot_root.rs</code>). Transport (recommended: a trailing signature FEC set), repair, and
+  replay enforcement need a block-format change behind new gates.</li>
+<li><strong>Gossip values and votes stay Ed25519.</strong> Per-value ML-DSA does not fit a gossip packet. Per-vote ML-DSA-87
+  would be about 7.5 KB and 38,400 CU per vote: 38.4 M CU per slot at 1,000 validators, above
+  <code>MAX_VOTE_UNITS</code>. Both need aggregation designs.</li>
+<li><strong>An ML-DSA authorized voter</strong> voting through v1 transactions works on chain. Fork choice and the vote listener
+  do not see those votes, since the vote parsers read only the first instruction. No dedicated test.</li>
+<li><strong>QUIC TLS identity, repair requests, ping / pong</strong> stay Ed25519.</li>
+<li><strong>The validator binary links RustCrypto <code>ml-dsa</code></strong> to sign with the identity key (deterministic signing). Every
+  verification still goes through AWS-LC.</li>
+<li><strong>v4.1 nodes after activation</strong> drop the gossip packets that hold a binding chunk. Each chunk travels alone, so
+  nothing else is lost. No mixed-binary cluster test, as for the other gates.</li>
 <li><strong>Validators are x86_64 only</strong> (owner decision). Other architectures are not supported validator targets; the
   optional qemu aarch64 differential run is an extra check, not a validation of aarch64.</li>
 </ul>
@@ -5780,6 +6410,50 @@ repository owner (not done by the authors of #71). Merging #71 is not being purs
 analysis), <code>ci/test-mldsa-differential.sh</code> and its Buildkite step, the new gate <code>enable_x1_tx_v1_fees</code>, the review
 fixes (<a href="#reviews"><code>REVIEWS.md</code></a>), <a href="#tech-design-guide"><code>TECH-DESIGN-GUIDE.md</code></a>,
 <a href="#wallet-extension-guide"><code>WALLET-EXTENSION-GUIDE.md</code></a> and the rest of this documentation set.</p>
+<p>ML-DSA validator identity keys (owner decision, 2026-12-07; <a href="#identity-keys"><code>IDENTITY-KEYS.md</code></a>), also only in</p>
+<h1 id="pr-map-71">71:</h1>
+<table>
+<thead>
+<tr>
+<th>part</th>
+<th>where</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>key type, key file, binding record, chunking, pin / rotation cache, per-slot signature record</td>
+<td><code>mldsa-identity/</code> (crate <code>x1-mldsa-identity</code>)</td>
+</tr>
+<tr>
+<td><code>mldsa-cli identity-keygen</code>; identity contexts refused by <code>sign</code></td>
+<td><code>tools/mldsa-cli/</code></td>
+</tr>
+<tr>
+<td><code>--mldsa-identity</code> flag, <code>ValidatorConfig::mldsa_identity</code></td>
+<td><code>validator/</code>, <code>test-validator/</code>, <code>core/src/validator.rs</code></td>
+</tr>
+<tr>
+<td>gate <code>enable_mldsa_identity_binding</code></td>
+<td><code>feature-set/src/lib.rs</code></td>
+</tr>
+<tr>
+<td><code>MlDsaIdentityBindingChunk</code> CRDS value, gate filters, one chunk per packet</td>
+<td><code>gossip/src/{crds_data,crds_value,crds_filter,cluster_info,protocol}.rs</code></td>
+</tr>
+<tr>
+<td>publish / verify / cache service</td>
+<td><code>core/src/mldsa_identity_service.rs</code></td>
+</tr>
+<tr>
+<td>slot-root signing and verification over real merkle shreds</td>
+<td><code>ledger/src/shred/mldsa_slot_root.rs</code></td>
+</tr>
+<tr>
+<td>e2e runs <code>identity-on</code>, <code>identity-off</code></td>
+<td><code>mldsa-tests/e2e.sh</code></td>
+</tr>
+</tbody>
+</table>
 <h2 id="pr-map-coverage-check">Coverage check</h2>
 <p>Made on 2026-12-07 against #71 head <code>c3106d8bd1</code>, read-only. For each old PR the changed files were taken from
 <code>git diff --name-status &lt;merge-base with v4.1&gt; &lt;PR head&gt;</code> (all PRs branch from <code>v4.1</code> at <code>c9c029de7b</code>; heads

@@ -4,17 +4,16 @@ The test suite lives in `mldsa-tests/` (details: `mldsa-tests/README.md`). This 
 PR #71, on which code, with which gate setup, and what came out. All runs are local, on x86_64, the only
 supported validator architecture.
 
-**Code under test.** The full runs below were made at code head `80f2ecdf2e` (2026-12-07). Later commits change
-only docs, test scripts and test names, plus one non-consensus metrics field (`d77263f6ca`: the AWS-LC
-unexpected-failure count in the sigverify datapoints), for which the affected tests were rerun (see
-[Since the full run](#since-the-full-run)).
+**Code under test.** The full runs below (e2e matrix, Rust unit tests, clippy, CI-local checks) were made at code
+head `3d59bba6be` (2026-12-07, ML-DSA validator identity keys, [`IDENTITY-KEYS.md`](IDENTITY-KEYS.md)). The JS
+SDK and differential results are from code head `80f2ecdf2e`; neither the SDK nor the verifier changed since.
 
 ## Summary
 
 | what | result |
 |---|---|
-| localnet e2e gate matrix (`run.sh e2e`) | **336 / 336 rows pass** over 10 validator runs, 0 validators left running |
-| Rust unit tests (`run.sh unit`, 25 workspace crates + the localnet tool build) | **3,056 pass, 0 fail, 12 ignored**; 6 accepted `ENOMEM` snapshot failures in the 4-thread run, each passed alone at 1 thread |
+| localnet e2e gate matrix (`run.sh e2e`) | **529 / 529 rows pass** over 12 validator runs (10 earlier runs + `identity-on`, `identity-off`), 0 validators left running |
+| Rust unit tests (`run.sh unit`, 27 workspace crates + the localnet tool build) | **3,316 pass, 21 ignored**; 9 `solana-runtime` snapshot tests failed with `ENOMEM` in the 4-thread run (see below): 7 passed alone at 1 thread, 2 fail with `ENOMEM` at 1 thread too (memlock limit, accepted) |
 | JavaScript SDK (`run.sh js`, `tools/mldsa-js`) | **29 / 29** |
 | differential AWS-LC vs RustCrypto (`ci/test-mldsa-differential.sh`) | x86_64 dispatched SIMD path: 11 unit + 7 differential pass; portable C path (SIMD masked): 11 + 7 pass; optional extra check, aarch64 under qemu-user: 11 + 6 pass. ACVP 45, Wycheproof 631, tampered 13,112 inputs agree |
 | clippy (`run.sh clippy`, repository flags) | clean |
@@ -42,7 +41,9 @@ including expected rejections. The active gates of every run were read back from
 | 8 | `tx-v1-only` | every gate except `enable_tx_v1` | 8 | 3 | – | 11 | `enable_tx_v1` alone accepts no v1 transaction (needs `enable_x1_tx_v1_fees`): same outcomes as `none` |
 | 9 | `register-on` | – | – | 8 | – | 8 | verify-example Register + syscall verify for -44/-87 on SBPF v0 and v3 |
 | 10 | `register-mldsa87-off` | `enable_mldsa_87` | – | 4 | – | 4 | Register of a level-87 key refused; -44 unaffected |
-| | **total** | | **257** | **76** | **3** | **336** | **336 pass, 0 fail** |
+| 11 | `identity-on` | – (`--mldsa-identity <ML-DSA-87 key>`) | 93 | – | 4 | 97 | an Ed25519 keypair file given as `--mldsa-identity` stops the validator at start-up; the ML-DSA-87 key is loaded (short form logged); the binding is published in gossip (7,262 B, 8 chunks), read back, assembled, verified with AWS-LC and cached, nothing refused; every native-account row as in `on` |
+| 12 | `identity-off` | `enable_mldsa_identity_binding` (`--mldsa-identity` given) | 93 | – | 3 | 96 | key loaded and checked, but nothing published or accepted; every native-account row as in `on` |
+| | **total** | | **443** | **76** | **10** | **529** | **529 pass, 0 fail** |
 
 Not covered by a validator run (covered by unit and bank tests instead): single-gate-off runs for
 `enable_mldsa_precompile`, `enable_mldsa_verify_syscall` and `enable_x1_tx_v1_fees` (the last one's outcome,
@@ -61,21 +62,22 @@ the ML-DSA work touches, with 4 test threads; `solana-core`'s `tests/snapshots.r
 
 | crate | pass | fail | ignored |
 |---|---:|---:|---:|
-| `agave-feature-set` | 305 | 0 | 0 |
+| `agave-feature-set` | 306 | 0 | 0 |
 | `agave-precompiles` | 43 | 0 | 0 |
 | `agave-reserved-account-keys` | 4 | 0 | 0 |
 | `agave-scheduling-utils` | 29 | 0 | 0 |
 | `agave-transaction-view` | 99 | 0 | 0 |
-| `agave-validator` | 157 | 0 | 0 |
-| `solana-core` | 666 | 0 | 4 |
+| `agave-validator` | 158 | 0 | 0 |
+| `solana-core` | 671 | 0 | 4 |
 | `solana-cost-model` | 58 | 0 | 0 |
 | `solana-entry` | 25 | 0 | 0 |
 | `solana-fee` | 80 | 0 | 0 |
-| `solana-ledger` | 338 | 0 | 3 |
+| `solana-gossip` | 229 | 0 | 9 |
+| `solana-ledger` | 342 | 0 | 3 |
 | `solana-perf` | 78 | 0 | 0 |
 | `solana-rpc` | 119 | 0 | 0 |
 | `solana-rpc-client` | 21 | 0 | 0 |
-| `solana-runtime` | 704 | 0 | 3 |
+| `solana-runtime` | 701 | 3 (ENOMEM) | 3 |
 | `solana-runtime-transaction` | 35 | 0 | 0 |
 | `solana-streamer` | 74 | 0 | 0 |
 | `solana-svm-feature-set` | 0 | 0 | 0 |
@@ -83,24 +85,43 @@ the ML-DSA work touches, with 4 test threads; `solana-core`'s `tests/snapshots.r
 | `solana-test-validator` | 9 | 0 | 0 |
 | `solana-unified-scheduler-pool` | 30 | 0 | 0 |
 | `x1-mldsa-account` | 36 | 0 | 1 |
-| `x1-mldsa-cli` | 34 | 0 | 1 |
+| `x1-mldsa-cli` | 35 | 0 | 1 |
+| `x1-mldsa-identity` | 22 | 0 | 0 |
 | `x1-mldsa-program` | 15 | 0 | 0 |
 | `x1-mldsa-verify` | 18 | 0 | 0 |
-| **total** | **3,056** | **0** | **12** |
+| **total** | **3,316** | **3 (ENOMEM, accepted)** | **21** |
 
-**Accepted failures (known environment limit).** Six `solana-runtime` snapshot tests failed with `ENOMEM` in the
-4-thread run (io_uring under the sandbox's small locked-memory limit) and passed when re-run alone at 1 thread:
-`accounts_lt_hash::tests::test_snapshots::all_features`,
-`accounts_lt_hash::tests::test_verify_accounts_lt_hash_at_startup::features_all_indexlimit_minimal_expects`,
-`snapshot_bank_utils::tests::test_bank_fields_from_snapshot::_allow_deprecated_storageaccess_mmap_expects`,
-`snapshot_bank_utils::tests::test_bank_fields_from_snapshot::storageaccess_file_expects`,
-`snapshot_bank_utils::tests::test_bank_from_latest_snapshot_archives`,
-`snapshot_bank_utils::tests::test_roundtrip_bank_to_and_from_full_snapshot_simple`. `v4.1` fails them the same
-way in such a sandbox. The judge (`mldsa-tests/py/parse_unit.py`) accepts only `ENOMEM` failures that pass or
-fail with `ENOMEM` again when re-run alone; any other failure, a compile error, an abnormal test-binary exit or
-a log without a result line fails the run.
+**Accepted failures (known environment limit).** Nine `solana-runtime` snapshot tests failed with `ENOMEM` in the
+4-thread run (io_uring under the sandbox's small locked-memory limit; the e2e validator ran on the same host at the
+time). Seven passed when re-run alone at 1 thread. `test_bank_from_snapshot_archives_bad_capitalization` is one of
+them: in the parallel run its snapshot write failed, so it saw an error other than the capitalization mismatch it
+expects. Two fail with `ENOMEM` at 1 thread too: `snapshot_bank_utils::tests::test_bank_fields_from_snapshot::storageaccess_file_expects`
+and `snapshot_bank_utils::tests::test_roundtrip_bank_to_and_from_incremental_snapshot`. These are the known
+memlock tests; `v4.1` fails them the same way in such a sandbox, and no runtime code changed in this revision.
+The judge (`mldsa-tests/py/parse_unit.py`) accepts only `ENOMEM` failures that pass, or fail with `ENOMEM` again,
+when re-run alone. Any other failure, a compile error, an abnormal test-binary exit or a log without a result line
+fails the run.
 
-Tests added by this work include: re-signed native transaction `AlreadyProcessed` (-44/-87) across batches and
+Validator identity keys ([`IDENTITY-KEYS.md`](IDENTITY-KEYS.md)), tests added in this revision:
+
+* `x1-mldsa-identity`, 22 tests: key files (0600, levels, mismatched public key, seed hidden from `Debug`), binding
+  encode / decode / verify, rotation, chunk split and assemble, cache pin / refresh / rotation / replay / capacity,
+  and the slot-root record.
+* `solana-gossip` `cluster_info::mldsa_identity_tests`, 6 tests:
+  * a chunk value fits one packet, sanitizes and verifies;
+  * the message split isolates chunks and is unchanged without them;
+  * an unknown variant drops the whole packet (old-node behaviour);
+  * an unknown ContactInfo extension is dropped on relay (why ContactInfo is not the carrier);
+  * the gate controls produce, accept and forward;
+  * chunks are staked-only.
+* `solana-ledger` `shred::mldsa_slot_root`, 4 tests: sign and verify over real chained merkle shreds; a tampered
+  root, a broken or incomplete chain, the wrong leader key or a missing binding are rejected.
+* `solana-core` `mldsa_identity_service`, 4 tests: key loading; gate off produces nothing; gate on publishes and
+  verifies own and peer bindings; refresh, identity change, a forged re-bind refused, a signed rotation accepted.
+* `agave-validator`: `--mldsa-identity` parsing. `mldsa-cli`: `identity-keygen` levels and file mode; the identity
+  contexts are refused by `sign`.
+
+Tests added by earlier revisions include: re-signed native transaction `AlreadyProcessed` (-44/-87) across batches and
 in the same batch (bank, banking consumer, `process_entries`, unified scheduler; the bank and consumer tests
 fail without the fix), legacy / v0 precompile rejection with precompile on and fee model off, the 8-signature
 cap in fee and signature details, the byte budget from `enable_tx_v1` (bank and replay), `accepts_tx_v1`,
@@ -128,12 +149,12 @@ order, AWS-LC unexpected-failure handling and its counter.
 
 ## Since the full run
 
-| commit | change | rerun |
-|---|---|---|
-| `5ee1ca32a3`, `f91294b8d9`, `f117f67148` | docs, test-suite README, regenerated HTML | self-check |
-| `d77263f6ca` | `mldsa_unexpected_failures_total` field in the `tpu-verifier` / `tpu-vote-verifier` datapoints (metrics only) | `solana-core` `sigverify_stage` 15 / 15, `x1-mldsa-verify` 11 + 7, clippy |
-| `c3106d8bd1` | test renamed (`test_mldsa_accounts_gate_off_in_batch_upstream_results`) | `solana-runtime` `test_mldsa` 25 / 25 |
-| documentation commits after `c3106d8bd1` | docs, comments in `ci/test-mldsa-differential.sh` | `run.sh selfcheck`, CI-local checks |
+The e2e matrix ran with the `identity-on` / `identity-off` runs already in `mldsa-tests/e2e.sh`. The commits
+after `3d59bba6be` change only test scripts (the e2e runs, `unit.sh` crate list, `build.sh` builds `mldsa-cli`)
+and docs; rerun: `run.sh selfcheck` 20 / 20, CI-local checks.
+
+Earlier revisions' full runs (code head `80f2ecdf2e`: e2e 336 / 336 over 10 runs, Rust 3,056 pass) are in the
+history of this file.
 
 ## How to rerun
 
@@ -144,7 +165,7 @@ mldsa-tests/run.sh unit        # cargo test of every touched crate + localnet to
 mldsa-tests/run.sh clippy
 mldsa-tests/run.sh js
 mldsa-tests/run.sh build       # release validator and drivers for the e2e
-mldsa-tests/run.sh e2e         # all ten runs (one validator at a time), then the analysis
+mldsa-tests/run.sh e2e         # all twelve runs (one validator at a time), then the analysis
 mldsa-tests/run.sh e2e on none # selected runs only
 ci/test-mldsa-differential.sh  # differential tests (add --aarch64-qemu for the optional qemu run)
 ```

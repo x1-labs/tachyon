@@ -22,7 +22,7 @@ followed by my answer and pointers to where the details are. Points I still have
 | 12 | Justification and economics of 8 KB transactions and the block byte limit? | 8 KB behind its own late gate, budget counts v1 bytes only; economic changes not decided | Decision; open items [Jack to confirm] |
 | 13 | Protocol contexts usable through general signing APIs? | `x1-mldsa-account-v1` reserved in precompile, syscall, Rust and JS SDKs, wallet API; vault part n/a | Done in #71 |
 | 14 | Open vault design items? | Vault removed entirely | Removed (n/a) |
-| 15 | Post-quantum plan for validator-level signatures? | They stay Ed25519 in this work | [Jack to confirm] |
+| 15 | Post-quantum plan for validator-level signatures? | Decided: validator identity keys move to ML-DSA. Binding in gossip and the per-slot signature library are built in #71; slot-signature transport and enforcement, the on-chain anchor, gossip signing and votes are phased | Decision; partly built in #71 |
 | 16 | Smaller PRs, tools elsewhere, leftover agent notes? | One PR by decision; vault gone; no agent notes left in the tree | Decision; separate repo [Jack to confirm] |
 
 ## 1. Anza's design and the key registry
@@ -188,9 +188,28 @@ example program's own data, not a protocol account.
 *Validator-level signatures are still Ed25519; how will those move to post-quantum security, for example together
 with Alpenglow?*
 
-As a fact of this work: votes, validator identity, gossip and shreds stay Ed25519
-([`KNOWN-LIMITS.md`](KNOWN-LIMITS.md), [`native-accounts.md`](native-accounts.md)); moving them needs its own design.
-The plan, including a post-quantum Alpenglow variant: **[Jack to confirm]** (no decision recorded).
+Decided on Dec 7: validator identity keys move to ML-DSA, because anyone who breaks Ed25519 could forge a
+validator's gossip, its shreds as leader and its votes. The design, with measured costs, is in
+[`IDENTITY-KEYS.md`](IDENTITY-KEYS.md). What #71 contains now:
+
+* **Identity key** (built): `mldsa-cli identity-keygen` (ML-DSA-87 default, -44 option) and
+  `--mldsa-identity <KEYFILE>` on the validator and the test validator.
+* **Binding** (built): the ML-DSA key signs the node identity, and the node identity signs the gossip values that
+  carry the record. The record travels as 8 chunk values (ML-DSA-87), one per packet, behind the new gate
+  `enable_mldsa_identity_binding`. Every node verifies with AWS-LC and pins the first binding. A key change needs
+  a rotation signed by the pinned ML-DSA key, so a later Ed25519 break cannot re-bind a pinned validator.
+* **Shreds** (library built, transport phased): one ML-DSA signature per slot over the merkle root of the last
+  FEC set, which chains to every FEC set of the slot. Sign and verify are tested on real merkle shreds; cost
+  4,701 B and one 62 µs verify per slot. Carrying it (a trailing signature FEC set) and refusing slots without
+  it change the block format and need their own gates.
+* **Gossip signing** (phased): per-value ML-DSA does not fit a packet, and batched roots cost about 690 KB/s per
+  node at 1,000 validators. ML-DSA stays on the binding, with ContactInfo later.
+* **Votes** (phased): an ML-DSA authorized voter works on chain through v1 today, but fork choice does not see
+  those votes. Per-vote ML-DSA-87 at 1,000 validators would be 38.4 M CU per slot (above `MAX_VOTE_UNITS`) and
+  about 19 MB/s per node. Votes need aggregation, or a post-quantum Alpenglow certificate.
+
+Open owner decisions are listed at the end of [`IDENTITY-KEYS.md`](IDENTITY-KEYS.md): the on-chain anchor, the
+slot-signature transport, and the vote approach.
 
 ## 16. Splitting #71 and cleaning it up
 

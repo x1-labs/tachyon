@@ -24,6 +24,7 @@ code computes the same bank hashes, fees and block costs as `v4.1`. Validators a
 | [`DESIGN.md`](DESIGN.md) | the precompile specification (`MLDSASigVerify11111111111111111111111111111`) |
 | [`native-accounts.md`](native-accounts.md) | native ML-DSA accounts: marker signature slot, auth program, address derivation v2, re-sign protection |
 | [`mldsa-87.md`](mldsa-87.md) | ML-DSA-87: decisions, price method, sizes |
+| [`IDENTITY-KEYS.md`](IDENTITY-KEYS.md) | ML-DSA validator identity keys: binding in gossip, per-slot shred signature, what is built and what is phased (gossip signing, votes), costs, rollout phases, threat model |
 | [`rollout.md`](rollout.md) | every gate (id, meaning, requirements, activation step), the v1 fee rules, the release rule, what changes with the binary alone, operator notes |
 | [`WALLET_API.md`](WALLET_API.md) | wallet integration API (keys, addresses, signing, sending) |
 | [`WALLET-EXTENSION-GUIDE.md`](WALLET-EXTENSION-GUIDE.md) | building ML-DSA support into a browser wallet extension |
@@ -46,11 +47,12 @@ commands).
 | ML-DSA precompile | `precompiles/src/mldsa.rs`, `mldsa-program/` | `MLDSASigVerify11111111111111111111111111111` verifies 1 to 8 ML-DSA signatures (levels 44, 65, 87) per instruction, Ed25519-precompile-style offsets, context ≤ 255 bytes; **v1 transactions only** (legacy / v0 with an instruction to it: `UnsupportedVersion`, no fee); the context `x1-mldsa-account-v1` is reserved and refused | [DESIGN](DESIGN.md), guide §4.2 |
 | `sol_mldsa_verify` syscall | `syscalls/src/lib.rs`, `mldsa-program/src/syscall.rs` | SBF programs verify against a public key held in account data (registered-key layout: 8-byte header + key); level 87 refused before any length check while `enable_mldsa_87` is off; reserved context refused (`ReservedContext`, 6); example program for SBPF v0 and v3 (`mldsa-program/verify-example`) | guide §4.3, §11 |
 | native ML-DSA accounts + auth program | `mldsa-account/`, `precompiles/src/mldsa_account.rs`, runtime | an ML-DSA key controls an off-curve address (`sha256("x1-mldsa-account-v2" ‖ level ‖ pk ‖ bump)`) and pays fees with no Ed25519 key: marker signature slot (64 bytes ending in `<scheme>` + `x1mldsa`) + an `MLDSAAccountAuth111111111111111111111111111` instruction carrying the ML-DSA public key and signature; one ML-DSA signer per transaction; a processed transaction is also keyed on its signing payload, so a re-signed copy is `AlreadyProcessed` (in a later batch and in the same batch); builder in the Rust SDK | [native-accounts](native-accounts.md), guide §4.4, §5, §6 |
-| verify backend | `mldsa-verify/` | **AWS-LC** (`aws-lc-sys =0.47.0`, vendored) is the only consensus verifier; version and known-answer self-check at start-up (abort if wrong); an unexpected AWS-LC error after start-up rejects the signature, is logged (rate-limited) and counted (`mldsa_unexpected_failures_total` metric). RustCrypto `ml-dsa =0.1.2` is a dev-only differential oracle | guide §2, §8, [rollout](rollout.md) |
+| verify backend | `mldsa-verify/` | **AWS-LC** (`aws-lc-sys =0.47.0`, vendored) is the only consensus verifier; version and known-answer self-check at start-up (abort if wrong); an unexpected AWS-LC error after start-up rejects the signature, is logged (rate-limited) and counted (`mldsa_unexpected_failures_total` metric). RustCrypto `ml-dsa =0.1.2` is a dev-only differential oracle for verification; it is used only to sign (deterministically): in the SDKs, the CLI and, for the identity key, the validator | guide §2, §8, [rollout](rollout.md) |
 | tx v1 / 8 KB | `feature-set`, `perf`, `core` sigverify, `runtime`, `rpc` | v1 (SIMD-0385) transactions up to 4,096 bytes (`enable_tx_v1` + `enable_x1_tx_v1_fees`), 8,192 with `enable_tx_v1_8k` | guide §4.1 |
 | fee, CU and byte-budget model | `fee/`, `cost-model/`, `runtime-transaction/` | see [Fees, compute units and bytes](#fees-compute-units-and-bytes) below | guide §7 |
 | RPC / TPU | `rpc/`, `streamer/`, `validator/`, `test-validator/` | RPC accepts v1 by gate and size, sanitizes before verifying signatures, names the missing gate in errors; TPU / TPU-forward QUIC streams take up to 8,192 bytes with a per-connection limit on in-flight transactions over 1,232 bytes (`--tpu-max-large-transactions-in-flight-per-connection`, default 64) | guide §9, §10 |
 | client tools | `tools/mldsa-cli/`, `tools/mldsa-js/` | `mldsa-cli` (Rust) and `x1-mldsa-sdk` (JavaScript, with an `x1-mldsa` CLI), byte-identical transactions | [CLI, SDK and wallets](#cli-sdk-and-wallets) below |
+| validator identity keys | `mldsa-identity/`, `gossip`, `core/src/mldsa_identity_service.rs`, `ledger/src/shred/mldsa_slot_root.rs` | `--mldsa-identity <KEYFILE>` (ML-DSA-87 default, -44 option); with `enable_mldsa_identity_binding` the key's binding to the node identity is published in gossip (8 chunk values, one per packet), verified with AWS-LC and pinned (a re-bind needs a rotation signed by the pinned key); per-slot ML-DSA signature over the last shred merkle root as a library; transport, enforcement, gossip signing and votes phased | [IDENTITY-KEYS](IDENTITY-KEYS.md) |
 | localnet tooling | `mldsa-tests/localnet-tool/`, `mldsa-account/examples/mldsa_e2e_full.rs` | drivers for the e2e gate matrix: precompile, syscall, register, hybrid, native accounts | [TESTING](TESTING.md) |
 | test suite | `mldsa-tests/` | `run.sh unit / clippy / js / fmt / build / e2e / selfcheck / all`, exits non-zero on any failure | [TESTING](TESTING.md) |
 | CI | `ci/test-mldsa-differential.sh`, `ci/xtask` (Buildkite pipeline) | AWS-LC vs RustCrypto differential tests on x86_64 (dispatched SIMD and portable C paths) in the Buildkite PR pipeline; GitHub Actions in this fork are guarded by `github.repository == 'anza-xyz/agave'` and do not run, Buildkite is the CI | [TESTING](TESTING.md) |
@@ -73,6 +75,7 @@ cluster.
 | 4 | `enable_mldsa_accounts` | `J8YeiSAMewRp3RNK6wZhct8TrXZZFaRdMTEDsjdSJBUh` | native ML-DSA signers, auth program, their fee and block cost, signing-payload dedup (status cache + in-batch) | v1 accepted |
 | 4 | `enable_tx_v1_8k` | `AXdmPqqvmpXcrnNkeXChQR25v27ntCdPqb8Cr8HuHSXf` | v1 ≤ 8,192 B, 10 lamports per byte above 4,096 | v1 accepted |
 | 5 | `enable_mldsa_87` | `GzxqSKRLMNGVr9CL3ZezfJBoskgeQrmoQLEMx4Na8yVB` | level 87 in the precompile, the syscall and native accounts, at 38,400 CU | `enable_tx_v1_8k` for any transaction carrying a -87 signature |
+| 6 | `enable_mldsa_identity_binding` | `D1MQRyXT4hVcR5JVRU5cuGQMrY4t9XQ1TNySEH8QJpdz` | ML-DSA validator identity bindings in gossip (gossip only, no bank-hash effect) | – (independent) |
 
 Steps are the recommended activation order (one epoch or more apart); the release rule comes first: **no gate
 (including `enable_tx_v1`) is activated on any cluster until every validator runs this release.** Details and
@@ -116,13 +119,15 @@ Checked against `mldsa-cli --help` and the `x1-mldsa-sdk` exports at this head.
   native address. A native ML-DSA-87 transaction needs `enable_mldsa_87` and, at ~7.5 KB, `enable_tx_v1_8k`.
 * **Deterministic signing only** in the Rust and JS SDKs (the JS `sign` rejects an options argument such as
   `{ hedged }`); there is no level-less `from_seed`.
-* **Reserved context.** `x1-mldsa-account-v1` is refused by `mldsa-cli sign`, the JS signing APIs
+* **Reserved context.** The validator identity contexts (`x1-mldsa-identity-binding-v1`,
+  `x1-mldsa-identity-rotation-v1`, `x1-mldsa-slot-root-v1`) are refused by `mldsa-cli sign` as well.
+  `x1-mldsa-account-v1` is refused by `mldsa-cli sign`, the JS signing APIs
   (`isReservedSigningContext`, `RESERVED_SIGNING_CONTEXTS`), the precompile and the syscall. The Rust SDK signs
   that context only over a v1 signing payload it built itself.
 * **Wallets resend, never re-sign.** A re-signed copy of a processed native transaction is `AlreadyProcessed`;
   resend the same signed bytes ([`WALLET_API.md`](WALLET_API.md)). The wallet error code 4204
   `ReservedContext` in [`WALLET-EXTENSION-GUIDE.md`](WALLET-EXTENSION-GUIDE.md) is a proposal.
-* **`mldsa-cli` commands:** `keygen`, `ed25519-keygen`, `pubkey`, `native-address`, `sign`, `verify`,
+* **`mldsa-cli` commands:** `keygen`, `identity-keygen` (validator identity key for `--mldsa-identity`), `ed25519-keygen`, `pubkey`, `native-address`, `sign`, `verify`,
   `verify-send` (precompile), `hybrid-send` (ML-DSA + Ed25519 precompiles over one message), `account airdrop |
   transfer | show` (native accounts; the ML-DSA key is the only signer and the fee payer). Every send command
   takes `--dry-run`, `--json`, `--blockhash` (offline), `--cu-limit`, `--loaded-data-limit`, `--priority-fee`.
@@ -133,10 +138,11 @@ Checked against `mldsa-cli --help` and the `x1-mldsa-sdk` exports at this head.
 
 ## Tests
 
-At code head `80f2ecdf2e` (later commits change only docs, test scripts, a metrics field and a test name):
-e2e **336/336** rows over 10 validator runs; Rust unit tests **3,056 pass, 0 fail, 12 ignored** (25 crates; 6
-`ENOMEM` snapshot tests accepted, they pass at 1 thread); JS **29/29**; differential AWS-LC vs RustCrypto on
-x86_64 (dispatched 11 + 7, portable 7); clippy with the repository flags clean; `cargo sort`, lockfiles,
+At code head `3d59bba6be` (validator identity keys; later commits change only test scripts and docs): e2e
+**529/529** rows over 12 validator runs, including `identity-on` / `identity-off`; Rust unit tests **3,316 pass,
+21 ignored** (27 crates). The only failures were `ENOMEM` snapshot tests, accepted: 7 passed at 1 thread, and 2
+are memlock-limited. JS **29/29** and differential AWS-LC vs RustCrypto on x86_64 (dispatched 11 + 7, portable 7)
+at `80f2ecdf2e`, unchanged since. Clippy with the repository flags is clean; `cargo sort`, lockfiles,
 `ci/nits.sh`, crate order and dev-context checks pass. Details and how to rerun: [`TESTING.md`](TESTING.md).
 
 ## Known limits
@@ -144,7 +150,9 @@ x86_64 (dispatched 11 + 7, portable 7); clippy with the repository flags clean; 
 Summary (full list: [`KNOWN-LIMITS.md`](KNOWN-LIMITS.md)): no mixed-binary cluster test; dev gate keys must be
 rotated before any public cluster; `enable_tx_v1` must be re-checked inactive on every cluster before deploy;
 one ML-DSA signer per transaction; validators x86_64 only; the 16 MiB byte budget is cheaper to fill than the
-CU budget (follow-up).
+CU budget (follow-up); validator identity keys: bindings are pinned in memory only (on-chain anchor phased), and
+slot signatures are not yet carried or enforced; gossip values and votes stay Ed25519
+([`IDENTITY-KEYS.md`](IDENTITY-KEYS.md)).
 
 ## Regenerating the HTML
 

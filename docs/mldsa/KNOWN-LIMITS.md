@@ -41,7 +41,31 @@ in the design guide (§17) or the rollout notes where it belongs.
 * **The precompile runs only in v1 transactions**; legacy / v0 transactions referencing it are rejected once it
   is active. There is no builtins-default-costs entry for it (rejection instead of pricing).
 * **Legacy / v0 transactions stay at 1,232 bytes**; v1 has no address lookup tables.
-* **Consensus signatures** (votes, validator identity, gossip, shreds) stay Ed25519.
+* **Consensus signatures** (votes, gossip values, shreds) are still verified as Ed25519. ML-DSA validator identity
+  keys are bound to node identities in gossip (`enable_mldsa_identity_binding`), and per-slot ML-DSA signatures
+  over the shred merkle root exist as a library, but nothing in consensus requires them yet. See
+  [`IDENTITY-KEYS.md`](IDENTITY-KEYS.md) and the next section.
+
+## Validator identity keys (phased)
+
+What is built and what is phased, with reasons and numbers: [`IDENTITY-KEYS.md`](IDENTITY-KEYS.md).
+
+* **Pins live in memory.** A node that first sees a validator after an Ed25519 break may pin a forged binding.
+  The durable anchor (the key commitment in the vote account, set with both signatures) is phased and is the
+  owner's decision. Persisting pins across restarts is also phased.
+* **Slot signatures are not carried or enforced.** The sign / verify library and its tests exist
+  (`ledger/src/shred/mldsa_slot_root.rs`). Transport (recommended: a trailing signature FEC set), repair, and
+  replay enforcement need a block-format change behind new gates.
+* **Gossip values and votes stay Ed25519.** Per-value ML-DSA does not fit a gossip packet. Per-vote ML-DSA-87
+  would be about 7.5 KB and 38,400 CU per vote: 38.4 M CU per slot at 1,000 validators, above
+  `MAX_VOTE_UNITS`. Both need aggregation designs.
+* **An ML-DSA authorized voter** voting through v1 transactions works on chain. Fork choice and the vote listener
+  do not see those votes, since the vote parsers read only the first instruction. No dedicated test.
+* **QUIC TLS identity, repair requests, ping / pong** stay Ed25519.
+* **The validator binary links RustCrypto `ml-dsa`** to sign with the identity key (deterministic signing). Every
+  verification still goes through AWS-LC.
+* **v4.1 nodes after activation** drop the gossip packets that hold a binding chunk. Each chunk travels alone, so
+  nothing else is lost. No mixed-binary cluster test, as for the other gates.
 * **Validators are x86_64 only** (owner decision). Other architectures are not supported validator targets; the
   optional qemu aarch64 differential run is an extra check, not a validation of aarch64.
 

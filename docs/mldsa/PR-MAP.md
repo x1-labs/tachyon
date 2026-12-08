@@ -26,6 +26,20 @@ analysis), `ci/test-mldsa-differential.sh` and its Buildkite step, the new gate 
 fixes ([`REVIEWS.md`](REVIEWS.md)), [`TECH-DESIGN-GUIDE.md`](TECH-DESIGN-GUIDE.md),
 [`WALLET-EXTENSION-GUIDE.md`](WALLET-EXTENSION-GUIDE.md) and the rest of this documentation set.
 
+ML-DSA validator identity keys (owner decision, 2026-12-07; [`IDENTITY-KEYS.md`](IDENTITY-KEYS.md)), also only in
+#71:
+
+| part | where |
+|---|---|
+| key type, key file, binding record, chunking, pin / rotation cache, per-slot signature record | `mldsa-identity/` (crate `x1-mldsa-identity`) |
+| `mldsa-cli identity-keygen`; identity contexts refused by `sign` | `tools/mldsa-cli/` |
+| `--mldsa-identity` flag, `ValidatorConfig::mldsa_identity` | `validator/`, `test-validator/`, `core/src/validator.rs` |
+| gate `enable_mldsa_identity_binding` | `feature-set/src/lib.rs` |
+| `MlDsaIdentityBindingChunk` CRDS value, gate filters, one chunk per packet | `gossip/src/{crds_data,crds_value,crds_filter,cluster_info,protocol}.rs` |
+| publish / verify / cache service | `core/src/mldsa_identity_service.rs` |
+| slot-root signing and verification over real merkle shreds | `ledger/src/shred/mldsa_slot_root.rs` |
+| e2e runs `identity-on`, `identity-off` | `mldsa-tests/e2e.sh` |
+
 ## Coverage check
 
 Made on 2026-12-07 against #71 head `c3106d8bd1`, read-only. For each old PR the changed files were taken from

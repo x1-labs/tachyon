@@ -24,6 +24,7 @@ DOCS = [
     ("DESIGN.md", "Precompile specification"),
     ("native-accounts.md", "Native accounts"),
     ("mldsa-87.md", "ML-DSA-87"),
+    ("IDENTITY-KEYS.md", "Validator identity keys"),
     ("rollout.md", "Rollout"),
     ("WALLET_API.md", "Wallet integration"),
     ("WALLET-EXTENSION-GUIDE.md", "Wallet extension guide"),
