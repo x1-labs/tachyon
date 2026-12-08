@@ -15,14 +15,23 @@ import sys
 import markdown
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+# Order of the combined page: index, why, how, specifications, operations,
+# integration, then the record (tests, reviews, decisions, limits, PR map).
 DOCS = [
+    ("README.md", "Overview and index"),
     ("WHITEPAPER.md", "White paper"),
     ("TECH-DESIGN-GUIDE.md", "Technical design guide"),
     ("DESIGN.md", "Precompile specification"),
-    ("WALLET_API.md", "Wallet integration"),
     ("native-accounts.md", "Native accounts"),
     ("mldsa-87.md", "ML-DSA-87"),
     ("rollout.md", "Rollout"),
+    ("WALLET_API.md", "Wallet integration"),
+    ("WALLET-EXTENSION-GUIDE.md", "Wallet extension guide"),
+    ("TESTING.md", "Testing"),
+    ("REVIEWS.md", "Review history"),
+    ("DECISIONS.md", "Decisions log"),
+    ("KNOWN-LIMITS.md", "Known limits"),
+    ("PR-MAP.md", "Old PRs to PR #71"),
 ]
 
 CSS = """
@@ -75,9 +84,14 @@ def render(name, prefix):
     src = open(os.path.join(HERE, name), encoding="utf-8").read()
     md = markdown.Markdown(extensions=EXT, extension_configs={"toc": {"slugify": lambda v, s: prefix + "-" + re.sub(r"[^a-z0-9]+", "-", v.lower()).strip("-")}})
     body = md.convert(src)
-    # Cross-document links: FOO.md -> #foo (in the combined page).
+    # Links inside the document: #section -> #<prefix>-section.
+    body = re.sub(r'href="#([^"]+)"', lambda m: f'href="#{prefix}-{m.group(1)}"', body)
+    # Cross-document links: FOO.md -> #foo, FOO.md#section -> #foo-section
+    # (in the combined page).
     for doc, _ in DOCS:
-        body = body.replace(f'href="{doc}"', f'href="#{slug_prefix(doc)}"')
+        p = slug_prefix(doc)
+        body = body.replace(f'href="{doc}"', f'href="#{p}"')
+        body = re.sub(rf'href="{re.escape(doc)}#([^"]+)"', lambda m: f'href="#{p}-{m.group(1)}"', body)
     return body, md.toc_tokens
 
 
