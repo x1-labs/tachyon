@@ -29,7 +29,7 @@ fail() { RC=1; log "FAIL: $*"; }
 # origin/v4.1...HEAD, mapped to packages). solana-core's `snapshots`
 # integration test is run on its own (it hangs under parallel test threads).
 PKGS="solana-core solana-cost-model solana-entry agave-feature-set solana-fee solana-ledger
-x1-mldsa-account x1-mldsa-program x1-mldsa-verify solana-perf agave-precompiles
+x1-mldsa-account x1-mldsa-identity x1-mldsa-program x1-mldsa-verify solana-gossip solana-perf agave-precompiles
 agave-reserved-account-keys solana-rpc solana-rpc-client solana-runtime solana-runtime-transaction
 agave-scheduling-utils solana-streamer solana-svm-feature-set solana-syscalls solana-test-validator
 x1-mldsa-cli agave-transaction-view agave-validator solana-unified-scheduler-pool"

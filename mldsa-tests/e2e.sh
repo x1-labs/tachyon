@@ -5,8 +5,8 @@
 #
 # Usage: mldsa-tests/e2e.sh [run ...]
 #   runs: on mldsa87-off tx8k-off accts-off fee-off all-off none tx-v1-only
-#         register-on register-mldsa87-off
-#   (default: all ten). Build first with mldsa-tests/build.sh.
+#         register-on register-mldsa87-off identity-on identity-off
+#   (default: all twelve). Build first with mldsa-tests/build.sh.
 # Exit status: 0 only if every row of every run passed (summarize_e2e.py) and
 # no validator is left running.
 # Env: see lib/common.sh (X1_MLDSA_E2E_LOCK serializes validators per host).
@@ -18,11 +18,11 @@ if [ -n "$X1_MLDSA_E2E_LOCK" ] && [ -z "${X1_MLDSA_E2E_LOCKED:-}" ]; then
   exec flock "$X1_MLDSA_E2E_LOCK" "$0" "$@"
 fi
 
-RUNS=${*:-"on mldsa87-off tx8k-off accts-off fee-off all-off none tx-v1-only register-on register-mldsa87-off"}
+RUNS=${*:-"on mldsa87-off tx8k-off accts-off fee-off all-off none tx-v1-only register-on register-mldsa87-off identity-on identity-off"}
 OUT="$X1_MLDSA_OUT/e2e"
 EXPLORER="$X1_MLDSA_OUT/explorer"
 mkdir -p "$OUT" "$EXPLORER" "$X1_MLDSA_LEDGER_ROOT"
-for b in "$VALIDATOR_BIN" "$E2E_ACCOUNTS" "$LOCALNET_TOOL"; do
+for b in "$VALIDATOR_BIN" "$E2E_ACCOUNTS" "$LOCALNET_TOOL" "$MLDSA_CLI"; do
   [ -x "$b" ] || [ -f "$b" ] || { echo "missing $b (run mldsa-tests/build.sh)"; exit 2; }
 done
 if pgrep -f tachyon-test-validator >/dev/null; then
@@ -52,7 +52,7 @@ start_validator() { # run-label [validator args]
   rm -rf "$LEDGER"; mkdir -p "$LEDGER"
   echo "tachyon-test-validator --ledger <ledger> --bind-address 127.0.0.1 --rpc-port $X1_MLDSA_RPC_PORT ... ${RUN_PROGS[*]} $*" \
     | sed "s#$REPO/##g" > "$OUT/validator-cmd-$label.txt"
-  RUST_LOG="warn,solana_metrics=info,solana_cost_model=info" \
+  RUST_LOG="warn,solana_metrics=info,solana_cost_model=info,solana_core::mldsa_identity_service=info" \
   "$VALIDATOR_BIN" --ledger "$LEDGER" --bind-address 127.0.0.1 \
     --rpc-port "$X1_MLDSA_RPC_PORT" --faucet-port "$X1_MLDSA_FAUCET_PORT" --gossip-port "$X1_MLDSA_GOSSIP_PORT" \
     --dynamic-port-range "$X1_MLDSA_DYNAMIC_PORTS" --limit-ledger-size 200000 \
@@ -69,7 +69,7 @@ start_validator() { # run-label [validator args]
 collect() { # run-label
   grep -h "cost_tracker_stats" "$LEDGER"/validator*.log "$OUT/validator-$1.out" 2>/dev/null | tail -50 > "$OUT/cost-$1.txt" || true
   rpc getVersion > "$OUT/version-$1.json" || true
-  for f in $G_TX_V1 $G_X1_TX_V1_FEES $G_TX_V1_8K $G_PRECOMPILE $G_ACCOUNTS $G_FEE_MODEL $G_SYSCALL $G_MLDSA_87; do
+  for f in $G_TX_V1 $G_X1_TX_V1_FEES $G_TX_V1_8K $G_PRECOMPILE $G_ACCOUNTS $G_FEE_MODEL $G_SYSCALL $G_MLDSA_87 $G_IDENTITY_BINDING; do
     rpc getAccountInfo "[\"$f\",{\"encoding\":\"base64\"}]" \
       | python3 -c "import sys,json; v=json.load(sys.stdin)['result']['value']; print('$f', 'active' if v else 'inactive')"
   done > "$OUT/features-$1.txt" 2>&1 || true
@@ -240,6 +240,46 @@ for RUN in $RUNS; do
       tool reg-m87off-v0-44 "$V0" 44 register,syscall-only
       tool reg-m87off-v0-87 "$V0" 87 register --expect-reject
       tool reg-m87off-v3-87 "$V3" 87 register --expect-reject
+      ;;
+    identity-on|identity-off)
+      # ML-DSA validator identity key (--mldsa-identity). identity-on: the
+      # binding gate active (as every gate in the test validator), the
+      # binding is published to gossip, assembled, verified (AWS-LC) and
+      # cached, and transactions work as before. identity-off: the gate
+      # deactivated, the key is loaded and checked but nothing is published.
+      # Both: a non-ML-DSA key file stops the validator at start-up.
+      IDKEY="$X1_MLDSA_KEYS_DIR/$RUN-identity.json"
+      mkdir -p -m 700 "$X1_MLDSA_KEYS_DIR"
+      "$MLDSA_CLI" identity-keygen --out "$IDKEY" > "$OUT/identity-keygen-$RUN.txt" 2>&1
+      short=$(sed -n 's/^identity key: //p' "$OUT/identity-keygen-$RUN.txt")
+      IDARGS=(--mldsa-identity "$IDKEY")
+      [ "$RUN" = identity-off ] && IDARGS+=(--deactivate-feature "$G_IDENTITY_BINDING")
+      EDKEY="$X1_MLDSA_KEYS_DIR/$RUN-ed25519.json"
+      "$MLDSA_CLI" ed25519-keygen --out "$EDKEY" > /dev/null 2>&1
+      expect_start_failure "$RUN" I0 "Error: ML-DSA identity key" \
+        "--mldsa-identity with an Ed25519 keypair file" --mldsa-identity "$EDKEY"
+      start_validator "$RUN" "${IDARGS[@]}" || { status "$RUN validator failed"; stop_validator; continue; }
+      accounts "$RUN" on
+      sleep 5
+      # The validator log (validator.log may be a link to validator-<ts>.log).
+      log="$OUT/identity-log-$RUN.txt"
+      cat "$(ls "$LEDGER"/validator*.log | head -1)" "$OUT/validator-$RUN.out" 2>/dev/null \
+        | grep -E "ML-DSA identity|mldsa_identity" > "$log"
+      loaded=$(grep -c "ML-DSA identity key $short (ML-DSA-87) loaded" "$log")
+      published=$(grep -c "published ML-DSA identity binding $short" "$log")
+      verified=$(grep -c "verified ML-DSA identity binding: .* -> $short" "$log")
+      refused=$(grep -c "ML-DSA identity binding of .* refused" "$log")
+      check "$RUN" I1 "$([ "$loaded" -ge 1 ] && echo 1 || echo 0)" "--mldsa-identity <ML-DSA-87 key file>" \
+        "key loaded and checked, short form logged ($short)" "loaded lines=$loaded"
+      if [ "$RUN" = identity-on ]; then
+        check "$RUN" I2 "$([ "$published" -ge 1 ] && echo 1 || echo 0)" "enable_mldsa_identity_binding active" \
+          "binding published in gossip (8 chunks)" "$(grep -m1 "published ML-DSA identity binding" "$log" | sed 's/.*published/published/' | cut -c1-160)"
+        check "$RUN" I3 "$([ "$verified" -ge 1 ] && [ "$refused" = 0 ] && echo 1 || echo 0)" "binding read back from gossip" \
+          "assembled, verified (AWS-LC), cached; nothing refused" "verified=$verified refused=$refused"
+      else
+        check "$RUN" I2 "$([ "$published" = 0 ] && [ "$verified" = 0 ] && echo 1 || echo 0)" "enable_mldsa_identity_binding inactive" \
+          "nothing published or accepted" "published=$published verified=$verified"
+      fi
       ;;
     *) echo "unknown run $RUN"; continue ;;
   esac

@@ -33,6 +33,7 @@ REL="$X1_MLDSA_REL_TARGET_DIR/release"
 VALIDATOR_BIN="$REL/tachyon-test-validator"
 E2E_ACCOUNTS="$REL/examples/mldsa_e2e_full"
 LOCALNET_TOOL="$X1_MLDSA_REL_TARGET_DIR/localnet-tool/release/mldsa-localnet-tool"
+MLDSA_CLI="$REL/mldsa-cli"
 VERIFY_EXAMPLE_DIR="$REPO/mldsa-program/verify-example"
 
 # ---- feature gates (public ids, feature-set/src/lib.rs) ----
@@ -44,6 +45,7 @@ G_FEE_MODEL=DPuiwamJ446r1iJWQ9nwnhwVWtRYnHLyLv5kuz8NBec8
 G_SYSCALL=AHanGrTupWzUi8wgUgbWUQiwuBViBcRedgMqCsCMUiE9
 G_MLDSA_87=GzxqSKRLMNGVr9CL3ZezfJBoskgeQrmoQLEMx4Na8yVB
 G_X1_TX_V1_FEES=8oRe69f7enbEmxG4ZsKE2gSPTAK88sH7QryPARjSQQLZ
+G_IDENTITY_BINDING=D1MQRyXT4hVcR5JVRU5cuGQMrY4t9XQ1TNySEH8QJpdz
 
 # ---- programs loaded at genesis (addresses only; no keypairs needed) ----
 # verify-example (sol_mldsa_verify consumer): SBPF v0 build as a BPF loader v2
