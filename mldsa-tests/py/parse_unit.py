@@ -12,8 +12,18 @@ that failed in the parallel run with ENOMEM and passed in the single-threaded
 re-run (rerun.log) is counted as passed (`rerun_passed`); one that failed with
 ENOMEM in both runs is listed as `known_ok_enomem` and not counted as a
 failure. Every other failure fails: a test that failed in the parallel run for
-any other reason fails even if it passed on the re-run (FLAKY), and a crashed
-test binary (signal) fails.
+any other reason fails even if it passed on the re-run (FLAKY).
+
+Also a failure (nothing is assumed to have run):
+* no exit-codes.txt (`<log> <exit status>` per cargo test run, written by
+  unit.sh), or a listed log that is missing, empty or has no `test result:`
+  line (NO-RESULTS);
+* a compile error (`could not compile`, `error[E...]`) in any log (COMPILE);
+* a test binary that did not exit normally: any `process didn't exit
+  successfully` line, whatever the status or signal (cargo prints it only
+  for abnormal exits, not for ordinary test failures) (CRASHED);
+* a run that exited non-zero although it reported no failing test, or whose
+  failures are not all accepted ENOMEM cases (EXIT).
 
 Exit status: 1 if anything failed, 0 otherwise.
 """
@@ -27,7 +37,32 @@ OKT = re.compile(r"^test (\S+) \.\.\. ok$")
 
 res = collections.OrderedDict()
 bins = []
-logs = ["test.log", "test-core.log", "test-core-snapshots.log"]
+problems = []  # (kind, detail): NO-RESULTS / COMPILE / EXIT
+exit_codes = collections.OrderedDict()
+p = os.path.join(d, "exit-codes.txt")
+if os.path.exists(p):
+    for line in open(p, errors="replace"):
+        parts = line.split()
+        if len(parts) == 2 and parts[1].lstrip("-").isdigit():
+            exit_codes[parts[0]] = int(parts[1])
+        elif parts:
+            problems.append(("EXIT", f"unreadable exit-codes.txt line: {line.strip()[:80]}"))
+if not exit_codes:
+    problems.append(("NO-RESULTS", "no exit status recorded (exit-codes.txt missing or empty)"))
+logs = list(exit_codes) or ["test.log", "test-core.log", "test-core-snapshots.log"]
+COMPILE = re.compile(r"could not compile|^error\[E\d+\]")
+for name in logs + ["rerun.log"]:
+    p = os.path.join(d, name)
+    if not os.path.exists(p):
+        if name != "rerun.log":
+            problems.append(("NO-RESULTS", f"{name}: missing"))
+        continue
+    text = open(p, errors="replace").read()
+    if name != "rerun.log" and not re.search(r"^test result: ", text, re.M):
+        problems.append(("NO-RESULTS", f"{name}: no `test result:` line"))
+    for l in text.splitlines():
+        if COMPILE.search(l):
+            problems.append(("COMPILE", f"{name}: {l.strip()[:200]}"))
 for name in logs:
     p = os.path.join(d, name)
     if not os.path.exists(p):
@@ -76,7 +111,7 @@ for name in logs:
                 cur_test = None
         if cur_test and ("Cannot allocate memory" in l or "OutOfMemory" in l):
             enomem.add(cur_test)
-        if "process didn't exit successfully" in l and "(signal:" in l:
+        if "process didn't exit successfully" in l:
             crashed.append((name, l.strip()[:200]))
 rerun_passed = []
 known_ok_enomem = []
@@ -101,6 +136,8 @@ if os.path.exists(p):
             cur_test = None
         elif cur_test and ("Cannot allocate memory" in l or "OutOfMemory" in l):
             rerun_enomem.add(cur_test)
+        if "process didn't exit successfully" in l:
+            crashed.append(("rerun.log", l.strip()[:200]))
     for t in list(failed):
         if t not in enomem:
             continue
@@ -133,10 +170,27 @@ for t in known_ok_enomem:
     print("KNOWN-OK ENOMEM in the parallel run and in the 1-thread re-run (memlock limit):", t)
 for t, n in failed.items():
     print("FLAKY" if t in flaky else "FAILED", n, t)
+# A run that exited non-zero must have reported failing tests, all of them
+# accepted (any other failure is already in `failed`).
+accepted = set(rerun_passed) | set(known_ok_enomem)
+for name, rc in exit_codes.items():
+    if rc == 0:
+        continue
+    p = os.path.join(d, name)
+    log_failed = set()
+    if os.path.exists(p):
+        log_failed = {m[1] for m in (FAIL.match(l.rstrip("\n")) for l in open(p, errors="replace")) if m}
+    if not log_failed:
+        problems.append(("EXIT", f"{name}: exit status {rc} but no failing test reported"))
+    elif not log_failed <= accepted:
+        problems.append(("EXIT", f"{name}: exit status {rc}; not accepted: {' '.join(sorted(log_failed - accepted))[:200]}"))
 for n, l in crashed:
     print("CRASHED", n, l)
-bad = bool(failed or crashed or tot[1] > len(known_ok_enomem))
+for kind, detail in problems:
+    print(kind, detail)
+bad = bool(failed or crashed or problems or tot[1] > len(known_ok_enomem))
 json.dump(dict(crates=res, total=tot, bins=bins, failed=sorted(failed), flaky=flaky, crashed=crashed,
+               problems=problems, exit_codes=exit_codes,
                rerun_passed=rerun_passed, known_ok_enomem=known_ok_enomem, ok=not bad),
           open(os.path.join(d, "unit.json"), "w"), indent=1)
 print("RESULT", "FAIL" if bad else "OK")

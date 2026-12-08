@@ -5,11 +5,14 @@
 #
 # Usage: mldsa-tests/unit.sh [test|clippy|js|fmt|standalone|all]   (default all)
 # Env: see lib/common.sh. Results: $X1_MLDSA_OUT/unit/.
-# Exit status: 1 if any step failed. Test failures are judged by
-# py/parse_unit.py: the only accepted failures are tests that failed with
-# ENOMEM in the parallel run and passed in the 1-thread re-run. The stable
-# workspace rustfmt check is reported but not counted (rustfmt.toml needs
-# nightly); with nightly installed it counts.
+# Exit status: 1 if any step failed. Test results are judged by
+# py/parse_unit.py from the logs and the exit status of every cargo test run
+# (exit-codes.txt): a run that exited non-zero fails unless every failure in
+# it is an accepted ENOMEM case (failed with ENOMEM in the parallel run and
+# passed, or failed with ENOMEM again, in the 1-thread re-run); a log without
+# a `test result:` line, a compile error or a test binary that did not exit
+# normally fails. The stable workspace rustfmt check is reported but not
+# counted (rustfmt.toml needs nightly); with nightly installed it counts.
 set -uo pipefail
 . "$(dirname "$0")/lib/common.sh"
 WHAT=${1:-all}
@@ -46,26 +49,42 @@ corefeat=(); [[ ",$feats," == *",solana-core/agave-unstable-api,"* ]] && corefea
 nocorefeat=(); f2=$(echo "$feats" | tr ',' '\n' | grep -v '^solana-core/' | paste -sd, -); [ -n "$f2" ] && nocorefeat=(--features "$f2")
 
 run_tests() {
+  # Build exactly what is run (same packages, features and targets), so the
+  # runs never recompile with another feature set.
+  rm -f "$OUT/exit-codes.txt" "$OUT/rerun.log"
   log "build tests"
-  cargo_locked cargo test --locked "${pk[@]}" "${F[@]}" --lib --bins --tests --no-run > "$OUT/build.log" 2>&1
+  cargo_locked cargo test --locked "${nocore[@]}" "${nocorefeat[@]}" --lib --bins --tests --no-run > "$OUT/build.log" 2>&1
   local rc=$?; log "build exit $rc"; [ $rc -eq 0 ] || fail "test build"
+  # shellcheck disable=SC2086
+  cargo_locked cargo test --locked -p solana-core "${corefeat[@]}" --lib --bins $CORE_TESTS --test snapshots --no-run >> "$OUT/build.log" 2>&1
+  rc=$?; log "build (solana-core) exit $rc"; [ $rc -eq 0 ] || fail "test build (solana-core)"
   log "run tests (all but solana-core tests/snapshots.rs), 4 threads"
   cargo_locked cargo test --locked "${nocore[@]}" "${nocorefeat[@]}" --lib --bins --tests --no-fail-fast -- --test-threads=4 > "$OUT/test.log" 2>&1
-  log "test exit $?"
+  rc=$?; log "test exit $rc"; echo "test.log $rc" >> "$OUT/exit-codes.txt"
   # shellcheck disable=SC2086
   cargo_locked cargo test --locked -p solana-core "${corefeat[@]}" --lib --bins $CORE_TESTS --no-fail-fast -- --test-threads=4 > "$OUT/test-core.log" 2>&1
-  log "core test exit $?"
+  rc=$?; log "core test exit $rc"; echo "test-core.log $rc" >> "$OUT/exit-codes.txt"
   cargo_locked cargo test --locked -p solana-core "${corefeat[@]}" --test snapshots -- --test-threads=1 > "$OUT/test-core-snapshots.log" 2>&1
-  rc=$?; log "core snapshots (1 thread) exit $rc"; [ $rc -eq 0 ] || fail "solana-core tests/snapshots.rs"
-  rm -f "$OUT/rerun.log"
-  names=$(cat "$OUT/test.log" "$OUT/test-core.log" | grep -E "^test .* FAILED$" | awk '{print $2}' | sort -u | tr '\n' ' ')
+  rc=$?; log "core snapshots (1 thread) exit $rc"; echo "test-core-snapshots.log $rc" >> "$OUT/exit-codes.txt"
+  # Re-run the parallel-run failures with 1 thread, each with the arguments
+  # of the run it failed in (no recompilation).
+  local names
+  names=$(grep -E "^test .* FAILED$" "$OUT/test.log" | awk '{print $2}' | sort -u | tr '\n' ' ')
   if [ -n "$names" ]; then
     log "failed in the parallel run, re-running with 1 thread: $names"
     # shellcheck disable=SC2086
-    cargo_locked cargo test --locked "${pk[@]}" "${F[@]}" --lib --bins --tests --no-fail-fast -- --test-threads=1 $names > "$OUT/rerun.log" 2>&1
+    cargo_locked cargo test --locked "${nocore[@]}" "${nocorefeat[@]}" --lib --bins --tests --no-fail-fast -- --test-threads=1 $names >> "$OUT/rerun.log" 2>&1
     log "rerun exit $? (which failures are acceptable is decided by parse_unit.py)"
-    grep -E "^test .* FAILED$" "$OUT/rerun.log" | tee -a "$OUT/progress.log"
   fi
+  names=$(grep -E "^test .* FAILED$" "$OUT/test-core.log" | awk '{print $2}' | sort -u | tr '\n' ' ')
+  if [ -n "$names" ]; then
+    log "solana-core: failed in the parallel run, re-running with 1 thread: $names"
+    # shellcheck disable=SC2086
+    cargo_locked cargo test --locked -p solana-core "${corefeat[@]}" --lib --bins $CORE_TESTS --no-fail-fast -- --test-threads=1 $names >> "$OUT/rerun.log" 2>&1
+    log "solana-core rerun exit $?"
+  fi
+  [ -f "$OUT/rerun.log" ] && grep -E "^test .* FAILED$" "$OUT/rerun.log" | tee -a "$OUT/progress.log"
+  return 0
 }
 
 # The stand-alone crates have their own Cargo.lock files with different
@@ -115,7 +134,7 @@ case $WHAT in
   all) run_tests; run_standalone; run_clippy; run_js; run_fmt ;;
   *) echo "usage: $0 [test|clippy|js|fmt|standalone|all]"; exit 2 ;;
 esac
-if [ "$WHAT" = test ] || [ "$WHAT" = standalone ] || [ "$WHAT" = all ]; then
+if [ "$WHAT" = test ] || [ "$WHAT" = all ]; then
   python3 "$MLDSA_TESTS_DIR/py/parse_unit.py" "$OUT" > "$OUT/summary.txt" 2>&1 || fail "unit tests (see $OUT/summary.txt)"
 fi
 log "DONE $WHAT exit $RC"

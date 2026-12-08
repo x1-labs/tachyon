@@ -28,21 +28,35 @@ ENOMEM = ("called `Result::unwrap()` on an `Err` value: Io(Os { code: 12, kind: 
 RERUN_OK = RUNNING + "test a::snap ... ok\n" + "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out\n"
 RERUN_FAIL = RUNNING + "test a::snap ... FAILED\n" + "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1 filtered out\n"
 
+ALL_PASS = RUNNING + "test a::ok ... ok\ntest a::b ... ok\n" + OK
 UNIT_CASES = [
-    # (name, test.log, rerun.log or None, expected exit)
-    ("all pass", RUNNING + "test a::ok ... ok\ntest a::b ... ok\n" + OK, None, 0),
-    ("ENOMEM, passes on re-run (known-OK)", parallel_failure(ENOMEM), RERUN_OK, 0),
+    # (name, test.log or None (missing), rerun.log or None, exit status of the
+    #  test.log run or None (no exit-codes.txt), expected parse_unit exit)
+    ("all pass", ALL_PASS, None, 0, 0),
+    ("ENOMEM, passes on re-run (known-OK)", parallel_failure(ENOMEM), RERUN_OK, 101, 0),
     ("ENOMEM, fails on re-run with ENOMEM again (known-OK)", parallel_failure(ENOMEM),
      RUNNING + "test a::snap ... FAILED\n\nfailures:\n\n---- a::snap stdout ----\n" + ENOMEM + "\n\nfailures:\n    a::snap\n\n"
-     + "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1 filtered out\n", 0),
+     + "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1 filtered out\n", 101, 0),
     ("ENOMEM, fails on re-run for another reason", parallel_failure(ENOMEM),
      RUNNING + "test a::snap ... FAILED\n\nfailures:\n\n---- a::snap stdout ----\nassertion failed\n\nfailures:\n    a::snap\n\n"
-     + "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1 filtered out\n", 1),
-    ("assertion failure, passes on re-run (flaky)", parallel_failure("assertion failed: x == y"), RERUN_OK, 1),
-    ("assertion failure, no re-run", parallel_failure("assertion failed: x == y"), None, 1),
+     + "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1 filtered out\n", 101, 1),
+    ("assertion failure, passes on re-run (flaky)", parallel_failure("assertion failed: x == y"), RERUN_OK, 101, 1),
+    ("assertion failure, no re-run", parallel_failure("assertion failed: x == y"), None, 101, 1),
     ("crashed binary", RUNNING + "error: test failed, to rerun pass `-p demo --lib`\n"
      "Caused by:\n  process didn't exit successfully: `demo-0123` (signal: 11, SIGSEGV: invalid memory reference)\n",
-     None, 1),
+     None, 101, 1),
+    # Review R2 F-2: these three were judged OK before.
+    ("compile error", "   Compiling solana-runtime v4.1.3\nerror[E0308]: mismatched types\n"
+     "error: could not compile `solana-runtime` (lib test) due to 1 previous error\n", None, 101, 1),
+    ("test binary exits with status 1 (no signal)", RUNNING + "running 2 tests\n"
+     "error: test failed, to rerun pass `-p demo --lib`\n\nCaused by:\n"
+     "  process didn't exit successfully: `demo-0123` (exit status: 1)\n", None, 101, 1),
+    ("empty log", "", None, 0, 1),
+    ("compile error in an otherwise passing log", ALL_PASS
+     + "error: could not compile `demo` (test \"x\") due to 1 previous error\n", None, 101, 1),
+    ("all pass, but the run exited non-zero", ALL_PASS, None, 101, 1),
+    ("all pass, no exit status recorded", ALL_PASS, None, None, 1),
+    ("log missing", None, None, 0, 1),
 ]
 
 
@@ -52,11 +66,14 @@ def run(cmd):
 
 def unit_cases():
     bad = 0
-    for name, log, rerun, want in UNIT_CASES:
+    for name, log, rerun, rc, want in UNIT_CASES:
         with tempfile.TemporaryDirectory() as d:
-            open(os.path.join(d, "test.log"), "w").write(log)
+            if log is not None:
+                open(os.path.join(d, "test.log"), "w").write(log)
             if rerun is not None:
                 open(os.path.join(d, "rerun.log"), "w").write(rerun)
+            if rc is not None:
+                open(os.path.join(d, "exit-codes.txt"), "w").write(f"test.log {rc}\n")
             got = run([sys.executable, os.path.join(HERE, "parse_unit.py"), d])
         ok = (got == 0) == (want == 0)
         bad += not ok
