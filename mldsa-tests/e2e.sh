@@ -4,8 +4,8 @@
 # getTransaction capture (json / jsonParsed / base64) of every landed tx.
 #
 # Usage: mldsa-tests/e2e.sh [run ...]
-#   runs: on mldsa87-off tx8k-off accts-off all-off register-on register-mldsa87-off
-#   (default: all seven). Build first with mldsa-tests/build.sh.
+#   runs: on mldsa87-off tx8k-off accts-off fee-off all-off register-on register-mldsa87-off
+#   (default: all eight). Build first with mldsa-tests/build.sh.
 # Exit status: 0 only if every row of every run passed (summarize_e2e.py) and
 # no validator is left running.
 # Env: see lib/common.sh (X1_MLDSA_E2E_LOCK serializes validators per host).
@@ -17,7 +17,7 @@ if [ -n "$X1_MLDSA_E2E_LOCK" ] && [ -z "${X1_MLDSA_E2E_LOCKED:-}" ]; then
   exec flock "$X1_MLDSA_E2E_LOCK" "$0" "$@"
 fi
 
-RUNS=${*:-"on mldsa87-off tx8k-off accts-off all-off register-on register-mldsa87-off"}
+RUNS=${*:-"on mldsa87-off tx8k-off accts-off fee-off all-off register-on register-mldsa87-off"}
 OUT="$X1_MLDSA_OUT/e2e"
 EXPLORER="$X1_MLDSA_OUT/explorer"
 mkdir -p "$OUT" "$EXPLORER" "$X1_MLDSA_LEDGER_ROOT"
@@ -50,7 +50,7 @@ start_validator() { # run-label [validator args]
   LEDGER="$X1_MLDSA_LEDGER_ROOT/$label"
   rm -rf "$LEDGER"; mkdir -p "$LEDGER"
   echo "tachyon-test-validator --ledger <ledger> --bind-address 127.0.0.1 --rpc-port $X1_MLDSA_RPC_PORT ... ${RUN_PROGS[*]} $*" \
-    | sed "s#$REPO/##g; s#$X1_MLDSA_SBF_TARGET_DIR#<sbf-target>#g" > "$OUT/validator-cmd-$label.txt"
+    | sed "s#$REPO/##g" > "$OUT/validator-cmd-$label.txt"
   RUST_LOG="warn,solana_metrics=info,solana_cost_model=info" \
   "$VALIDATOR_BIN" --ledger "$LEDGER" --bind-address 127.0.0.1 \
     --rpc-port "$X1_MLDSA_RPC_PORT" --faucet-port "$X1_MLDSA_FAUCET_PORT" --gossip-port "$X1_MLDSA_GOSSIP_PORT" \
@@ -121,8 +121,25 @@ capture() { # run-label files...
   python3 "$MLDSA_TESTS_DIR/py/capture.py" "$run" "$URL" "$EXPLORER/$run" "$@" >> "$OUT/capture.log" 2>&1
 }
 
-ALL44=precompile,precompile-bad-sig,precompile-wrong-message,zero-sig,zero-cu,v1-cbix,register,syscall-only,syscall-only-bad-sig,syscall-wrong-message,hybrid-syscall,hybrid-precompile-bad-mldsa
-ALL87=precompile,precompile-bad-sig,precompile-wrong-message,register,syscall-only,syscall-only-bad-sig,syscall-wrong-message,hybrid-syscall,hybrid-precompile-32
+ALL44=precompile,precompile-bad-sig,precompile-wrong-message,zero-sig,zero-cu,v1-cbix,legacy-precompile,v0-precompile,reserved-context,register,syscall-only,syscall-only-bad-sig,syscall-wrong-message,hybrid-syscall,hybrid-precompile-bad-mldsa
+ALL87=precompile,precompile-bad-sig,precompile-wrong-message,reserved-context,register,syscall-only,syscall-only-bad-sig,syscall-wrong-message,hybrid-syscall,hybrid-precompile-32
+
+# checked row: every legacy / v0 precompile row of a tool run was refused by
+# simulation with UnsupportedVersion and never landed.
+check_v1_only() { # run-label id tool-row-label-prefix
+  local res
+  res=$(python3 - "$TOOL_OUT" "$3" <<'PY'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+rows = [r for r in rows if str(r.get("validator", "")).startswith(sys.argv[2])
+        and r.get("scenario") in ("legacy-precompile", "v0-precompile")]
+ok = len(rows) == 2 and all("UnsupportedVersion" in str(r.get("simulate", {}).get("err"))
+                            and r.get("ok") is not True for r in rows)
+print(("1 " if ok else "0 ") + "; ".join(f"{r['scenario']}: simulate={r.get('simulate')} landed={r.get('ok')}" for r in rows))
+PY
+)
+  check "$1" "$2" "${res%% *}" "ML-DSA precompile instruction in legacy and v0 transactions"     "refused (UnsupportedVersion), never lands, no fee" "${res#* }"
+}
 
 for RUN in $RUNS; do
   TOOL_OUT="$OUT/tool-$RUN.jsonl"; rm -f "$TOOL_OUT" "${TOOL_OUT%.jsonl}.log" "$OUT/accounts-$RUN".* "$OUT/checks-$RUN.jsonl"
@@ -137,6 +154,7 @@ for RUN in $RUNS; do
       tool on-v0-87 "$V0" 87 "$ALL87"
       tool on-v3-44 "$V3" 44 register,syscall-only,syscall-only-bad-sig
       tool on-v3-87 "$V3" 87 register,syscall-only,syscall-only-bad-sig
+      check_v1_only on V1 on-v0-44
       ;;
     mldsa87-off)
       start_validator mldsa87-off --deactivate-feature "$G_MLDSA_87" || { status "mldsa87-off validator failed"; stop_validator; continue; }
@@ -156,6 +174,15 @@ for RUN in $RUNS; do
       accounts accts-off accts-off
       tool acctsoff-v0-44 "$V0" 44 precompile,register,syscall-only
       tool acctsoff-v0-87 "$V0" 87 precompile
+      ;;
+    fee-off)
+      # Precompile on, fee model off: v1 ML-DSA transactions are priced by the
+      # v1 fee rules (enable_x1_tx_v1_fees), legacy / v0 transactions with a
+      # precompile instruction are refused (v1 only).
+      start_validator fee-off --deactivate-feature "$G_FEE_MODEL" || { status "fee-off validator failed"; stop_validator; continue; }
+      tool feeoff-v0-44 "$V0" 44 precompile,v1-cbix,zero-sig,legacy-precompile,v0-precompile,reserved-context
+      tool feeoff-v0-87 "$V0" 87 precompile,reserved-context
+      check_v1_only fee-off V1 feeoff-v0-44
       ;;
     all-off)
       # Every ML-DSA gate off (precompile, syscall, fee model, accounts, -87,
@@ -177,7 +204,7 @@ for RUN in $RUNS; do
       RUN_PROGS=("${PROGS[@]}")
       accounts all-off all-off
       # The precompile scenario is a precompile instruction alone (no program).
-      tool alloff-44 "$V0" 44 precompile --expect-reject
+      tool alloff-44 "$V0" 44 precompile,legacy-precompile --expect-reject
       tool alloff-87 "$V0" 87 precompile --expect-reject
       ;;
     register-on)

@@ -568,6 +568,74 @@ fn main() {
                 let tx = ctx.v1_tx(&[verify], config(ctx.syscall_cu()), &[]);
                 ctx.run(scenario, &tx, false, "sol_mldsa_verify with a valid signature over a different message (expected to fail)");
             }
+            "legacy-precompile" | "v0-precompile" => {
+                // The ML-DSA precompile is v1-only: with the precompile gate
+                // active a legacy / v0 transaction with an instruction to it
+                // is rejected (UnsupportedVersion, no fee). A real ML-DSA
+                // instruction does not fit in 1,232 bytes; this one declares
+                // one signature and carries nothing else.
+                let ix = Instruction::new_with_bytes(x1_mldsa_program::id(), &[1, 0], vec![]);
+                let blockhash = ctx.rpc.get_latest_blockhash().unwrap();
+                let message = if scenario == "legacy-precompile" {
+                    VersionedMessage::Legacy(solana_message::Message::new_with_blockhash(
+                        &[ix],
+                        Some(&ctx.payer.pubkey()),
+                        &blockhash,
+                    ))
+                } else {
+                    VersionedMessage::V0(
+                        solana_message::v0::Message::try_compile(
+                            &ctx.payer.pubkey(),
+                            &[ix],
+                            &[],
+                            blockhash,
+                        )
+                        .unwrap(),
+                    )
+                };
+                let tx = VersionedTransaction::try_new(message, &[&ctx.payer]).unwrap();
+                ctx.run(
+                    scenario,
+                    &tx,
+                    false,
+                    "ML-DSA precompile instruction in a legacy / v0 transaction (expected to be rejected: v1 only)",
+                );
+            }
+            "reserved-context" => {
+                // A valid signature under the context reserved for native
+                // ML-DSA account signatures: the precompile refuses it.
+                let context = b"x1-mldsa-account-v1";
+                let sig = if ctx.level == 87 {
+                    ctx.mldsa87
+                        .expanded_key()
+                        .sign_deterministic(&message, context)
+                        .unwrap()
+                        .encode()
+                        .to_vec()
+                } else {
+                    ctx.mldsa44
+                        .expanded_key()
+                        .sign_deterministic(&message, context)
+                        .unwrap()
+                        .encode()
+                        .to_vec()
+                };
+                let ix = new_mldsa_instruction_with_signature(
+                    ctx.parameter_set(),
+                    &message,
+                    &sig,
+                    &mldsa_pk,
+                    context,
+                )
+                .unwrap();
+                let tx = ctx.v1_tx(&[ix], config(10_000), &[]);
+                ctx.run(
+                    scenario,
+                    &tx,
+                    false,
+                    "ML-DSA-44 precompile, valid signature under the reserved context x1-mldsa-account-v1 (expected to fail)",
+                );
+            }
             other => println!("unknown scenario {other}"),
         }
     }

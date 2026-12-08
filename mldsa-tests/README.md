@@ -2,7 +2,7 @@
 
 Unit, lint and localnet end-to-end tests for X1's ML-DSA support (precompile,
 `sol_mldsa_verify` syscall, native ML-DSA accounts, ML-DSA-87, 8 KB v1
-transactions, the vault program). Design: `docs/mldsa/TECH-DESIGN-GUIDE.md`.
+transactions). Design: `docs/mldsa/TECH-DESIGN-GUIDE.md`.
 
 Nothing in this directory is a workspace member: the localnet tool has its own
 `Cargo.lock`, and the scripts are plain bash + python3.
@@ -11,7 +11,7 @@ Nothing in this directory is a workspace member: the localnet tool has its own
 mldsa-tests/
   run.sh                one-command runner (below)
   unit.sh               cargo test / clippy / fmt / npm test
-  build.sh              release validator, drivers, vault SBF builds
+  build.sh              release validator and drivers
   e2e.sh                gate matrix on a local tachyon-test-validator
   lib/common.sh         every setting (env overridable), gate and program ids
   localnet-tool/        precompile / syscall / register / hybrid driver (Rust)
@@ -23,14 +23,14 @@ mldsa-tests/
   py/selfcheck.py       checks that the result judges report failures (run.sh selfcheck)
 ```
 
-The other drivers live with their crates: `mldsa-account/examples/mldsa_e2e_full.rs`
-(native accounts, both levels) and `programs/mldsa-vault-cli` (`mldsa-vault-e2e`).
+The native-account driver lives with its crate:
+`mldsa-account/examples/mldsa_e2e_full.rs` (native accounts, both levels).
 
 ## Prerequisites
 
-* Rust toolchain from `rust-toolchain.toml` (1.95.0); `cargo-build-sbf` with
-  platform-tools **v1.54** (SBPF v3; set `X1_MLDSA_CARGO_BUILD_SBF` if the one on
-  `PATH` is older — 2.x/v1.43 cannot build `--arch v3`).
+* Rust toolchain from `rust-toolchain.toml` (1.95.0). The verify-example
+  programs are checked in as `.so` files; rebuilding them needs `cargo-build-sbf`
+  with platform-tools v1.54 (see `mldsa-program/verify-example/README.md`).
 * `python3`, `curl`, `flock` (util-linux), Node.js >= 20.19 for `tools/mldsa-js`.
 * Disk: ~25 GB for debug + release targets. Memory: the validator plus a release
   build fit in 16 GB.
@@ -39,12 +39,12 @@ The other drivers live with their crates: `mldsa-account/examples/mldsa_e2e_full
 ## Usage
 
 ```sh
-mldsa-tests/run.sh unit      # cargo test of every touched crate + vault (both builds) + vault CLI
+mldsa-tests/run.sh unit      # cargo test of every touched crate + the localnet tool build
 mldsa-tests/run.sh clippy    # clippy -D warnings: workspace crates (--lib --bins --tests --examples) + stand-alone crates
 mldsa-tests/run.sh js        # tools/mldsa-js: npm test
 mldsa-tests/run.sh fmt       # rustfmt check
 mldsa-tests/run.sh build     # release builds for the e2e
-mldsa-tests/run.sh e2e       # all seven validator runs, then analyze
+mldsa-tests/run.sh e2e       # all eight validator runs, then analyze
 mldsa-tests/run.sh e2e on tx8k-off   # selected runs only
 mldsa-tests/run.sh selfcheck # the result judges report failures (no cargo, no validator)
 mldsa-tests/run.sh all
@@ -72,15 +72,12 @@ Settings (all optional, see `lib/common.sh`):
 |---|---|---|
 | `X1_MLDSA_TARGET_DIR` | `target` | debug/test/clippy target dir |
 | `X1_MLDSA_REL_TARGET_DIR` | `target` | release target dir (validator, drivers) |
-| `X1_MLDSA_SBF_TARGET_DIR` | `target/sbf` | vault SBF builds (`deploy-default/`, `deploy-syscall/`) |
-| `X1_MLDSA_CARGO_BUILD_SBF` | `cargo build-sbf` | cargo-build-sbf command (platform-tools v1.54) |
 | `X1_MLDSA_BUILD_LOCK` | – | if set, every cargo call runs under `flock` on this file |
 | `X1_MLDSA_E2E_LOCK` | – | if set, the whole e2e holds `flock` on this file (one validator per host) |
 | `X1_MLDSA_LEDGER_ROOT` | `$TMPDIR/x1-mldsa-tests-ledgers` | fresh ledger per run (holds validator keypairs: never publish) |
 | `X1_MLDSA_KEYS_DIR` | `$X1_MLDSA_LEDGER_ROOT/keys` | e2e key files (0600), deleted when the e2e ends |
 | `X1_MLDSA_OUT` | `mldsa-tests/out` | results (git-ignored; safe to publish: no ledgers, no keys) |
 | `X1_MLDSA_RPC_PORT` / `_FAUCET_PORT` / `_GOSSIP_PORT` / `_DYNAMIC_PORTS` | 61899 / 61910 / 61902 / 61920-61990 | validator ports |
-| `X1_MLDSA_VAULT_CLUSTER` | `x1-localnet` | cluster name compiled into the vault |
 | `CARGO_BUILD_JOBS` | cargo default | parallel jobs |
 
 `e2e.sh` refuses to start if any `tachyon-test-validator` is already running,
@@ -91,48 +88,48 @@ including on Ctrl-C.
 
 Every run starts a fresh `tachyon-test-validator` (all features active, minus
 the ones listed) with the verify-example program (SBPF v0 at `54Ys…63ahU`,
-SBPF v3 upgradeable at `7cj8…uBi3`) and the vault program (default build at
-`BRh9…8cJm`, `--features syscall` build at `5v7g…EHmW`) loaded at genesis.
+SBPF v3 upgradeable at `7cj8…uBi3`) loaded at genesis.
 
 | run | deactivated | what it proves |
 |---|---|---|
-| `on` | – | everything works: native accounts (-44/-87, transfers, cross-level, 12 sequential transfers reconciled against `getFeeForMessage`, negatives), precompile -44/-87 incl. bad signature / wrong message / zero-signature / zero-CU / CPI-introspection, `sol_mldsa_verify` (v0 and v3 programs) incl. tampered signature and wrong message, hybrid Ed25519 + ML-DSA, registered keys; vault -44 full scenario on both builds, vault -87 scenario |
-| `mldsa87-off` | `enable_mldsa_87` | -44 unchanged; **level 87 rejected** by the precompile, the syscall (invalid parameter set) and native accounts (RPC names the gate); vault -87 actions fail with `SyscallFailed` (Custom 12) |
-| `tx8k-off` | `enable_tx_v1_8k` | v1 capped at 4,096 bytes: ML-DSA-44 account transfers (4,000 B) work, the 4,114-byte hybrid and every -87 tx are refused by RPC; vault -44 works except precompile mode (> 4 KB, refused); every signed vault -87 action is refused |
-| `accts-off` | `enable_mldsa_accounts` | native accounts rejected at both levels; precompile, syscall and vault unaffected |
-| `all-off` | every ML-DSA gate: `enable_mldsa_precompile`, `enable_mldsa_verify_syscall`, `enable_mldsa_fee_model`, `enable_mldsa_accounts`, `enable_mldsa_87`, `enable_tx_v1_8k` (`enable_tx_v1` stays on) | the state this release ships in, apart from v1. First the validator is started with all programs and must refuse to start (`Unresolved symbol (sol_mldsa_verify)`: programs that call the syscall cannot be loaded while it does not exist). Then, with only the default-build vault loaded: native ML-DSA transfers refused at both levels (RPC names the gate for -44; -87 is over 4,096 bytes), the precompile refused (`ProgramAccountNotFound`, charged like an unknown program), Ed25519 legacy and v1 transfers work at 1,500 lamports as before, and the default-build vault (own ML-DSA-44 verifier, needs only v1) still works |
+| `on` | – | everything works: native accounts (-44/-87, transfers, cross-level, 12 sequential transfers reconciled against `getFeeForMessage`, negatives, resending the same signed transaction and **re-signing the same payload** both rejected as `AlreadyProcessed` with one debit), precompile -44/-87 incl. bad signature / wrong message / zero-signature / zero-CU / CPI-introspection / the **reserved context** `x1-mldsa-account-v1` refused, **legacy and v0 transactions with a precompile instruction refused** (`UnsupportedVersion`), `sol_mldsa_verify` (v0 and v3 programs) incl. tampered signature and wrong message, hybrid Ed25519 + ML-DSA, registered keys |
+| `mldsa87-off` | `enable_mldsa_87` | -44 unchanged; **level 87 rejected** by the precompile, the syscall (invalid parameter set) and native accounts (RPC names the gate) |
+| `tx8k-off` | `enable_tx_v1_8k` | v1 capped at 4,096 bytes: ML-DSA-44 account transfers (4,000 B) work, the 4,114-byte hybrid and every -87 tx are refused by RPC |
+| `accts-off` | `enable_mldsa_accounts` | native accounts rejected at both levels; precompile and syscall unaffected |
+| `fee-off` | `enable_mldsa_fee_model` | precompile on, fee model off: v1 ML-DSA transactions priced per signature by the v1 fee rules (`enable_x1_tx_v1_fees`), a compute-budget instruction in the v1 message ignored; legacy / v0 transactions with a precompile instruction refused (`UnsupportedVersion`, no fee); reserved context refused |
+| `all-off` | every ML-DSA gate: `enable_mldsa_precompile`, `enable_mldsa_verify_syscall`, `enable_mldsa_fee_model`, `enable_mldsa_accounts`, `enable_mldsa_87`, `enable_tx_v1_8k` (`enable_tx_v1` and `enable_x1_tx_v1_fees` stay on) | the state this release ships in, apart from v1. First the validator is started with the verify-example programs and must refuse to start (`Unresolved symbol (sol_mldsa_verify)`: programs that call the syscall cannot be loaded while it does not exist). Then, without them: native ML-DSA transfers refused at both levels (RPC names the gate for -44; -87 is over 4,096 bytes), the precompile refused in v1 and legacy transactions (`ProgramAccountNotFound`, charged like an unknown program), Ed25519 legacy and v1 transfers work at 1,500 lamports as before |
 | `register-on` | – | verify-example Register + syscall verify for -44/-87 on v0 and v3 programs |
 | `register-mldsa87-off` | `enable_mldsa_87` | Register of a level-87 key rejected (level gate on Register); -44 unaffected |
 
 Each driver marks every step with the expected outcome for the run's gates
 (`pass` = outcome as expected, including expected rejections). Expected counts
-(all passing, at the PR head; 709 in total):
+(all passing, at the PR head; 314 in total):
 
-| run | accounts | localnet tool | vault |
+| run | accounts | localnet tool | checked rows |
 |---|---|---|---|
-| `on` | 91 | 27 | -44 default 56, -44 syscall 56, -87 19 |
-| `mldsa87-off` | 36 | 6 | -44 syscall 56, -87 19 |
-| `tx8k-off` | 36 | 6 | -44 default 56, -87 19 |
-| `accts-off` | 37 | 4 | -44 syscall 56, -87 19 |
-| `all-off` | 39 | 2 (+1 start-up check) | -44 default 56 |
+| `on` | 93 | 31 | 1 (legacy / v0 precompile refused) |
+| `mldsa87-off` | 36 | 6 | – |
+| `tx8k-off` | 36 | 6 | – |
+| `accts-off` | 37 | 4 | – |
+| `fee-off` | – | 8 | 1 (legacy / v0 precompile refused) |
+| `all-off` | 39 | 3 | 1 (start-up refusal) |
 | `register-on` | – | 8 | – |
 | `register-mldsa87-off` | – | 4 | – |
 
-(Vault counts include the state-check rows. See `out/e2e-summary.txt` for the
-exact numbers of a run.)
+See `out/e2e-summary.txt` for the exact numbers of a run.
 
 ## Not covered by the matrix
 
 * Single-gate-off runs for `enable_mldsa_precompile`, `enable_mldsa_verify_syscall`,
-  `enable_mldsa_fee_model` and `enable_tx_v1`, and a run with `enable_tx_v1` off as
+  `enable_x1_tx_v1_fees` and `enable_tx_v1`, and a run with `enable_tx_v1` off as
   well as every ML-DSA gate. With v1 off every ML-DSA transaction is refused before
   any ML-DSA code runs (unsupported version or too large); those paths and each
   gate's off behaviour are covered by unit and bank tests (`solana-fee`,
   `solana-cost-model`, `agave-precompiles`, `solana-syscalls`, `solana-runtime`,
   `solana-rpc`), not by a validator run.
-* The `syscall` build of the vault and verify-example in `all-off`: neither can be
-  loaded without `sol_mldsa_verify`; the run checks that the validator refuses
-  them, instead of running their instructions.
+* The verify-example programs in `all-off`: they cannot be loaded without
+  `sol_mldsa_verify`; the run checks that the validator refuses them, instead of
+  running their instructions.
 * A mixed-binary cluster (v4.1 validators next to this release).
 
 ## Reading the results
@@ -143,7 +140,6 @@ out/
   e2e/rows.log              driver exit codes, in order
   e2e/accounts-<run>.jsonl  native-account steps (one JSON object per step)
   e2e/tool-<run>.jsonl      localnet-tool steps (size, fee, CU, logs, simulate, getFeeForMessage)
-  e2e/vault-<run>-<row>/    results.json, results-table.md, driver.log
   e2e/features-<run>.txt    which gates were active (on-chain feature accounts)
   e2e/cost-<run>.txt        cost_tracker_stats lines (block CU / bytes)
   e2e/validator-cmd-<run>.txt
@@ -171,5 +167,3 @@ out/
   `rustfmt.toml`; the check is only conclusive with a nightly toolchain.
 * Benches (`--all-targets`) need nightly (`#![feature(test)]`); clippy covers
   `--lib --bins --tests --examples`.
-* The vault SBF build prints a stack-frame warning for `mldsa44::verify_cached`
-  (default build only matters); it predates this branch and the on-chain runs pass.

@@ -10,9 +10,6 @@ REPO=$(cd "$MLDSA_TESTS_DIR/.." && pwd)
 # drivers). Defaults: the repository's own target/.
 : "${X1_MLDSA_TARGET_DIR:=$REPO/target}"
 : "${X1_MLDSA_REL_TARGET_DIR:=$REPO/target}"
-: "${X1_MLDSA_SBF_TARGET_DIR:=$REPO/target/sbf}"
-# cargo-build-sbf with platform-tools >= v1.54 (SBPF v3). Default: `cargo build-sbf`.
-: "${X1_MLDSA_CARGO_BUILD_SBF:=cargo build-sbf}"
 # Optional lock file: when set, every cargo invocation runs under
 # `flock $X1_MLDSA_BUILD_LOCK` (one cargo job at a time on shared machines).
 : "${X1_MLDSA_BUILD_LOCK:=}"

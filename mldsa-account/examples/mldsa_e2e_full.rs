@@ -57,12 +57,52 @@ fn sign_raw(signer: &MlDsaAccountKeypair, payload: &[u8]) -> Vec<u8> {
     let ctx = x1_mldsa_account::SIGNING_CONTEXT;
     if signer.parameter_set() == 44 {
         let k = SigningKey::<MlDsa44>::from_seed(&seed);
-        k.expanded_key().sign_deterministic(payload, ctx).unwrap().encode().to_vec()
+        k.expanded_key()
+            .sign_deterministic(payload, ctx)
+            .unwrap()
+            .encode()
+            .to_vec()
     } else {
         let k = SigningKey::<MlDsa87>::from_seed(&seed);
-        k.expanded_key().sign_deterministic(payload, ctx).unwrap().encode().to_vec()
+        k.expanded_key()
+            .sign_deterministic(payload, ctx)
+            .unwrap()
+            .encode()
+            .to_vec()
     }
 }
+/// The same transaction signed again over the same signing payload with a
+/// fresh randomized ML-DSA signature (what a wallet that re-signs instead of
+/// resending would produce): a valid transaction with a new transaction id.
+fn resign(tx: &VersionedTransaction, signer: &MlDsaAccountKeypair) -> VersionedTransaction {
+    use ml_dsa::{MlDsa44, MlDsa87, SigningKey};
+    let payload = signing_payload(&tx.message.serialize()).unwrap();
+    let ctx = x1_mldsa_account::SIGNING_CONTEXT;
+    let mp: [&[u8]; 4] = [&[0], &[ctx.len() as u8], ctx, &payload];
+    let seed = (*signer.seed()).into();
+    let rnd = urandom32().into();
+    let sig = if signer.parameter_set() == 44 {
+        let k = SigningKey::<MlDsa44>::from_seed(&seed);
+        k.expanded_key().sign_internal(&mp, &rnd).encode().to_vec()
+    } else {
+        let k = SigningKey::<MlDsa87>::from_seed(&seed);
+        k.expanded_key().sign_internal(&mp, &rnd).encode().to_vec()
+    };
+    let mut tx = tx.clone();
+    let VersionedMessage::V1(message) = &mut tx.message else {
+        unreachable!("native ML-DSA transactions are v1")
+    };
+    let auth = message
+        .instructions
+        .iter_mut()
+        .find(|ix| message.account_keys[usize::from(ix.program_id_index)] == x1_mldsa_account::id())
+        .unwrap();
+    let start = AUTH_HEADER_SIZE + 2 + signer.public_key().len();
+    auth.data[start..start + sig.len()].copy_from_slice(&sig);
+    tx.signatures[0] = signature_slot(signer.scheme(), &sig);
+    tx
+}
+
 const LEVELS: [u8; 2] = [44, 87];
 
 fn arg(args: &[String], name: &str) -> String {
@@ -840,6 +880,47 @@ fn suite_on(e: &mut E, level: u8, keys: &[MlDsaAccountKeypair], ed2: &Keypair) {
                    "debit": b2 - a2, "expected_debit": 3_000_000 + fee, "credit": a3 - b3}),
         );
     }
+    // re-sign: same payload, new randomized ML-DSA signature
+    {
+        let (b2, b3) = (e.bal(&k2.address()), e.bal(&k3.address()));
+        let bh = e.rpc.get_latest_blockhash().unwrap();
+        let tx = builder::transfer(k2, &k3.address(), 2_000_000, bh).unwrap();
+        let resigned = resign(&tx, k2);
+        let resigned2 = resign(&tx, k2);
+        let r1 = e.submit(&tx, false, 40);
+        let mid2 = e.bal(&k2.address());
+        let sim = e.simulate(&resigned, true);
+        let r2 = e.submit(&resigned, false, 5);
+        let r3 = e.submit(&resigned2, true, 8);
+        let (a2, a3) = (e.bal(&k2.address()), e.bal(&k3.address()));
+        let fee = r1["fee"].as_u64().unwrap_or(0);
+        let distinct = resigned.signatures[0] != tx.signatures[0]
+            && resigned2.signatures[0] != resigned.signatures[0];
+        let pass = distinct
+            && r1["status"] == "ok"
+            && sim["err"]
+                .as_str()
+                .is_some_and(|e| e.contains("AlreadyProcessed"))
+            && r2["status"] == "rejected"
+            && r2["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("already been processed"))
+            && r3["status"] != "ok"
+            && r3["status"] != "err"
+            && a2 == mid2
+            && b2 - mid2 == 2_000_000 + fee
+            && a3 - b3 == 2_000_000;
+        e.row(
+            &id("N8"),
+            "re-sign: the same payload signed again (new randomized signature, new transaction id)",
+            "first lands once; re-signed copies rejected (AlreadyProcessed); one debit only",
+            pass,
+            json!({"first": r1["status"], "fee": fee, "distinct_ids": distinct,
+                   "resigned_simulate": sim, "resigned_preflight": r2["status"],
+                   "resigned_error": r2["error"], "resigned_skip_preflight": r3["status"],
+                   "debit": b2 - a2, "expected_debit": 2_000_000 + fee, "credit": a3 - b3}),
+        );
+    }
 }
 
 fn main() {
@@ -1142,10 +1223,7 @@ fn main() {
                 !sim["err"].is_null() || sim.get("rejected").is_some(),
                 sim,
             );
-            for (id, legacy, what) in [
-                ("H2", true, "legacy"),
-                ("H3", false, "v1"),
-            ] {
+            for (id, legacy, what) in [("H2", true, "legacy"), ("H3", false, "v1")] {
                 let (ok, fee) = e.transfer(
                     id,
                     &format!("all ML-DSA gates OFF control: Ed25519 {what} transfer"),

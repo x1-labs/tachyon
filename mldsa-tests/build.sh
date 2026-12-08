@@ -24,5 +24,5 @@ step "localnet tool"
 CARGO_TARGET_DIR="$X1_MLDSA_REL_TARGET_DIR/localnet-tool" cargo_locked cargo build --locked --release \
   --manifest-path "$MLDSA_TESTS_DIR/localnet-tool/Cargo.toml" > "$L/localnet-tool.log" 2>&1
 sha256sum "$VALIDATOR_BIN" "$E2E_ACCOUNTS" "$LOCALNET_TOOL" \
-  "$VERIFY_EXAMPLE_DIR"/x1_mldsa_verify_example*.so | sed "s#$X1_MLDSA_REL_TARGET_DIR#<rel-target>#; s#$X1_MLDSA_SBF_TARGET_DIR#<sbf-target>#; s#$REPO/##" > "$L/sha256.txt"
+  "$VERIFY_EXAMPLE_DIR"/x1_mldsa_verify_example*.so | sed "s#$X1_MLDSA_REL_TARGET_DIR#<rel-target>#; s#$REPO/##" > "$L/sha256.txt"
 step "BUILD-DONE"
