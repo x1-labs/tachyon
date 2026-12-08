@@ -503,11 +503,25 @@ mod tests {
     /// Run one serialized transaction through a SigVerifyStage whose working
     /// bank has the given v1 features; returns whether it was marked valid.
     fn sigverify_stage_verdict(enable_tx_v1: bool, enable_tx_v1_8k: bool, tx: Vec<u8>) -> bool {
+        sigverify_stage_verdict_with_fee_gate(enable_tx_v1, enable_tx_v1_8k, true, tx)
+    }
+
+    /// [`sigverify_stage_verdict`] with `enable_x1_tx_v1_fees` set explicitly.
+    fn sigverify_stage_verdict_with_fee_gate(
+        enable_tx_v1: bool,
+        enable_tx_v1_8k: bool,
+        enable_x1_tx_v1_fees: bool,
+        tx: Vec<u8>,
+    ) -> bool {
         let genesis_config = create_genesis_config(1).genesis_config;
         let mut bank = Bank::new_for_tests(&genesis_config);
         for (enabled, id) in [
             (enable_tx_v1, agave_feature_set::enable_tx_v1::id()),
             (enable_tx_v1_8k, agave_feature_set::enable_tx_v1_8k::id()),
+            (
+                enable_x1_tx_v1_fees,
+                agave_feature_set::enable_x1_tx_v1_fees::id(),
+            ),
         ] {
             if enabled {
                 bank.activate_feature(&id);
@@ -556,6 +570,27 @@ mod tests {
             sigverify_stage_verdict(
                 enable_tx_v1,
                 false,
+                wincode::serialize(&test_tx_v1()).unwrap()
+            ),
+            expected_valid
+        );
+    }
+
+    /// X1: with `enable_tx_v1` active but `enable_x1_tx_v1_fees` not (yet),
+    /// sigverify discards v1 packets (`FeatureSnapshot::accepts_tx_v1`).
+    #[test_case(true, false, false; "enable_tx_v1_only")]
+    #[test_case(true, true, true; "both_on")]
+    #[test_case(false, true, false; "x1_tx_v1_fees_only")]
+    fn test_sigverify_stage_tx_v1_needs_fee_gate(
+        enable_tx_v1: bool,
+        enable_x1_tx_v1_fees: bool,
+        expected_valid: bool,
+    ) {
+        assert_eq!(
+            sigverify_stage_verdict_with_fee_gate(
+                enable_tx_v1,
+                false,
+                enable_x1_tx_v1_fees,
                 wincode::serialize(&test_tx_v1()).unwrap()
             ),
             expected_valid

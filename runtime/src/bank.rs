@@ -5105,8 +5105,9 @@ impl Bank {
         tx: VersionedTransaction,
         verification_mode: TransactionVerificationMode,
     ) -> Result<RuntimeTransaction<SanitizedTransaction>> {
-        // Discard v1 transactions until feature gate is activated.
-        if !self.feature_set.snapshot().enable_tx_v1
+        // Discard v1 transactions until the feature gates are activated
+        // (X1: `enable_tx_v1` and `enable_x1_tx_v1_fees`).
+        if !self.feature_set.snapshot().accepts_tx_v1()
             && tx.version() == TransactionVersion::Number(1)
         {
             return Err(TransactionError::UnsupportedVersion);
@@ -5128,14 +5129,16 @@ impl Bank {
         serialized_message: &[u8],
         verification_mode: TransactionVerificationMode,
     ) -> Result<RuntimeTransaction<SanitizedTransaction>> {
-        // Discard v1 transactions until feature gate is activated.
-        let enable_tx_v1 = self.feature_set.snapshot().enable_tx_v1;
-        if !enable_tx_v1 && tx.version() == TransactionVersion::Number(1) {
+        // Discard v1 transactions until the feature gates are activated
+        // (X1: `enable_tx_v1` and `enable_x1_tx_v1_fees`).
+        if !self.feature_set.snapshot().accepts_tx_v1()
+            && tx.version() == TransactionVersion::Number(1)
+        {
             return Err(TransactionError::UnsupportedVersion);
         }
         // legacy / v0: PACKET_DATA_SIZE; v1: 4096, or 8192 once
-        // `enable_tx_v1_8k` is active (v1 with `enable_tx_v1` inactive was
-        // rejected above).
+        // `enable_tx_v1_8k` is active (v1 that is not accepted was rejected
+        // above).
         let max_transaction_size = agave_feature_set::max_transaction_size(
             tx.version() == TransactionVersion::Number(1),
             self.feature_set.snapshot().enable_tx_v1_8k,

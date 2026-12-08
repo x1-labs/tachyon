@@ -9025,6 +9025,55 @@ fn test_verify_transaction_tx_v1_8k_size_gate(enable_tx_v1_8k: bool) {
     );
 }
 
+/// X1: `verify_transaction` (entry verification in replay, RPC, tests)
+/// accepts v1 only while `enable_tx_v1` and `enable_x1_tx_v1_fees` are both
+/// active; legacy transactions are unaffected. The `enable_tx_v1`-only state
+/// (fee gate not yet active) rejects v1 instead of pricing it from
+/// compute-budget instructions.
+#[test_case(true, false, false; "enable_tx_v1_only")]
+#[test_case(false, true, false; "x1_tx_v1_fees_only")]
+#[test_case(false, false, false; "both_off")]
+#[test_case(true, true, true; "both_on")]
+fn test_verify_transaction_tx_v1_needs_fee_gate(tx_v1: bool, x1_fees: bool, accepted: bool) {
+    let GenesisConfigInfo { genesis_config, .. } =
+        create_genesis_config_with_leader(42, &solana_pubkey::new_rand(), 42);
+    let mut bank = Bank::new_for_tests(&genesis_config);
+    for (on, id) in [
+        (tx_v1, feature_set::enable_tx_v1::id()),
+        (x1_fees, feature_set::enable_x1_tx_v1_fees::id()),
+    ] {
+        if on {
+            bank.activate_feature(&id);
+        } else {
+            bank.deactivate_feature(&id);
+        }
+    }
+    assert_eq!(bank.feature_set.snapshot().accepts_tx_v1(), accepted);
+    let keypair = Keypair::new();
+    let v1 = signed_v1_transaction_of_size(&keypair, 512);
+    let result = bank.verify_transaction(v1.clone(), TransactionVerificationMode::FullVerification);
+    if accepted {
+        assert!(result.is_ok());
+    } else {
+        assert_matches!(result, Err(TransactionError::UnsupportedVersion));
+        let serialized = v1.message.serialize();
+        assert_matches!(
+            bank.verify_transaction_with_serialized_message(
+                v1,
+                &serialized,
+                TransactionVerificationMode::HashOnly
+            ),
+            Err(TransactionError::UnsupportedVersion)
+        );
+    }
+    let legacy =
+        system_transaction::transfer(&keypair, &Pubkey::new_unique(), 1, Hash::new_unique());
+    assert!(
+        bank.verify_transaction(legacy.into(), TransactionVerificationMode::FullVerification)
+            .is_ok()
+    );
+}
+
 #[test]
 fn test_verify_transactions_tx_v1_precompile_program_id_index_above_packet_limit() {
     let GenesisConfigInfo { genesis_config, .. } =

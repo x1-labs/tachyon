@@ -800,7 +800,8 @@ impl TestValidatorGenesis {
 /// `agave-validator` (`validator/src/commands/run/execute.rs`), which accepts
 /// streams up to `enable_tx_v1_8k::MAX_TRANSACTION_SIZE` (8192 bytes);
 /// sigverify and the bank still reject v1 transactions until `enable_tx_v1`
-/// is active, and v1 transactions over 4096 bytes until `enable_tx_v1_8k` is.
+/// and (X1) `enable_x1_tx_v1_fees` are active, and v1 transactions over 4096
+/// bytes until `enable_tx_v1_8k` is.
 fn tpu_config_for_test_validator() -> ValidatorTpuConfig {
     let mut tpu_config = ValidatorTpuConfig::new_for_tests();
     for quic_streamer_config in [

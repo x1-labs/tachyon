@@ -101,15 +101,16 @@ impl Bank {
         sanitized_txs: &[impl core::borrow::Borrow<Tx>],
         lock_results: &[TransactionResult<()>],
     ) -> Vec<TransactionResult<()>> {
-        // Discard v1 transactions until feature gate is activated.
+        // Discard v1 transactions until the feature gates are activated
+        // (X1: `enable_tx_v1` and `enable_x1_tx_v1_fees`).
+        let accepts_tx_v1 = self.feature_set.snapshot().accepts_tx_v1();
         sanitized_txs
             .iter()
             .zip(lock_results)
             .map(|(tx, lock_result)| match lock_result {
                 Err(err) => Err(err.clone()),
                 Ok(())
-                    if !self.feature_set.snapshot().enable_tx_v1
-                        && tx.borrow().version() == TransactionVersion::Number(1) =>
+                    if !accepts_tx_v1 && tx.borrow().version() == TransactionVersion::Number(1) =>
                 {
                     Err(TransactionError::UnsupportedVersion)
                 }
@@ -904,10 +905,41 @@ mod tests {
         let lock_results = vec![Ok(())];
         let mut bank = Bank::default_for_tests();
         bank.activate_feature(&agave_feature_set::enable_tx_v1::id());
+        bank.activate_feature(&agave_feature_set::enable_x1_tx_v1_fees::id());
 
         let filtered = bank.filter_v1_transactions(&txs, &lock_results);
 
         assert_eq!(filtered, vec![Ok(())]);
+    }
+
+    /// X1: v1 needs `enable_x1_tx_v1_fees` as well as `enable_tx_v1`, so a
+    /// misordered activation can never let v1 execute under the legacy
+    /// (compute-budget-instruction) pricing.
+    #[test_case::test_case(true, false; "enable_tx_v1_only")]
+    #[test_case::test_case(false, true; "x1_tx_v1_fees_only")]
+    fn test_filter_v1_transactions_needs_both_v1_gates(tx_v1: bool, x1_fees: bool) {
+        let txs = vec![
+            make_test_tx(TransactionVersion::Number(1)),
+            make_test_tx(TransactionVersion::LEGACY),
+        ];
+        let lock_results = vec![Ok(()), Ok(())];
+        let mut bank = Bank::default_for_tests();
+        for (on, id) in [
+            (tx_v1, agave_feature_set::enable_tx_v1::id()),
+            (x1_fees, agave_feature_set::enable_x1_tx_v1_fees::id()),
+        ] {
+            if on {
+                bank.activate_feature(&id);
+            }
+        }
+        assert!(!bank.feature_set.snapshot().accepts_tx_v1());
+
+        let filtered = bank.filter_v1_transactions(&txs, &lock_results);
+
+        assert_eq!(
+            filtered,
+            vec![Err(TransactionError::UnsupportedVersion), Ok(())]
+        );
     }
 
     #[test]

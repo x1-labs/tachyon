@@ -287,7 +287,8 @@ impl SigVerifyWorkerPool {
             let working_bank = sharable_banks.working();
             let snapshot = working_bank.feature_set.snapshot();
             sigverify::SigverifyFeatures {
-                enable_tx_v1: snapshot.enable_tx_v1,
+                // X1: v1 needs `enable_tx_v1` and `enable_x1_tx_v1_fees`.
+                enable_tx_v1: snapshot.accepts_tx_v1(),
                 enable_tx_v1_8k: snapshot.enable_tx_v1_8k,
                 enable_mldsa_accounts: working_bank
                     .feature_set

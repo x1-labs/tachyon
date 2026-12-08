@@ -16,7 +16,8 @@ pub const VERIFY_PACKET_CHUNK_SIZE: usize = 128;
 /// Feature flags that change which packets verify.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SigverifyFeatures {
-    /// `enable_tx_v1`
+    /// v1 transactions accepted: `enable_tx_v1` (X1: and
+    /// `enable_x1_tx_v1_fees`, `FeatureSnapshot::accepts_tx_v1`).
     pub enable_tx_v1: bool,
     /// X1 `enable_tx_v1_8k`: v1 transactions up to 8192 bytes (instead of
     /// 4096). Only meaningful while `enable_tx_v1` is active.

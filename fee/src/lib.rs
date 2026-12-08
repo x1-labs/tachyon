@@ -93,9 +93,10 @@ pub struct FeeFeatures {
     /// [`V1_LARGE_TRANSACTION_LAMPORTS_PER_BYTE`].
     pub enable_tx_v1_8k: bool,
     /// X1 `enable_x1_tx_v1_fees`: while active, v1 (SIMD-0385) messages are
-    /// priced under the [v1 fee rules](FeeFeatures::v1_fee_rules). Separate
-    /// from `enable_tx_v1`, which keeps its upstream meaning (v1
-    /// transactions are accepted).
+    /// priced under the [v1 fee rules](FeeFeatures::v1_fee_rules). The fee
+    /// code reads only this gate, not `enable_tx_v1`; the node accepts v1
+    /// transactions only while both are active
+    /// (`FeatureSnapshot::accepts_tx_v1`).
     pub enable_x1_tx_v1_fees: bool,
 }
 
@@ -110,9 +111,11 @@ impl FeeFeatures {
     /// * ML-DSA precompile instructions are priced per signature while
     ///   `enable_mldsa_precompile` is active.
     ///
-    /// They apply whenever `enable_x1_tx_v1_fees` is active. It must be
-    /// activated no later than `enable_tx_v1` (docs/mldsa/rollout.md), so
-    /// there is no window in which v1 transactions exist but are priced from
+    /// They apply whenever `enable_x1_tx_v1_fees` is active. v1 transactions
+    /// are rejected unless `enable_x1_tx_v1_fees` is active together with
+    /// `enable_tx_v1` (`FeatureSnapshot::accepts_tx_v1`, enforced by the bank,
+    /// sigverify and RPC), so whatever order the gates are activated in there
+    /// is no window in which v1 transactions execute but are priced from
     /// compute-budget instructions (a v1 transaction could otherwise run with
     /// a 1,400,000-CU configured limit and pay for 0 CU). The ML-DSA gates
     /// (`enable_mldsa_fee_model`, `enable_mldsa_precompile`) also switch them
@@ -1506,9 +1509,10 @@ mod tests {
     }
     /// v1 fee rules: a `SetComputeUnitLimit` instruction inside a v1 message
     /// only sets the fee while `enable_x1_tx_v1_fees` and both ML-DSA gates
-    /// are off (a cluster where v1 transactions cannot execute, see
-    /// docs/mldsa/rollout.md). Under `enable_x1_tx_v1_fees` alone the v1
-    /// rules apply.
+    /// are off. That pricing is unreachable on a node: v1 transactions are
+    /// rejected unless `enable_x1_tx_v1_fees` is active
+    /// (`FeatureSnapshot::accepts_tx_v1`, tested in the runtime, sigverify and
+    /// RPC). Under `enable_x1_tx_v1_fees` alone the v1 rules apply.
     #[test]
     fn test_v1_fee_rules_gates() {
         let payer = Pubkey::new_unique();
@@ -1578,7 +1582,7 @@ mod tests {
     }
 
     /// The v1 fee rules follow `enable_x1_tx_v1_fees` (or an ML-DSA fee gate),
-    /// not `enable_tx_v1`, which keeps its upstream meaning.
+    /// not `enable_tx_v1` (with `enable_tx_v1` alone v1 is not accepted).
     #[test]
     fn test_v1_fee_rules_follow_x1_gate_not_enable_tx_v1() {
         let features = |active: &[Pubkey]| {

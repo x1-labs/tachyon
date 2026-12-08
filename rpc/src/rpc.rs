@@ -4409,16 +4409,18 @@ const fn max_base64_len(n: usize) -> usize {
 }
 
 /// Largest serialized transaction or message `bank` can accept: 8192 bytes
-/// with `enable_tx_v1_8k`, 4096 with `enable_tx_v1`, else `PACKET_DATA_SIZE`.
+/// with `enable_tx_v1_8k`, 4096 while v1 is accepted (X1: `enable_tx_v1` and
+/// `enable_x1_tx_v1_fees`, `FeatureSnapshot::accepts_tx_v1`), else
+/// `PACKET_DATA_SIZE`.
 ///
 /// Used to bound the encoded payload *before* decoding it: base58 decoding is
 /// quadratic in the input length and happens before the payload's version is
 /// known, so the larger v1 bounds only apply where the bank can accept a v1
-/// transaction of that size. With `enable_tx_v1` inactive the guard is the
+/// transaction of that size. While v1 is not accepted the guard is the
 /// historical 1,683 base58 / 1,644 base64 characters.
 fn max_raw_size_for_bank(bank: &Bank) -> usize {
     let feature_set = bank.feature_set.snapshot();
-    if feature_set.enable_tx_v1 {
+    if feature_set.accepts_tx_v1() {
         agave_feature_set::max_transaction_size(true, feature_set.enable_tx_v1_8k)
     } else {
         PACKET_DATA_SIZE
@@ -9289,16 +9291,21 @@ pub mod tests {
         }
 
         let GenesisConfigInfo { genesis_config, .. } = create_genesis_config(1);
-        for (enable_tx_v1, enable_tx_v1_8k, expected) in [
-            (false, false, PACKET_DATA_SIZE),
-            (false, true, PACKET_DATA_SIZE),
-            (true, false, 4096),
-            (true, true, 8192),
+        // (enable_tx_v1, enable_tx_v1_8k, enable_x1_tx_v1_fees, expected)
+        for (enable_tx_v1, enable_tx_v1_8k, x1_fees, expected) in [
+            (false, false, true, PACKET_DATA_SIZE),
+            (false, true, true, PACKET_DATA_SIZE),
+            (true, false, true, 4096),
+            (true, true, true, 8192),
+            // X1: v1 is not accepted without the v1 fee gate.
+            (true, true, false, PACKET_DATA_SIZE),
+            (true, false, false, PACKET_DATA_SIZE),
         ] {
             let mut bank = Bank::new_for_tests(&genesis_config);
             for (active, id) in [
                 (enable_tx_v1, agave_feature_set::enable_tx_v1::id()),
                 (enable_tx_v1_8k, agave_feature_set::enable_tx_v1_8k::id()),
+                (x1_fees, agave_feature_set::enable_x1_tx_v1_fees::id()),
             ] {
                 if active {
                     bank.activate_feature(&id);

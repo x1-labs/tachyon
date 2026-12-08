@@ -91,8 +91,23 @@ pub struct FeatureSnapshot {
     pub define_ltds_fee_only_semantics: bool,
     pub validate_chained_block_id_2: bool,
     pub loaderv3_programdata_size_floor: bool,
+    pub enable_x1_tx_v1_fees: bool,
     pub enable_mldsa_verify_syscall: bool,
     pub enable_mldsa_87: bool,
+}
+
+impl FeatureSnapshot {
+    /// X1: whether v1 (SIMD-0385) transactions are accepted at all: only with
+    /// both `enable_tx_v1` and `enable_x1_tx_v1_fees` active. Without the X1
+    /// v1 fee rules a v1 message would be priced from its compute-budget
+    /// instructions while it executes with its `TransactionConfig` limit
+    /// (underpriced), so the fee-gate ordering is enforced here rather than
+    /// only in the activation docs. Every v1 acceptance check (bank
+    /// `verify_transaction`, `check_transactions`, sigverify, RPC) uses this;
+    /// the v1 block byte budget follows `enable_tx_v1` alone.
+    pub fn accepts_tx_v1(&self) -> bool {
+        self.enable_tx_v1 && self.enable_x1_tx_v1_fees
+    }
 }
 
 impl From<&AHashMap<Pubkey, u64>> for FeatureSnapshot {
@@ -212,6 +227,7 @@ impl From<&AHashMap<Pubkey, u64>> for FeatureSnapshot {
             define_ltds_fee_only_semantics: is_active(&define_ltds_fee_only_semantics::ID),
             validate_chained_block_id_2: is_active(&validate_chained_block_id_2::ID),
             loaderv3_programdata_size_floor: is_active(&loaderv3_programdata_size_floor::ID),
+            enable_x1_tx_v1_fees: is_active(&enable_x1_tx_v1_fees::ID),
             enable_mldsa_verify_syscall: is_active(&enable_mldsa_verify_syscall::ID),
             enable_mldsa_87: is_active(&enable_mldsa_87::ID),
         }
@@ -1705,6 +1721,10 @@ pub mod relax_post_exec_min_balance_check {
     // solana DEJmsCntuYqbXtL5z5TxbaxJXFUJAFjf7TqWSF7YWjQg
 }
 
+/// SIMD-0385 transaction v1. X1: v1 transactions are accepted only while
+/// `enable_x1_tx_v1_fees` is active as well ([`FeatureSnapshot::accepts_tx_v1`]),
+/// and this gate also turns on the v1 block byte budget
+/// (`MAX_BLOCK_TX_BYTES`, see `solana_cost_model::block_cost_limits`).
 pub mod enable_tx_v1 {
     solana_pubkey::declare_id!("4uvXM3get2DpA9KpNCXuLWvE5GAu87YYdR12mwQMQYHv");
     // solana txv1hPU76QFBVeq3942jJ65e9Em2xbdbCJrzX8sM4U4
@@ -1739,8 +1759,8 @@ pub mod enable_tx_v1_8k {
 /// * v1 with `enable_tx_v1_8k` active: [`enable_tx_v1_8k::MAX_TRANSACTION_SIZE`]
 ///   (8192 bytes)
 ///
-/// Whether v1 is accepted at all (`enable_tx_v1`) is checked separately by the
-/// callers; this only answers the size question.
+/// Whether v1 is accepted at all ([`FeatureSnapshot::accepts_tx_v1`]) is
+/// checked separately by the callers; this only answers the size question.
 pub const fn max_transaction_size(is_v1: bool, enable_tx_v1_8k: bool) -> usize {
     if !is_v1 {
         LEGACY_MAX_TRANSACTION_SIZE
@@ -1797,8 +1817,11 @@ pub mod enable_x1_tx_v1_fees {
     //! (`solana_fee::FeeFeatures::v1_fee_rules`): the configured
     //! `TransactionConfig` compute-unit limit replaces the assumed 200,000 CU
     //! per non-builtin instruction, compute-budget instructions inside a v1
-    //! message are ignored, and the minimum base fee applies. Must be
-    //! activated no later than `enable_tx_v1`: see `docs/mldsa/rollout.md`.
+    //! message are ignored, and the minimum base fee applies. v1
+    //! transactions are rejected (`UnsupportedVersion`) unless this gate is
+    //! active together with `enable_tx_v1` (`FeatureSnapshot::accepts_tx_v1`),
+    //! so the order of the two activations cannot leave v1 underpriced; see
+    //! `docs/mldsa/rollout.md`.
     //!
     //! Feature key held by the X1 dev team (keypair kept off-repo).
     solana_pubkey::declare_id!("8oRe69f7enbEmxG4ZsKE2gSPTAK88sH7QryPARjSQQLZ");
@@ -3040,6 +3063,23 @@ pub static FULL_INFLATION_FEATURE_PAIRS: LazyLock<AHashSet<FullInflationFeatureP
 #[cfg(test)]
 mod test {
     use super::*;
+
+    /// X1: v1 is accepted only with `enable_tx_v1` and `enable_x1_tx_v1_fees`.
+    #[test]
+    fn test_accepts_tx_v1() {
+        for (tx_v1, x1_fees) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut feature_set = FeatureSet::default();
+            if tx_v1 {
+                feature_set.activate(&enable_tx_v1::id(), 0);
+            }
+            if x1_fees {
+                feature_set.activate(&enable_x1_tx_v1_fees::id(), 0);
+            }
+            assert_eq!(feature_set.snapshot().enable_tx_v1, tx_v1);
+            assert_eq!(feature_set.snapshot().enable_x1_tx_v1_fees, x1_fees);
+            assert_eq!(feature_set.snapshot().accepts_tx_v1(), tx_v1 && x1_fees);
+        }
+    }
 
     #[test]
     fn test_max_transaction_size() {
