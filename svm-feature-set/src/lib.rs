@@ -56,6 +56,7 @@ pub struct SVMFeatureSet {
     pub loaderv3_programdata_size_floor: bool,
     pub enable_mldsa_verify_syscall: bool,
     pub enable_mldsa_87: bool,
+    pub enable_mldsa_identity_anchor: bool,
 }
 
 impl SVMFeatureSet {
@@ -116,6 +117,7 @@ impl SVMFeatureSet {
             loaderv3_programdata_size_floor: true,
             enable_mldsa_verify_syscall: true,
             enable_mldsa_87: true,
+            enable_mldsa_identity_anchor: true,
         }
     }
 }

@@ -94,6 +94,7 @@ pub struct FeatureSnapshot {
     pub enable_x1_tx_v1_fees: bool,
     pub enable_mldsa_verify_syscall: bool,
     pub enable_mldsa_87: bool,
+    pub enable_mldsa_identity_anchor: bool,
 }
 
 impl FeatureSnapshot {
@@ -230,6 +231,7 @@ impl From<&AHashMap<Pubkey, u64>> for FeatureSnapshot {
             enable_x1_tx_v1_fees: is_active(&enable_x1_tx_v1_fees::ID),
             enable_mldsa_verify_syscall: is_active(&enable_mldsa_verify_syscall::ID),
             enable_mldsa_87: is_active(&enable_mldsa_87::ID),
+            enable_mldsa_identity_anchor: is_active(&enable_mldsa_identity_anchor::ID),
         }
     }
 }
@@ -399,6 +401,7 @@ impl FeatureSet {
             loaderv3_programdata_size_floor: snapshot.loaderv3_programdata_size_floor,
             enable_mldsa_verify_syscall: snapshot.enable_mldsa_verify_syscall,
             enable_mldsa_87: snapshot.enable_mldsa_87,
+            enable_mldsa_identity_anchor: snapshot.enable_mldsa_identity_anchor,
         }
     }
 }
@@ -1917,6 +1920,40 @@ pub mod enable_mldsa_identity_binding {
     solana_pubkey::declare_id!("D1MQRyXT4hVcR5JVRU5cuGQMrY4t9XQ1TNySEH8QJpdz");
 }
 
+pub mod enable_mldsa_identity_anchor {
+    //! X1: the durable anchor of a validator's ML-DSA identity key in its
+    //! vote account. A new vote-program instruction
+    //! (`x1_mldsa_program::identity_anchor`) stores a commitment to the
+    //! ML-DSA identity key (SHA-256 of a domain tag, the level, the public
+    //! key, the node identity and the vote account) in the last 128 bytes of
+    //! the vote account, which VoteStateV4 serialization never reaches. It
+    //! needs the node identity as a transaction signer and an ML-DSA
+    //! signature (an ML-DSA precompile instruction in the same transaction)
+    //! by the new key (first set) or by the anchored key (rotation). Before
+    //! activation the instruction fails exactly like an unknown vote
+    //! instruction (`InvalidInstructionData`) and nothing reads or writes the
+    //! record. See `docs/mldsa/IDENTITY-KEYS.md`.
+    //!
+    //! Feature key held by the X1 dev team (keypair kept off-repo).
+    solana_pubkey::declare_id!("HpAdT1iXhao5v6XRhDAbFbTcAETmNzw7Mx64552rFpZj");
+}
+
+pub mod enable_mldsa_slot_signatures {
+    //! X1: per-slot ML-DSA signatures carried in a trailing signature FEC
+    //! set. Once active, a leader started with `--mldsa-identity` ends every
+    //! slot with one extra FEC set (after the FEC set holding the final tick)
+    //! that carries its ML-DSA signature over the merkle root of the
+    //! preceding FEC set, and replay marks a slot dead if the leader has an
+    //! identity anchor (`enable_mldsa_identity_anchor`) and the slot lacks a
+    //! valid signature by the anchored key, or if a signature is present and
+    //! invalid. Before activation no such FEC set is produced and a slot
+    //! carrying one is rejected as before (empty entry batch). See
+    //! `docs/mldsa/IDENTITY-KEYS.md`.
+    //!
+    //! Feature key held by the X1 dev team (keypair kept off-repo).
+    solana_pubkey::declare_id!("36uSbzAU1zyGFgWkkUSeoKo1QcDsfLJfyDmgSZmCBm5u");
+}
+
 pub static FEATURE_NAMES: LazyLock<AHashMap<Pubkey, &'static str>> = LazyLock::new(|| {
     [
         (secp256k1_program_enabled::id(), "secp256k1 program"),
@@ -3045,6 +3082,14 @@ pub static FEATURE_NAMES: LazyLock<AHashMap<Pubkey, &'static str>> = LazyLock::n
         (
             enable_mldsa_identity_binding::id(),
             "X1: ML-DSA validator identity bindings in gossip",
+        ),
+        (
+            enable_mldsa_identity_anchor::id(),
+            "X1: ML-DSA identity key commitment in the vote account (identity anchor)",
+        ),
+        (
+            enable_mldsa_slot_signatures::id(),
+            "X1: per-slot ML-DSA leader signatures in a trailing FEC set, checked in replay",
         ),
     ]
     .iter()
