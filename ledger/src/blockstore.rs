@@ -4605,36 +4605,42 @@ impl Blockstore {
         if let (true, true, Some((last, rest))) =
             (accept_slot_signature, slot_meta.is_full(), final_range)
         {
+            // Deshred the final range once: it is either the record or the
+            // slot's last entry batch.
+            let mut entries =
+                self.get_slot_entries_in_block(slot, &rest.to_vec(), Some(slot_meta))?;
             let payload = self
                 .get_slot_data_in_block(slot, &vec![last.clone()], Some(slot_meta), |payload| {
                     Ok(vec![payload])
                 })?
-                .pop()
-                .filter(|payload| shred::mldsa_slot_root::is_slot_signature_payload(payload));
-            if let Some(payload) = payload {
-                let entries =
-                    self.get_slot_entries_in_block(slot, &rest.to_vec(), Some(slot_meta))?;
-                return Ok((entries, Some(payload)));
-            }
+                .pop();
+            return match payload {
+                Some(payload) if shred::mldsa_slot_root::is_slot_signature_payload(&payload) => {
+                    Ok((entries, Some(payload)))
+                }
+                Some(payload) => {
+                    entries.extend(Self::deserialize_entry_batch(slot, &payload)?);
+                    Ok((entries, None))
+                }
+                None => Ok((entries, None)),
+            };
         }
         let entries = self.get_slot_entries_in_block(slot, completed_ranges, Some(slot_meta))?;
         Ok((entries, None))
     }
 
-    /// X1: the chained merkle root of the slot's last data shred, i.e. the
-    /// merkle root of the FEC set before the final one (`Ok(None)` if the
-    /// slot is not complete). For a slot ending with an ML-DSA slot
-    /// signature FEC set, this is the root the leader signed.
-    pub fn get_last_shred_chained_merkle_root(&self, slot: Slot) -> Result<Option<Hash>> {
-        let Some(last_index) = self.meta(slot)?.and_then(|meta| meta.last_index) else {
-            return Ok(None);
-        };
-        let shred_bytes = self
-            .get_data_shred(slot, last_index)?
-            .ok_or(BlockstoreError::MissingShred(slot, last_index))?;
-        shred::layout::get_chained_merkle_root(&shred_bytes)
-            .map(Option::Some)
-            .ok_or(BlockstoreError::LegacyShred(slot, last_index))
+    fn deserialize_entry_batch(slot: Slot, payload: &[u8]) -> Result<Vec<Entry>> {
+        <WincodeVec<Entry, MaxDataShredsLen>>::deserialize(payload)
+            .map_err(|e| {
+                BlockstoreError::InvalidShredData(format!("could not reconstruct entries: {e}"))
+            })
+            .and_then(|entries| {
+                if entries.is_empty() {
+                    Err(BlockstoreError::EmptyEntryBatch(slot))
+                } else {
+                    Ok(entries)
+                }
+            })
     }
 
     /// Returns the components vector for the slot starting with `shred_start_index`, the number of
@@ -4854,27 +4860,26 @@ impl Blockstore {
         slot_meta: Option<&SlotMeta>,
     ) -> Result<Vec<Entry>> {
         self.get_slot_data_in_block(slot, completed_ranges, slot_meta, |payload| {
-            <WincodeVec<Entry, MaxDataShredsLen>>::deserialize(&payload)
-                .map_err(|e| {
-                    BlockstoreError::InvalidShredData(format!("could not reconstruct entries: {e}"))
-                })
-                .and_then(|entries| {
-                    if entries.is_empty() {
-                        Err(BlockstoreError::EmptyEntryBatch(slot))
-                    } else {
-                        Ok(entries)
-                    }
-                })
+            Self::deserialize_entry_batch(slot, &payload)
         })
     }
 
+    /// The entries of one completed data range. X1: a range holding an
+    /// ML-DSA slot signature record (`enable_mldsa_slot_signatures`) has no
+    /// entries (an empty list, not an error: its 8 zero bytes are an empty
+    /// entry batch, which no valid entry range can be).
     pub fn get_entries_in_data_block(
         &self,
         slot: Slot,
         range: Range<u32>,
         slot_meta: Option<&SlotMeta>,
     ) -> Result<Vec<Entry>> {
-        self.get_slot_entries_in_block(slot, &vec![range], slot_meta)
+        self.get_slot_data_in_block(slot, &vec![range], slot_meta, |payload| {
+            if shred::mldsa_slot_root::is_slot_signature_payload(&payload) {
+                return Ok(vec![]);
+            }
+            Self::deserialize_entry_batch(slot, &payload)
+        })
     }
 
     /// Returns a mapping from each elements of `slots` to a list of the

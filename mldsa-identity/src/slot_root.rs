@@ -3,8 +3,10 @@
 //! Merkle shreds already carry an Ed25519 signature of the leader over each
 //! FEC set's merkle root, and every FEC set carries the merkle root of the
 //! previous one (the chained merkle root). The merkle root of a slot's last
-//! FEC set therefore commits to every shred of the slot. The leader signs
-//! that one root with its ML-DSA identity key:
+//! entry FEC set therefore commits to every shred of the slot, provided the
+//! verifier checks the chain itself (replay does:
+//! `solana_ledger::shred::mldsa_slot_root::signed_slot_root`). The leader
+//! signs that one root with its ML-DSA identity key:
 //!
 //! ```text
 //! payload   = version:u8 (=1) || slot:u64 LE || leader:[u8;32] || merkle_root:[u8;32]

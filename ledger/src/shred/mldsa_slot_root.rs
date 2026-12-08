@@ -31,6 +31,19 @@
 //! `x1-mldsa-slot-root-v1`. Replay checks it against the vote account's
 //! identity anchor (`x1_mldsa_program::identity_anchor`), which is on-chain
 //! and therefore the same on every node.
+//!
+//! # What binds the signature to the block
+//!
+//! Replay does not take the signed root from the trailing set's chained
+//! merkle root field (that field is covered by the Ed25519 shred signature
+//! only). It recomputes the root from the slot's own data shreds
+//! ([`signed_slot_root`]): every FEC set from 0 to the trailing set must
+//! chain to the merkle root of the FEC set before it, the trailing set must
+//! hold the record and nothing else, and the root of the FEC set before it
+//! (the last entry FEC set) is the root the signature must cover. Each
+//! shred's merkle proof ties it to its FEC set's root and each root commits
+//! to the root before it (SHA-256), so a verified signature covers every
+//! entry of the slot. The shreds' Ed25519 signatures play no part.
 
 use {
     crate::shred::Shred,
@@ -62,6 +75,10 @@ pub enum SlotRootError {
     BrokenChain(u32),
     #[error("the last-in-slot shred is not in the last FEC set")]
     LastShredNotLast,
+    #[error("no entry FEC set before the trailing FEC set")]
+    NoEntryFecSet,
+    #[error("the trailing FEC set does not hold exactly the slot signature record")]
+    TrailingSetNotRecordOnly,
     #[error(
         "signature is for slot {sig_slot} root {sig_root}, shreds give slot {slot} root {root}"
     )]
@@ -115,6 +132,11 @@ pub fn slot_signing_root(shreds: &[Shred]) -> Result<(Slot, Hash), SlotRootError
 /// and the last root. (FEC set 0 chains to the parent slot's last root,
 /// which is not checked here.)
 pub fn verify_slot_chain(shreds: &[Shred]) -> Result<(Slot, Hash), SlotRootError> {
+    let (slot, sets, last) = checked_chain(shreds)?;
+    Ok((slot, sets[&last].0))
+}
+
+fn checked_chain(shreds: &[Shred]) -> Result<(Slot, FecSets, u32), SlotRootError> {
     let (slot, sets, last) = fec_sets(shreds)?;
     let last = last.ok_or(SlotRootError::NoLastShred)?;
     let (&first, _) = sets.first_key_value().ok_or(SlotRootError::Empty)?;
@@ -134,7 +156,39 @@ pub fn verify_slot_chain(shreds: &[Shred]) -> Result<(Slot, Hash), SlotRootError
         }
         prev_root = Some(root);
     }
-    Ok((slot, sets[&last].0))
+    Ok((slot, sets, last))
+}
+
+/// Replay side: the root an ML-DSA slot signature must cover, computed from
+/// the full slot's own data shreds: the FEC sets form one chain from FEC set
+/// 0 to the trailing (last-in-slot) set ([`verify_slot_chain`]), the
+/// trailing set holds exactly one data range (the record: the FEC set before
+/// it ends a data range, and the trailing set's only data-complete shred is
+/// its last-in-slot one), and the result is the merkle root of the FEC set
+/// before the trailing set, the slot's last entry FEC set.
+pub fn signed_slot_root(shreds: &[Shred]) -> Result<(Slot, Hash), SlotRootError> {
+    let (slot, sets, last) = checked_chain(shreds)?;
+    let (&entry_set, &(entry_root, _)) = sets
+        .range(..last)
+        .next_back()
+        .ok_or(SlotRootError::NoEntryFecSet)?;
+    // The data shreds of the trailing set and of the last entry set.
+    let data_complete_in = |fec_set_index: u32| {
+        shreds
+            .iter()
+            .filter(move |s| s.is_data() && s.fec_set_index() == fec_set_index)
+    };
+    let entry_set_ends_range = data_complete_in(entry_set)
+        .max_by_key(|s| s.index())
+        .is_some_and(|s| s.data_complete());
+    let trailing_ranges = data_complete_in(last)
+        .filter(|s| s.data_complete() || s.last_in_slot())
+        .map(|s| (s.data_complete(), s.last_in_slot()))
+        .collect::<Vec<_>>();
+    if !entry_set_ends_range || trailing_ranges != [(true, true)] {
+        return Err(SlotRootError::TrailingSetNotRecordOnly);
+    }
+    Ok((slot, entry_root))
 }
 
 /// Leader side: sign the slot's last merkle root with the ML-DSA identity
@@ -382,6 +436,7 @@ mod tests {
     use {
         super::*,
         crate::shred::{ProcessShredsStats, ReedSolomonCache, Shredder},
+        assert_matches::assert_matches,
         solana_entry::entry::Entry,
         solana_keypair::Keypair,
         solana_signer::Signer,
@@ -689,6 +744,198 @@ mod tests {
         let mut marker = vec![0u8; 8];
         marker.extend_from_slice(&1u16.to_le_bytes());
         assert!(!is_slot_signature_payload(&marker));
+    }
+
+    /// Entry FEC sets from `batches` (each a list of entries, shredded in
+    /// one call, chained; `break_at` gives batch `i` a made-up chained
+    /// root), then the trailing signature set over the last entry root.
+    /// Returns (shreds, last entry root).
+    fn make_chain(
+        leader: &Keypair,
+        key: &MlDsaIdentityKeypair,
+        slot: Slot,
+        batches: &[Vec<Entry>],
+        break_at: Option<usize>,
+    ) -> (Vec<Shred>, Hash) {
+        let shredder = Shredder::new(slot, slot - 1, 0, 42).unwrap();
+        let cache = ReedSolomonCache::default();
+        let mut root = Hash::new_from_array([0xcc; 32]);
+        let (mut next_data, mut next_code) = (0, 0);
+        let mut shreds = vec![];
+        for (i, entries) in batches.iter().enumerate() {
+            let chained = if break_at == Some(i) {
+                Hash::new_from_array([0xab; 32])
+            } else {
+                root
+            };
+            let (data, code) = shredder.entries_to_merkle_shreds_for_tests(
+                leader,
+                entries,
+                false,
+                chained,
+                next_data,
+                next_code,
+                &cache,
+                &mut ProcessShredsStats::default(),
+            );
+            root = data.last().unwrap().merkle_root().unwrap();
+            next_data = data.last().unwrap().index() + 1;
+            next_code = code.last().unwrap().index() + 1;
+            shreds.extend(data.into_iter().chain(code));
+        }
+        let record = SlotSignatureRecord::sign(key, leader.pubkey(), slot, root, Pubkey::default());
+        shreds.extend(
+            shredder
+                .make_shreds_from_data_slice(
+                    leader,
+                    &record.encode(),
+                    true,
+                    root,
+                    next_data,
+                    next_code,
+                    &cache,
+                    &mut ProcessShredsStats::default(),
+                )
+                .unwrap(),
+        );
+        (shreds, root)
+    }
+
+    fn ticks(n: usize, seed: u8) -> Vec<Entry> {
+        (0..n)
+            .map(|_| Entry::new(&Hash::new_from_array([seed; 32]), 1, vec![]))
+            .collect()
+    }
+
+    /// Entries large enough for one shredder call to need several FEC sets.
+    fn big_batch() -> Vec<Entry> {
+        (0..400)
+            .map(|_| {
+                let tx = system_transaction::transfer(
+                    &Keypair::new(),
+                    &Pubkey::new_unique(),
+                    1,
+                    Hash::default(),
+                );
+                Entry::new(&Hash::default(), 1, vec![tx])
+            })
+            .collect()
+    }
+
+    /// F-1: the root replay checks the signature over is computed from the
+    /// slot's own shreds: a chain from FEC set 0 to the trailing set, which
+    /// must hold only the record; never the trailing set's claim.
+    #[test]
+    fn signed_slot_root_walks_the_chain() {
+        let (leader, key, _) = setup(Level::MlDsa44);
+        let slot = 11;
+        // One, three, and a multi-FEC-set batch: the last entry root.
+        for batches in [
+            vec![ticks(4, 1)],
+            vec![ticks(4, 1), ticks(4, 2), ticks(4, 3)],
+            vec![ticks(2, 1), big_batch()],
+        ] {
+            let (shreds, root) = make_chain(&leader, &key, slot, &batches, None);
+            assert_eq!(signed_slot_root(&shreds), Ok((slot, root)));
+            // Shred order does not matter.
+            let mut reversed = shreds.clone();
+            reversed.reverse();
+            assert_eq!(signed_slot_root(&reversed), Ok((slot, root)));
+        }
+        // A broken link in the middle (batch 1 chains to a made-up root).
+        let batches = vec![ticks(4, 1), ticks(4, 2), ticks(4, 3)];
+        let (shreds, _) = make_chain(&leader, &key, slot, &batches, Some(1));
+        assert_matches!(
+            signed_slot_root(&shreds),
+            Err(SlotRootError::BrokenChain(_))
+        );
+        // Block Y with the trailing set (record and claimed chained root) of
+        // block X for the same slot: the trailing set does not chain to Y.
+        let (x, _) = make_chain(&leader, &key, slot, &[ticks(4, 7)], None);
+        let (y, _) = make_chain(&leader, &key, slot, &[ticks(4, 8)], None);
+        let trailer_index = x.iter().find(|s| s.last_in_slot()).unwrap().fec_set_index();
+        let spliced: Vec<Shred> = y
+            .iter()
+            .filter(|s| s.fec_set_index() != trailer_index)
+            .chain(x.iter().filter(|s| s.fec_set_index() == trailer_index))
+            .cloned()
+            .collect();
+        assert_matches!(
+            signed_slot_root(&spliced),
+            Err(SlotRootError::BrokenChain(_))
+        );
+        // No entry set at all, or missing FEC set 0.
+        let trailer_only: Vec<Shred> = x
+            .iter()
+            .filter(|s| s.fec_set_index() == trailer_index)
+            .cloned()
+            .collect();
+        assert_matches!(
+            signed_slot_root(&trailer_only),
+            Err(SlotRootError::MissingFirstFecSet(_))
+        );
+        // The trailing set chained to an entry FEC set that does not end a
+        // data range (the first FEC set of a multi-set batch; the rest
+        // dropped): the record would not be the trailing set's only range.
+        let shredder = Shredder::new(slot, slot - 1, 0, 42).unwrap();
+        let cache = ReedSolomonCache::default();
+        let (data, code) = shredder.entries_to_merkle_shreds_for_tests(
+            &leader,
+            &big_batch(),
+            false,
+            Hash::new_from_array([0xcc; 32]),
+            0,
+            0,
+            &cache,
+            &mut ProcessShredsStats::default(),
+        );
+        let first: Vec<Shred> = data
+            .into_iter()
+            .chain(code)
+            .filter(|s| s.fec_set_index() == 0)
+            .collect();
+        assert!(
+            first
+                .iter()
+                .filter(|s| s.is_data())
+                .all(|s| !s.data_complete())
+        );
+        let root = first[0].merkle_root().unwrap();
+        let next_data = first
+            .iter()
+            .filter(|s| s.is_data())
+            .map(|s| s.index())
+            .max()
+            .unwrap()
+            + 1;
+        let next_code = first
+            .iter()
+            .filter(|s| s.is_code())
+            .map(|s| s.index())
+            .max()
+            .unwrap()
+            + 1;
+        let record =
+            SlotSignatureRecord::sign(&key, leader.pubkey(), slot, root, Pubkey::default());
+        let mut truncated = first;
+        truncated.extend(
+            shredder
+                .make_shreds_from_data_slice(
+                    &leader,
+                    &record.encode(),
+                    true,
+                    root,
+                    next_data,
+                    next_code,
+                    &cache,
+                    &mut ProcessShredsStats::default(),
+                )
+                .unwrap(),
+        );
+        assert_eq!(
+            signed_slot_root(&truncated),
+            Err(SlotRootError::TrailingSetNotRecordOnly)
+        );
     }
 
     #[test]

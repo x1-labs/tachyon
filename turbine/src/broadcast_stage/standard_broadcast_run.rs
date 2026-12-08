@@ -473,17 +473,25 @@ impl StandardBroadcastRun {
             )
             .unwrap();
         if let Some((key, vote_account)) = mldsa_slot_signer {
-            shreds.extend(
-                self.mldsa_slot_signature_shreds(
-                    keypair,
-                    &key,
-                    vote_account,
-                    *bank.leader_id(),
-                    reference_tick as u8,
-                    process_stats,
-                )
-                .unwrap(),
-            );
+            match self.mldsa_slot_signature_shreds(
+                keypair,
+                &key,
+                vote_account,
+                *bank.leader_id(),
+                reference_tick as u8,
+                process_stats,
+            ) {
+                Ok(signature_shreds) => shreds.extend(signature_shreds),
+                // The entries are already shredded without the last-in-slot
+                // flag: the slot cannot be finished any more (upstream
+                // panics when the entries themselves do not fit).
+                Err(err) => error!(
+                    "slot {}: the ML-DSA slot signature FEC set does not fit in the slot \
+                     ({err:?}); the slot ends without a last-in-slot shred and will not be \
+                     completed",
+                    self.slot
+                ),
+            }
         }
 
         let shreds = if maybe_send_header {
@@ -1118,10 +1126,12 @@ mod test {
         let leader = *bank0.leader_id();
         if with_key {
             let signature = signature.unwrap();
-            let root = blockstore
-                .get_last_shred_chained_merkle_root(0)
-                .unwrap()
-                .unwrap();
+            // The root replay computes from the shreds (chain walk, trailing
+            // set holding only the record): the broadcast output must pass it.
+            let (_, root) = solana_ledger::shred::mldsa_slot_root::signed_slot_root(
+                &blockstore.get_data_shreds_for_slot(0, 0).unwrap(),
+            )
+            .unwrap();
             let anchors = vec![(
                 vote,
                 87,
