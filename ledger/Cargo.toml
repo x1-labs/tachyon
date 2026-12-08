@@ -147,6 +147,7 @@ solana-vote = { path = "../vote", features = ["agave-unstable-api", "dev-context
 spl-generic-token = { workspace = true }
 spl-pod = { workspace = true }
 test-case = { workspace = true }
+x1-mldsa-account = { workspace = true, features = ["builder", "dev-context-only-utils"] }
 
 [[bench]]
 name = "blockstore"

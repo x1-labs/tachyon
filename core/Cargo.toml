@@ -211,6 +211,7 @@ solana-vote-program = { path = "../programs/vote", features = ["agave-unstable-a
 spl-memo-interface = { workspace = true }
 static_assertions = { workspace = true }
 test-case = { workspace = true }
+x1-mldsa-account = { workspace = true, features = ["builder", "dev-context-only-utils"] }
 
 [target.'cfg(not(any(target_env = "msvc", target_os = "freebsd")))'.dev-dependencies]
 jemallocator = { workspace = true }

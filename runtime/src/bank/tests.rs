@@ -13940,40 +13940,7 @@ fn resign_native_tx(
     key: &x1_mldsa_account::builder::MlDsaAccountKeypair,
     rnd: [u8; 32],
 ) -> VersionedTransaction {
-    use {
-        ml_dsa::{MlDsa44, MlDsa87, SigningKey},
-        x1_mldsa_account::{AUTH_HEADER_SIZE, SIGNING_CONTEXT, signature_slot, signing_payload},
-    };
-    let payload = signing_payload(&tx.message.serialize()).unwrap();
-    let ctx = SIGNING_CONTEXT;
-    let mp: [&[u8]; 4] = [&[0], &[ctx.len() as u8], ctx, &payload];
-    let seed = (*key.seed()).into();
-    let signature = if key.parameter_set() == 44 {
-        SigningKey::<MlDsa44>::from_seed(&seed)
-            .expanded_key()
-            .sign_internal(&mp, &rnd.into())
-            .encode()
-            .to_vec()
-    } else {
-        SigningKey::<MlDsa87>::from_seed(&seed)
-            .expanded_key()
-            .sign_internal(&mp, &rnd.into())
-            .encode()
-            .to_vec()
-    };
-    let mut tx = tx.clone();
-    let VersionedMessage::V1(message) = &mut tx.message else {
-        panic!("native ML-DSA transactions are v1");
-    };
-    let auth = message
-        .instructions
-        .iter_mut()
-        .find(|ix| message.account_keys[ix.program_id_index as usize] == x1_mldsa_account::id())
-        .unwrap();
-    let start = AUTH_HEADER_SIZE + 2 + key.public_key().len();
-    auth.data[start..start + signature.len()].copy_from_slice(&signature);
-    tx.signatures[0] = signature_slot(key.scheme(), &signature);
-    tx
+    x1_mldsa_account::builder::resign_hedged(tx, key, rnd)
 }
 
 /// Re-signing does not execute a transaction twice: a re-signed copy of a
@@ -14050,4 +14017,215 @@ fn test_mldsa_resigned_transaction_is_already_processed(level: u8) {
         vec![Ok(())]
     );
     assert_eq!(bank.get_balance(&destination), 3_000);
+}
+
+/// Bank with `enable_tx_v1` and (if `accounts_gate_on`) `enable_mldsa_accounts`
+/// active, one slot after genesis, for the same-batch re-sign tests.
+fn mldsa_resign_test_bank(accounts_gate_on: bool) -> (Arc<Bank>, Arc<RwLock<BankForks>>) {
+    let accounts_gate = feature_set::enable_mldsa_accounts::id();
+    let GenesisConfigInfo {
+        mut genesis_config, ..
+    } = create_genesis_config_with_leader(1_000_000_000_000, &solana_pubkey::new_rand(), 42);
+    genesis_config.fee_rate_governor = FeeRateGovernor::new(5000, 0);
+    crate::genesis_utils::deactivate_features(&mut genesis_config, &vec![accounts_gate]);
+    let mut bank = Bank::new_for_tests(&genesis_config);
+    bank.activate_feature(&feature_set::enable_tx_v1::id());
+    if accounts_gate_on {
+        bank.store_account(
+            &accounts_gate,
+            &feature::create_account(&Feature::default(), 42),
+        );
+    }
+    bank.compute_and_apply_new_feature_activations();
+    assert_eq!(bank.feature_set.is_active(&accounts_gate), accounts_gate_on);
+    let (bank, bank_forks) = bank.wrap_with_bank_forks_for_tests();
+    let bank = new_from_parent_with_fork_next_slot(bank, bank_forks.as_ref());
+    (bank, bank_forks)
+}
+
+/// An original and a re-signed copy of a native ML-DSA transaction in the
+/// SAME batch: only the first executes, the second is `AlreadyProcessed`
+/// (in-batch signing-payload check, `try_lock_accounts_with_results`). This
+/// is what replay computes when it runs the two one at a time (the unified
+/// scheduler's one-transaction batches, status-cache payload key), so the
+/// leader and replay agree. Before the in-batch check, a batch executed both
+/// copies (`[Ok, Ok]`, the transfer moved twice) and replay then rejected the
+/// leader's block.
+#[test_case(44; "mldsa_44")]
+#[test_case(87; "mldsa_87")]
+fn test_mldsa_resigned_copy_in_same_batch_is_already_processed(level: u8) {
+    use {
+        solana_runtime_transaction::transaction_meta::TransactionMeta,
+        x1_mldsa_account::builder::{MlDsaAccountKeypair, transfer},
+    };
+    let (bank, bank_forks) = mldsa_resign_test_bank(true);
+    let key = MlDsaAccountKeypair::from_seed_with_parameter_set(level, &[33u8; 32]).unwrap();
+    let destination = Pubkey::new_unique();
+    let fund = |bank: &Bank| {
+        bank.store_account(
+            &key.address(),
+            &AccountSharedData::new(10_000_000, 0, &system_program::id()),
+        )
+    };
+    fund(&bank);
+    let tx = transfer(&key, &destination, 1_000, bank.last_blockhash()).unwrap();
+    let resigned = resign_native_tx(&tx, &key, [9u8; 32]);
+    assert_ne!(resigned.message.hash(), tx.message.hash());
+
+    // 1. prepare_sanitized_batch: the lock result of the copy is AlreadyProcessed.
+    let rtxs: Vec<_> = [&tx, &resigned]
+        .into_iter()
+        .map(|t| {
+            bank.verify_transaction(t.clone(), TransactionVerificationMode::FullVerification)
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(
+        rtxs[0].mldsa_signing_payload_hash(),
+        rtxs[1].mldsa_signing_payload_hash()
+    );
+    {
+        let batch = bank.prepare_sanitized_batch(&rtxs);
+        assert_eq!(
+            batch.lock_results(),
+            &vec![Ok(()), Err(TransactionError::AlreadyProcessed)]
+        );
+    }
+    // Locks were released with the batch: the same batch in the other order
+    // keeps the first copy (whichever it is) and rejects the second.
+    {
+        let reversed = vec![rtxs[1].clone(), rtxs[0].clone()];
+        let batch = bank.prepare_sanitized_batch(&reversed);
+        assert_eq!(
+            batch.lock_results(),
+            &vec![Ok(()), Err(TransactionError::AlreadyProcessed)]
+        );
+    }
+
+    // 2. Entry path (banking-style, one batch): the transfer moves once.
+    let leader = *bank_forks.read().unwrap().root_bank().leader();
+    let entry_bank = Bank::new_from_parent_with_bank_forks(
+        bank_forks.as_ref(),
+        bank.parent().unwrap(),
+        leader,
+        bank.slot() + 1,
+    );
+    fund(&entry_bank);
+    assert_eq!(
+        entry_bank
+            .try_process_entry_transactions(vec![tx.clone(), resigned.clone()])
+            .unwrap(),
+        vec![Ok(()), Err(TransactionError::AlreadyProcessed)]
+    );
+    assert_eq!(entry_bank.get_balance(&destination), 1_000);
+
+    // 3. Replay-style (one transaction per batch) on a sibling bank: same
+    //    outcome and balance as the batch path.
+    let sibling = Bank::new_from_parent_with_bank_forks(
+        bank_forks.as_ref(),
+        bank.parent().unwrap(),
+        leader,
+        bank.slot() + 2,
+    );
+    fund(&sibling);
+    let mut per_tx = vec![];
+    for t in [tx.clone(), resigned.clone()] {
+        let rtx = sibling
+            .verify_transaction(t, TransactionVerificationMode::FullVerification)
+            .unwrap();
+        let batch = sibling.prepare_unlocked_batch_from_single_tx(&rtx);
+        let (commit, _) = sibling.load_execute_and_commit_transactions(
+            &batch,
+            ExecutionRecordingConfig::new_single_setting(false),
+            &mut ExecuteTimings::default(),
+            None,
+        );
+        per_tx.push(commit[0].as_ref().map(|_| ()).map_err(|e| e.clone()));
+    }
+    assert_eq!(
+        per_tx,
+        vec![Ok(()), Err(TransactionError::AlreadyProcessed)]
+    );
+    assert_eq!(sibling.get_balance(&destination), 1_000);
+
+    // 4. A child bank rejects a further copy through the status cache
+    //    (ancestors), and a status cache rebuilt from the root slot deltas
+    //    (what a snapshot stores) still has the payload key.
+    let payload_hash = rtxs[1].mldsa_signing_payload_hash().unwrap();
+    let child = Bank::new_from_parent_with_bank_forks(
+        bank_forks.as_ref(),
+        entry_bank.clone(),
+        leader,
+        entry_bank.slot() + 10,
+    );
+    let resigned2 = resign_native_tx(&tx, &key, [10u8; 32]);
+    assert_eq!(
+        child
+            .try_process_entry_transactions(vec![resigned2, resigned.clone()])
+            .unwrap(),
+        vec![
+            Err(TransactionError::AlreadyProcessed),
+            Err(TransactionError::AlreadyProcessed)
+        ]
+    );
+    assert_eq!(child.get_balance(&destination), 1_000);
+    entry_bank.squash();
+    let deltas = entry_bank.status_cache.read().unwrap().root_slot_deltas();
+    let mut rebuilt = BankStatusCache::default();
+    rebuilt.append(&deltas);
+    assert!(
+        rebuilt
+            .get_status(
+                payload_hash,
+                tx.message.recent_blockhash(),
+                &child.ancestors
+            )
+            .is_some()
+    );
+}
+
+/// With `enable_mldsa_accounts` off the in-batch check is the upstream one
+/// (message hash only): native ML-DSA transactions are invalid, so the
+/// payload key never applies, and ordinary transactions in one batch keep
+/// their upstream results (distinct ones lock normally, an exact duplicate is
+/// `AlreadyProcessed`).
+#[test]
+fn test_mldsa_in_batch_payload_check_gate_off() {
+    let (bank, _bank_forks) = mldsa_resign_test_bank(false);
+    let key = x1_mldsa_account::builder::MlDsaAccountKeypair::from_seed_44(&[33u8; 32]);
+    let tx = x1_mldsa_account::builder::transfer(
+        &key,
+        &Pubkey::new_unique(),
+        1_000,
+        bank.last_blockhash(),
+    )
+    .unwrap();
+    assert!(
+        bank.verify_transaction(tx, TransactionVerificationMode::FullVerification)
+            .is_err()
+    );
+
+    let payer = Keypair::new();
+    bank.store_account(
+        &payer.pubkey(),
+        &AccountSharedData::new(10_000_000, 0, &system_program::id()),
+    );
+    let t1 = RuntimeTransaction::from_transaction_for_tests(system_transaction::transfer(
+        &payer,
+        &Pubkey::new_unique(),
+        1,
+        bank.last_blockhash(),
+    ));
+    let t2 = RuntimeTransaction::from_transaction_for_tests(system_transaction::transfer(
+        &payer,
+        &Pubkey::new_unique(),
+        2,
+        bank.last_blockhash(),
+    ));
+    let txs = vec![t1.clone(), t2, t1];
+    let batch = bank.prepare_sanitized_batch(&txs);
+    assert_eq!(
+        batch.lock_results(),
+        &vec![Ok(()), Ok(()), Err(TransactionError::AlreadyProcessed)]
+    );
 }

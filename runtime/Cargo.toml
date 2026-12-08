@@ -211,7 +211,7 @@ solana-transaction-context = { path = "../transaction-context", features = ["aga
 solana-vote-program = { path = "../programs/vote", default-features = false, features = ["agave-unstable-api", "dev-context-only-utils"] }
 static_assertions = { workspace = true }
 test-case = { workspace = true }
-x1-mldsa-account = { workspace = true, features = ["builder"] }
+x1-mldsa-account = { workspace = true, features = ["builder", "dev-context-only-utils"] }
 
 [target.'cfg(not(any(target_env = "msvc", target_os = "freebsd")))'.dev-dependencies]
 jemallocator = { workspace = true }

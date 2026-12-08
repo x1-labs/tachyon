@@ -4377,6 +4377,56 @@ pub mod tests {
         assert_eq!(result, Err(TransactionError::AlreadyProcessed));
     }
 
+    /// X1 native ML-DSA accounts: an original and a re-signed copy (same
+    /// signing payload, new randomized ML-DSA signature, different message
+    /// hash) in ONE entry. Batch replay (no scheduler) fails the entry with
+    /// `AlreadyProcessed` at lock time, before executing anything, exactly as
+    /// for two identical transactions (`test_process_entries_2nd_entry_collision_with_self_and_error`
+    /// style): the block is not accepted. The unified scheduler (production
+    /// replay) also rejects it, see `unified-scheduler-pool`. Banking drops
+    /// the copy from its batch (same in-batch signing-payload check), so a
+    /// leader never records such an entry.
+    #[test_case::test_case(44; "mldsa_44")]
+    #[test_case::test_case(87; "mldsa_87")]
+    fn test_process_entries_mldsa_resigned_copy_in_same_entry(level: u8) {
+        use {
+            agave_feature_set as feature_set,
+            solana_entry::entry::next_versioned_entry,
+            solana_runtime::genesis_utils::activate_feature,
+            x1_mldsa_account::builder::{MlDsaAccountKeypair, resign_hedged, transfer},
+        };
+        agave_logger::setup();
+        let key = MlDsaAccountKeypair::from_seed_with_parameter_set(level, &[33u8; 32]).unwrap();
+        let destination = solana_pubkey::new_rand();
+        let GenesisConfigInfo {
+            mut genesis_config, ..
+        } = create_genesis_config(1_000_000);
+        for gate in [
+            feature_set::enable_tx_v1::id(),
+            feature_set::enable_tx_v1_8k::id(),
+            feature_set::enable_x1_tx_v1_fees::id(),
+            feature_set::enable_mldsa_accounts::id(),
+            feature_set::enable_mldsa_87::id(),
+        ] {
+            activate_feature(&mut genesis_config, gate);
+        }
+        genesis_config.accounts.insert(
+            key.address(),
+            solana_account::Account::new(10_000_000, 0, &solana_system_interface::program::id()),
+        );
+        let (bank, _bank_forks) = Bank::new_with_bank_forks_for_tests(&genesis_config);
+        assert!(bank.mldsa_account_features().enable_mldsa_accounts);
+
+        let tx = transfer(&key, &destination, 1_000, bank.last_blockhash()).unwrap();
+        let resigned = resign_hedged(&tx, &key, [9u8; 32]);
+        assert_ne!(resigned.message.hash(), tx.message.hash());
+        let entry = next_versioned_entry(&bank.last_blockhash(), 1, vec![tx, resigned]);
+
+        let result = process_entries_for_tests_without_scheduler(&bank, vec![entry]);
+        assert_eq!(result, Err(TransactionError::AlreadyProcessed));
+        assert_eq!(bank.get_balance(&destination), 0);
+    }
+
     #[test]
     fn test_process_entries_2_entries_par() {
         let GenesisConfigInfo {

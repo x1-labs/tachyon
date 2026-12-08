@@ -1883,6 +1883,105 @@ mod tests {
         }
     }
 
+    /// X1 native ML-DSA accounts: an original and a re-signed copy (same
+    /// signing payload, new randomized ML-DSA signature, different message
+    /// hash) in ONE banking batch. Only the first executes and is recorded;
+    /// the copy is `AlreadyProcessed` (not retryable), the same outcome replay
+    /// computes when it runs the two one at a time. Otherwise the leader would
+    /// record both and every replaying validator would mark its block dead.
+    #[test_case(44; "mldsa_44")]
+    #[test_case(87; "mldsa_87")]
+    fn test_bank_process_and_record_transactions_mldsa_resigned_copy(level: u8) {
+        use {
+            agave_feature_set as feature_set,
+            solana_account::ReadableAccount,
+            solana_runtime::genesis_utils::activate_feature,
+            solana_transaction::TransactionVerificationMode,
+            x1_mldsa_account::builder::{MlDsaAccountKeypair, resign_hedged, transfer},
+        };
+        agave_logger::setup();
+        let key = MlDsaAccountKeypair::from_seed_with_parameter_set(level, &[33u8; 32]).unwrap();
+        let destination = Pubkey::new_unique();
+        let GenesisConfigInfo {
+            mut genesis_config, ..
+        } = create_genesis_config_with_leader(
+            10_000,
+            &Pubkey::new_unique(),
+            bootstrap_validator_stake_lamports(),
+        );
+        for gate in [
+            feature_set::enable_tx_v1::id(),
+            feature_set::enable_tx_v1_8k::id(),
+            feature_set::enable_x1_tx_v1_fees::id(),
+            feature_set::enable_mldsa_accounts::id(),
+            feature_set::enable_mldsa_87::id(),
+        ] {
+            activate_feature(&mut genesis_config, gate);
+        }
+        genesis_config.accounts.insert(
+            key.address(),
+            solana_account::Account::new(10_000_000, 0, &system_program::id()),
+        );
+        let bank = Bank::new_for_tests(&genesis_config);
+        assert!(bank.mldsa_account_features().enable_mldsa_accounts);
+        let (bank, _bank_forks) = bank.wrap_with_bank_forks_for_tests();
+        let (record_sender, mut record_receiver) = record_channels(false);
+        let recorder = TransactionRecorder::new(record_sender);
+        record_receiver.restart(bank.bank_id());
+        let (replay_vote_sender, _replay_vote_receiver) = unbounded();
+        let consumer = Consumer::new(
+            Committer::new(None, replay_vote_sender, None),
+            recorder,
+            None,
+        );
+
+        let tx = transfer(&key, &destination, 1_000, bank.last_blockhash()).unwrap();
+        let resigned = resign_hedged(&tx, &key, [9u8; 32]);
+        assert_ne!(resigned.message.hash(), tx.message.hash());
+        let transactions: Vec<_> = [tx, resigned]
+            .into_iter()
+            .map(|t| {
+                bank.verify_transaction(t, TransactionVerificationMode::FullVerification)
+                    .unwrap()
+            })
+            .collect();
+
+        let output = consumer.process_and_record_transactions(&bank, &transactions);
+        let ExecuteAndCommitTransactionsOutput {
+            transaction_counts,
+            retryable_transaction_indexes,
+            commit_transactions_result,
+            ..
+        } = output.execute_and_commit_transactions_output;
+        assert_eq!(
+            transaction_counts,
+            LeaderProcessedTransactionCounts {
+                attempted_processing_count: 2,
+                processed_count: 1,
+                processed_with_successful_result_count: 1,
+            }
+        );
+        assert_eq!(retryable_transaction_indexes, Vec::<RetryableIndex>::new());
+        assert_eq!(
+            commit_transactions_result.unwrap()[1],
+            CommitTransactionDetails::NotCommitted(TransactionError::AlreadyProcessed)
+        );
+        assert_eq!(
+            bank.get_account(&destination).map(|a| a.lamports()),
+            Some(1_000)
+        );
+
+        // Only the first copy is in the recorded entry.
+        record_receiver.shutdown();
+        let record = record_receiver.drain().next().unwrap();
+        assert_eq!(record.transaction_batches.len(), 1);
+        assert_eq!(record.transaction_batches[0].len(), 1);
+        assert_eq!(
+            record.transaction_batches[0][0].signatures[0],
+            *transactions[0].signature()
+        );
+    }
+
     #[test]
     fn test_process_transactions_instruction_error() {
         agave_logger::setup();

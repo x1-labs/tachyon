@@ -2723,6 +2723,60 @@ mod tests {
         assert_eq!(bank.transaction_count(), 1);
     }
 
+    /// X1 native ML-DSA accounts: an original and a re-signed copy (same
+    /// signing payload, new randomized ML-DSA signature, different message
+    /// hash) of one transfer, scheduled for replay as tasks 0 and 1. The
+    /// unified scheduler commits the first before running the second, which
+    /// then fails with `AlreadyProcessed` (status-cache signing-payload key):
+    /// the block is not accepted and the transfer moves once. Banking computes
+    /// the same answer for both copies in one batch (in-batch signing-payload
+    /// check), so a leader never produces such a block.
+    #[test_case::test_case(44; "mldsa_44")]
+    #[test_case::test_case(87; "mldsa_87")]
+    fn test_scheduler_schedule_execution_mldsa_resigned_copy(level: u8) {
+        use {
+            solana_transaction::TransactionVerificationMode,
+            x1_mldsa_account::builder::{MlDsaAccountKeypair, resign_hedged, transfer},
+        };
+        agave_logger::setup();
+
+        let GenesisConfigInfo {
+            genesis_config,
+            mint_keypair,
+            ..
+        } = create_genesis_config(1_000_000_000);
+        let bank = Bank::new_for_tests(&genesis_config);
+        assert!(bank.mldsa_account_features().enable_mldsa_accounts);
+        let key = MlDsaAccountKeypair::from_seed_with_parameter_set(level, &[33u8; 32]).unwrap();
+        let destination = solana_pubkey::new_rand();
+        let (bank, _bank_forks) = setup_dummy_fork_graph(bank);
+        bank.transfer(10_000_000, &mint_keypair, &key.address())
+            .unwrap();
+
+        let tx = transfer(&key, &destination, 1_000, bank.last_blockhash()).unwrap();
+        let resigned = resign_hedged(&tx, &key, [9u8; 32]);
+        assert_ne!(resigned.message.hash(), tx.message.hash());
+        let [tx0, tx1] = [tx, resigned].map(|t| {
+            bank.verify_transaction(t, TransactionVerificationMode::FullVerification)
+                .unwrap()
+        });
+
+        let pool = DefaultSchedulerPool::new_dyn_for_verification(None, None, None, None, None);
+        let context = SchedulingContext::new(bank.clone());
+        let transaction_count = bank.transaction_count();
+        let scheduler = pool.take_scheduler(context).unwrap();
+        scheduler.schedule_execution(tx0, 0).unwrap();
+        // The second schedule_execution may already see the first task's error.
+        let _ = scheduler.schedule_execution(tx1, 1);
+        let bank = BankWithScheduler::new(bank, Some(scheduler));
+        assert_matches!(
+            bank.wait_for_completed_scheduler(),
+            Some((Err(TransactionError::AlreadyProcessed), _))
+        );
+        assert_eq!(bank.get_balance(&destination), 1_000);
+        assert_eq!(bank.transaction_count(), transaction_count + 1);
+    }
+
     fn do_test_scheduler_schedule_execution_failure(extra_tx_after_failure: bool) {
         agave_logger::setup();
 

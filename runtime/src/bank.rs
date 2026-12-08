@@ -3326,15 +3326,31 @@ impl Bank {
 
         // we must fail transactions that duplicate a prior message hash
         let mut batch_message_hashes = AHashSet::with_capacity(txs.len());
+        // X1 native ML-DSA accounts: a re-signed copy (same signing payload,
+        // new randomized ML-DSA signature) has a different message hash, so
+        // also fail a transaction that duplicates a prior signing payload in
+        // the same batch. Without this both copies would execute in one
+        // banking batch, while replay, which commits one transaction at a
+        // time, rejects the second copy through the status-cache payload key
+        // (`get_processed_slot`) and marks the block dead. Read the gate once
+        // per batch; with it off the batch check is the upstream one.
+        let dedup_mldsa_payloads = self.mldsa_account_features().enable_mldsa_accounts;
+        let mut batch_payload_hashes = AHashSet::new();
         let tx_results = tx_results
             .enumerate()
             .map(|(i, tx_result)| match tx_result {
                 Ok(()) => {
                     // `HashSet::insert()` returns `true` when the value does *not* already exist
-                    if batch_message_hashes.insert(txs[i].message_hash()) {
-                        Ok(())
-                    } else {
+                    if !batch_message_hashes.insert(txs[i].message_hash()) {
                         Err(TransactionError::AlreadyProcessed)
+                    } else if dedup_mldsa_payloads
+                        && txs[i]
+                            .mldsa_signing_payload_hash()
+                            .is_some_and(|payload_hash| !batch_payload_hashes.insert(payload_hash))
+                    {
+                        Err(TransactionError::AlreadyProcessed)
+                    } else {
+                        Ok(())
                     }
                 }
                 Err(e) => Err(e),

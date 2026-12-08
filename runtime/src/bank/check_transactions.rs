@@ -383,13 +383,17 @@ impl Bank {
         } else {
             None
         };
+        // X1: read the native ML-DSA account gate once per batch.
+        let check_mldsa_payload_key = self.mldsa_account_features().enable_mldsa_accounts;
         let rcache = self.status_cache.read().unwrap();
 
         for (sanitized_tx_ref, lock_result) in sanitized_txs.iter().zip(lock_results) {
             let sanitized_tx = sanitized_tx_ref.borrow();
 
             let (result, processed_slot) = if lock_result.is_ok() {
-                if let Some(slot) = self.get_processed_slot(sanitized_tx, &rcache) {
+                if let Some(slot) =
+                    self.get_processed_slot(sanitized_tx, &rcache, check_mldsa_payload_key)
+                {
                     error_counters.already_processed += 1;
                     (Err(TransactionError::AlreadyProcessed), Some(slot))
                 } else {
@@ -412,6 +416,7 @@ impl Bank {
         &self,
         sanitized_tx: &impl TransactionWithMeta,
         status_cache: &BankStatusCache,
+        check_mldsa_payload_key: bool,
     ) -> Option<Slot> {
         let key = sanitized_tx.message_hash();
         let transaction_blockhash = sanitized_tx.recent_blockhash();
@@ -422,7 +427,9 @@ impl Bank {
                 // key, so a re-signed copy of a processed transaction (same
                 // payload, new randomized ML-DSA signature, different message
                 // hash) is AlreadyProcessed. See `update_transaction_statuses`.
-                if !self.mldsa_account_features().enable_mldsa_accounts {
+                // `check_mldsa_payload_key` is `enable_mldsa_accounts`, read
+                // once per batch by the caller.
+                if !check_mldsa_payload_key {
                     return None;
                 }
                 let payload_hash = sanitized_tx.mldsa_signing_payload_hash()?;
