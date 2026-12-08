@@ -6,13 +6,18 @@
 //!
 //! * node 0 and node 1 run with `--mldsa-identity` (ValidatorConfig::
 //!   mldsa_identity) and anchor that key on chain: each produces signed
-//!   slots, which the other replays, verifies and roots;
+//!   slots, which the other replays, verifies and roots. Node 0 also runs
+//!   with a next key (`--mldsa-identity-next`) and later rotates its anchor
+//!   to it: its slots after the rotation are signed with the new key and keep
+//!   being rooted;
 //! * node 2 (the smallest stake) runs without an ML-DSA key. Before it is
 //!   anchored its unsigned slots are accepted (leaders without an anchor are
-//!   not required to sign). Then a key is anchored for it on chain (both
-//!   signatures, via the vote program); from then on its slots carry no
-//!   signature and the other nodes mark them dead: none is rooted, the
-//!   cluster keeps rooting on node 0 and node 1.
+//!   not required to sign). Then a key is anchored for it on chain MID-EPOCH
+//!   (both signatures, via the vote program), in block `a`. Activation delay
+//!   D = 1 block: every node 2 slot built on `a` or a descendant carries no
+//!   signature and is dead on the other nodes, within the same epoch (no
+//!   epoch stake snapshot involved); none after `a` is rooted, its slots
+//!   before `a` were. The cluster keeps rooting on node 0 and node 1.
 //! * gate off: the same anchors land, but no node produces or requires a
 //!   signature set; node 2's slots keep being rooted.
 //!
@@ -31,7 +36,7 @@ use {
     solana_commitment_config::CommitmentConfig,
     solana_core::validator::ValidatorConfig,
     solana_keypair::Keypair,
-    solana_ledger::blockstore::Blockstore,
+    solana_ledger::{blockstore::Blockstore, shred::mldsa_slot_root::SlotSignatureRecord},
     solana_local_cluster::{
         integration_tests::{DEFAULT_NODE_STAKE, ValidatorKeys},
         local_cluster::{ClusterConfig, DEFAULT_MINT_LAMPORTS, LocalCluster},
@@ -52,15 +57,14 @@ use {
     },
     x1_mldsa_identity::{
         Level, MlDsaIdentityKeypair,
-        anchor::{AnchorRecord, set_anchor_instructions},
+        anchor::{AnchorRecord, rotate_anchor_instructions, set_anchor_instructions},
     },
 };
 
-const RUST_LOG_FILTER: &str = "error,solana_local_cluster=info,mldsa_slot_signatures=info,\
-                               solana_ledger::blockstore_processor=warn,\
-                               solana_send_transaction_service=warn,\
-                               solana_core::replay_stage=warn,\
-                               solana_turbine::broadcast_stage::standard_broadcast_run=info";
+const RUST_LOG_FILTER: &str =
+    "error,solana_local_cluster=info,mldsa_slot_signatures=info,\
+     solana_ledger::blockstore_processor=warn,solana_send_transaction_service=warn,\
+     solana_core::replay_stage=warn,solana_turbine::broadcast_stage::standard_broadcast_run=info";
 
 fn wait_for_root(rpc: &RpcClient, at_least: u64, timeout: Duration) -> u64 {
     try_wait_for_root(rpc, at_least, timeout)
@@ -92,21 +96,45 @@ fn try_wait_for_root(rpc: &RpcClient, at_least: u64, timeout: Duration) -> Optio
     }
 }
 
+/// The v1 message of an anchor transaction (fee payer `node`).
+macro_rules! anchor_message {
+    ($rpc:expr, $node:expr, $ixs:expr) => {
+        v1::Message::try_compile_with_config(
+            &$node.pubkey(),
+            $ixs,
+            $rpc.get_latest_blockhash().unwrap(),
+            v1::TransactionConfig {
+                compute_unit_limit: Some(45_000),
+                loaded_accounts_data_size_limit: Some(64 * 1024),
+                ..v1::TransactionConfig::empty()
+            },
+        )
+        .unwrap()
+    };
+}
+
 /// Set the anchor of `vote` to `key`, signed by the node identity `node`
 /// (also the fee payer); returns the slot it landed in (finalized).
 fn set_anchor(rpc: &RpcClient, node: &Keypair, vote: &Pubkey, key: &MlDsaIdentityKeypair) -> u64 {
     let ixs = set_anchor_instructions(key, vote, &node.pubkey(), 0).unwrap();
-    let message = v1::Message::try_compile_with_config(
-        &node.pubkey(),
-        &ixs,
-        rpc.get_latest_blockhash().unwrap(),
-        v1::TransactionConfig {
-            compute_unit_limit: Some(45_000),
-            loaded_accounts_data_size_limit: Some(64 * 1024),
-            ..v1::TransactionConfig::empty()
-        },
-    )
-    .unwrap();
+    send_anchor(rpc, node, anchor_message!(rpc, node, &ixs))
+}
+
+/// Rotate the anchor of `vote` from `old` to `new` (record sequence 1).
+fn rotate_anchor(
+    rpc: &RpcClient,
+    node: &Keypair,
+    vote: &Pubkey,
+    old: &MlDsaIdentityKeypair,
+    new: &MlDsaIdentityKeypair,
+) -> u64 {
+    let ixs = rotate_anchor_instructions(old, new, vote, &node.pubkey(), 1).unwrap();
+    send_anchor(rpc, node, anchor_message!(rpc, node, &ixs))
+}
+
+/// Send an anchor transaction (fee payer and signer `node`); returns the slot
+/// it landed in (finalized).
+fn send_anchor(rpc: &RpcClient, node: &Keypair, message: v1::Message) -> u64 {
     let tx = VersionedTransaction::try_new(VersionedMessage::V1(message), &[node]).unwrap();
     let simulated = rpc
         .simulate_transaction_with_config(
@@ -168,12 +196,14 @@ fn set_anchor(rpc: &RpcClient, node: &Keypair, vote: &Pubkey, key: &MlDsaIdentit
 fn start_cluster(
     slot_signatures: bool,
     id_keys: &[Arc<MlDsaIdentityKeypair>],
+    next_key: &Arc<MlDsaIdentityKeypair>,
 ) -> (LocalCluster, Vec<ValidatorKeys>) {
     for attempt in 1..=6 {
         let keys: Vec<ValidatorKeys> = (0..3).map(|_| ValidatorKeys::new()).collect();
         let mut validator_configs =
             make_identical_validator_configs(&ValidatorConfig::default_for_test(), 3);
         validator_configs[0].mldsa_identity = Some(id_keys[0].clone());
+        validator_configs[0].mldsa_identity_next = Some(next_key.clone());
         validator_configs[1].mldsa_identity = Some(id_keys[1].clone());
         // Node 2 runs without an ML-DSA key.
         let mut config = ClusterConfig {
@@ -218,7 +248,9 @@ fn run(slot_signatures: bool) {
     let id_keys: Vec<Arc<MlDsaIdentityKeypair>> = (0..3u8)
         .map(|i| Arc::new(MlDsaIdentityKeypair::from_seed(Level::MlDsa87, &[i + 1; 32]).unwrap()))
         .collect();
-    let (mut cluster, keys) = start_cluster(slot_signatures, &id_keys);
+    // Node 0's next key (rotation), ML-DSA-44 to tell the two apart.
+    let next_key = Arc::new(MlDsaIdentityKeypair::from_seed(Level::MlDsa44, &[9; 32]).unwrap());
+    let (mut cluster, keys) = start_cluster(slot_signatures, &id_keys, &next_key);
     let rpc = RpcClient::new_socket_with_commitment(
         cluster.entry_point_info.rpc().unwrap(),
         CommitmentConfig::confirmed(),
@@ -240,13 +272,30 @@ fn run(slot_signatures: bool) {
         let data = rpc.get_account(&votes[i]).unwrap().data;
         let record = AnchorRecord::for_identity(&data, &nodes[i]).unwrap();
         assert_eq!(record.sequence, 1);
+        // The record names the block that executed it: anchor_slot.
+        assert_eq!(record.slot, slot);
         info!("node {i} anchored in slot {slot}");
         anchor_slots.push(slot);
     }
     let anchored = *anchor_slots.iter().max().unwrap();
+    // Mid-epoch: node 2's anchor and the slots it is enforced on share an
+    // epoch whose stake snapshot (taken before the epoch) has no anchor.
+    let epoch_schedule = rpc.get_epoch_schedule().unwrap();
+    let anchor_epoch = epoch_schedule.get_epoch(anchor_slots[2]);
+    assert!(anchor_slots[2] > epoch_schedule.get_first_slot_in_epoch(anchor_epoch));
+
+    // Node 0 rotates to its next key (it runs with both).
+    let rotated = rotate_anchor(
+        &rpc,
+        &keys[0].node_keypair,
+        &votes[0],
+        &id_keys[0],
+        &next_key,
+    );
+    info!("node 0 rotated in slot {rotated}");
 
     // Phase 2: wait for enough rooted slots after the anchors.
-    let root = wait_for_root(&rpc, anchored + 80, Duration::from_secs(300));
+    let root = wait_for_root(&rpc, rotated.max(anchored) + 80, Duration::from_secs(300));
     let phase1: Vec<u64> = rpc.get_blocks(1, Some(anchor_slots[2])).unwrap();
     let phase2: Vec<u64> = rpc.get_blocks(anchored + 1, Some(root)).unwrap();
     let leaders_of = |slots: &[u64]| {
@@ -273,8 +322,8 @@ fn run(slot_signatures: bool) {
         .collect();
     let count = |m: &HashMap<usize, Vec<u64>>, n: usize| m.get(&n).map_or(0, Vec::len);
     info!(
-        "rooted before the anchors: node0 {} node1 {} node2 {}; after: node0 {} node1 {} node2 \
-         {} (node2 scheduled {})",
+        "rooted before the anchors: node0 {} node1 {} node2 {}; after: node0 {} node1 {} node2 {} \
+         (node2 scheduled {})",
         count(&rooted1, 0),
         count(&rooted1, 1),
         count(&rooted1, 2),
@@ -304,10 +353,30 @@ fn run(slot_signatures: bool) {
         m.get(&n)
             .map_or(0, |slots| slots.iter().filter(|s| has_record(**s)).count())
     };
+    // The key a slot was signed with (ML-DSA public key), if any.
+    let signed_with = |slot: u64| {
+        blockstore
+            .get_slot_entries_with_shred_info_and_slot_signature(slot, 0, true, true)
+            .unwrap()
+            .3
+            .map(|payload| SlotSignatureRecord::decode(&payload).unwrap().public_key)
+    };
     let full: Vec<u64> = node2_scheduled
         .iter()
         .copied()
         .filter(|s| blockstore.is_full(*s))
+        .collect();
+    // D = 1 block: node 2's slots whose parent is node 2's anchor block or a
+    // rooted descendant of it (every rooted slot >= the anchor block is one)
+    // must sign.
+    let a2 = anchor_slots[2];
+    let enforced: Vec<u64> = full
+        .iter()
+        .copied()
+        .filter(|s| {
+            let parent = blockstore.meta(*s).unwrap().unwrap().parent_slot.unwrap();
+            parent >= a2 && blockstore.is_root(parent)
+        })
         .collect();
     let dead: Vec<u64> = full
         .iter()
@@ -328,12 +397,56 @@ fn run(slot_signatures: bool) {
         full.len(),
         dead.len()
     );
+    // Node 0: rooted slots before its rotation block signed with the first
+    // key, those built after it (parent >= rotation block) with the next key.
+    let (mut node0_old, mut node0_new) = (0, 0);
+    for slot in rooted1.get(&0).into_iter().chain(rooted2.get(&0)).flatten() {
+        let parent = blockstore
+            .meta(*slot)
+            .unwrap()
+            .unwrap()
+            .parent_slot
+            .unwrap();
+        match signed_with(*slot) {
+            Some(key) if parent >= rotated => {
+                assert_eq!(key, next_key.public_key(), "slot {slot}");
+                node0_new += 1;
+            }
+            Some(key) => {
+                assert_eq!(key, id_keys[0].public_key(), "slot {slot}");
+                node0_old += 1;
+            }
+            None => (),
+        }
+    }
+    info!(
+        "node 2 anchored in slot {a2} (epoch {anchor_epoch}); enforced node 2 slots (full, parent \
+         at or after it): {enforced:?}, of which dead {}; node 0 rotated in slot {rotated}: \
+         rooted slots signed with the first key {node0_old}, with the next key {node0_new}",
+        enforced.iter().filter(|s| blockstore.is_dead(**s)).count()
+    );
     if slot_signatures {
         // Every rooted slot of nodes 0 and 1 carries a signature set; node 2
         // never signs.
         for (n, rooted) in [(0, &rooted1), (1, &rooted1), (0, &rooted2), (1, &rooted2)] {
             assert_eq!(signed(rooted, n), count(rooted, n));
         }
+        // Node 0 signed with the anchored key on both sides of its rotation
+        // and kept rooting after it.
+        assert!(node0_old > 0 && node0_new > 0);
+        // D = 1 block, mid-epoch: every node 2 slot built on its anchor block
+        // or later is dead, the first of them in the anchor's epoch.
+        assert!(!enforced.is_empty());
+        for slot in &enforced {
+            assert!(blockstore.is_dead(*slot), "node 2 slot {slot} not dead");
+        }
+        assert_eq!(epoch_schedule.get_epoch(enforced[0]), anchor_epoch);
+        // Node 2's slots before its anchor were rooted.
+        assert!(
+            rooted1
+                .get(&2)
+                .is_some_and(|slots| slots.iter().any(|s| *s < a2))
+        );
         assert_eq!(signed(&rooted1, 2), 0);
         // Node 2 had leader slots after its anchor, none was rooted, and
         // those that arrived complete are dead (missing ML-DSA slot
@@ -344,6 +457,7 @@ fn run(slot_signatures: bool) {
     } else {
         // Gate off: no signature set anywhere, node 2's slots keep being
         // rooted after its anchor, nothing is dead for it.
+        assert_eq!(node0_old + node0_new, 0);
         for rooted in [&rooted1, &rooted2] {
             for n in 0..3 {
                 assert_eq!(signed(rooted, n), 0);

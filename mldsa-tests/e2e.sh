@@ -134,6 +134,10 @@ anchor_show() { # -> "<anchored> <current> <level> <sequence>"
   "$MLDSA_CLI" identity-anchor-show --url "$URL" --vote-account "$VOTE" --json \
     | python3 -c 'import sys,json; v=json.load(sys.stdin); print(v["anchored"], v["current"], v["level"], v["sequence"])'
 }
+anchor_slot() { # -> slot of the record's last change (the block that executed it)
+  "$MLDSA_CLI" identity-anchor-show --url "$URL" --vote-account "$VOTE" --json \
+    | python3 -c 'import sys,json; print(json.load(sys.stdin)["slot"])'
+}
 wait_slots() { # n: wait until the cluster advanced n slots
   local start now; start=$(rpc getSlot | python3 -c 'import sys,json; print(json.load(sys.stdin)["result"])')
   for _ in $(seq 1 120); do
@@ -317,21 +321,25 @@ for RUN in $RUNS; do
       # per-slot ML-DSA leader signatures in a trailing FEC set
       # (enable_mldsa_slot_signatures), single node; the replay checks run
       # agave-ledger-tool over the ledger afterwards (follower code path).
-      # anchor-on: --mldsa-identity, both gates on: every slot is signed, the
-      #   anchor is set (both signatures), negative anchor txs refused, the
-      #   whole ledger replays.
+      # anchor-on: --mldsa-identity K1 --mldsa-identity-next K2, both gates
+      #   on: every slot is signed, the anchor is set (both signatures),
+      #   negative anchor txs refused, then rotated K1 -> K2: the leader
+      #   signs with K2 from the block after the rotation's block (activation
+      #   delay one block, no epoch boundary), and the whole ledger replays.
       # anchor-nokey: no --mldsa-identity, both gates on: the anchor is set
       #   and rotated; the leader's later slots carry no signature, so replay
-      #   rejects the first one (dead: missing ML-DSA slot signature).
+      #   rejects the first one: exactly the block after the anchor's block
+      #   (dead: missing ML-DSA slot signature).
       # anchor-off: both gates off, --mldsa-identity: no signature sets, the
       #   anchor instruction is an unknown vote instruction, ledger replays.
       mkdir -p -m 700 "$X1_MLDSA_KEYS_DIR"
       K1="$X1_MLDSA_KEYS_DIR/$RUN-id1.json"; K2="$X1_MLDSA_KEYS_DIR/$RUN-id2.json"; K3="$X1_MLDSA_KEYS_DIR/$RUN-id3.json"
-      for k in "$K1" "$K2" "$K3"; do "$MLDSA_CLI" identity-keygen --out "$k" > /dev/null 2>&1; done
+      for k in 1 2 3; do "$MLDSA_CLI" identity-keygen --out "$X1_MLDSA_KEYS_DIR/$RUN-id$k.json" > "$OUT/anchor-keygen-$RUN-$k.txt" 2>&1; done
       EDOTHER="$X1_MLDSA_KEYS_DIR/$RUN-other-ed25519.json"
       "$MLDSA_CLI" ed25519-keygen --out "$EDOTHER" > /dev/null 2>&1
       ARGS=()
       [ "$RUN" != anchor-nokey ] && ARGS+=(--mldsa-identity "$K1")
+      [ "$RUN" = anchor-on ] && ARGS+=(--mldsa-identity-next "$K2")
       [ "$RUN" = anchor-off ] && ARGS+=(--deactivate-feature "$G_IDENTITY_ANCHOR" --deactivate-feature "$G_SLOT_SIGNATURES")
       start_validator "$RUN" "${ARGS[@]}" || { status "$RUN validator failed"; stop_validator; continue; }
       IDKP="$LEDGER/validator-keypair.json"
@@ -356,6 +364,7 @@ for RUN in $RUNS; do
         # A1: set the anchor (node identity Ed25519 + ML-DSA precompile).
         rc=$(anchor_cli "$RUN" set "${ID[@]}" --key "$K1")
         read -r anchored current level seq <<< "$(anchor_show)"
+        SET_SLOT=$(anchor_slot)
         check "$RUN" A1 "$([ "$rc" = 0 ] && [ "$anchored" = True ] && [ "$current" = True ] && [ "$seq" = 1 ] && echo 1 || echo 0)" \
           "identity-anchor set: node identity + ML-DSA-87 key, v1 8 KB tx" "anchored in the vote account, sequence 1" \
           "exit=$rc anchored=$anchored current=$current level=$level sequence=$seq $(python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); print("cu=%s fee=%s size=%s" % (v.get("compute_units"), v.get("fee"), v.get("size")))' "$OUT/anchor-$RUN-set.json" 2>/dev/null)"
@@ -368,21 +377,29 @@ for RUN in $RUNS; do
         check "$RUN" A2 "$([ "$r_replay" != 0 ] && [ "$r_tamper" != 0 ] && [ "$r_wrongkey" != 0 ] && [ "$r_wrongid" != 0 ] && [ "$seq2" = 1 ] && echo 1 || echo 0)" \
           "replayed set, tampered ML-DSA signature, rotation not signed by the anchored key, wrong node identity" \
           "all refused; record unchanged (sequence 1)" "exits=$r_replay/$r_tamper/$r_wrongkey/$r_wrongid sequence=$seq2"
-        if [ "$RUN" = anchor-nokey ]; then
-          # A3: rotation signed by the anchored key, then its replay.
-          r_rot=$(anchor_cli "$RUN" rotate "${ID[@]}" --key "$K1" --new-key "$K2")
-          read -r _ _ level3 seq3 <<< "$(anchor_show)"
-          r_rot_replay=$(anchor_cli "$RUN" replay-rotate "${ID[@]}" --key "$K1" --new-key "$K2" --sequence 1)
-          read -r _ _ _ seq4 <<< "$(anchor_show)"
-          check "$RUN" A3 "$([ "$r_rot" = 0 ] && [ "$seq3" = 2 ] && [ "$r_rot_replay" != 0 ] && [ "$seq4" = 2 ] && echo 1 || echo 0)" \
-            "rotation: the anchored key signs the successor's commitment; replay of it" \
-            "rotated (sequence 2), replay refused" "rotate exit=$r_rot sequence=$seq3 level=$level3; replay exit=$r_rot_replay sequence=$seq4"
-        fi
+        # A3: rotation signed by the anchored key, then its replay.
+        r_rot=$(anchor_cli "$RUN" rotate "${ID[@]}" --key "$K1" --new-key "$K2")
+        read -r _ _ level3 seq3 <<< "$(anchor_show)"
+        ROT_SLOT=$(anchor_slot)
+        r_rot_replay=$(anchor_cli "$RUN" replay-rotate "${ID[@]}" --key "$K1" --new-key "$K2" --sequence 1)
+        read -r _ _ _ seq4 <<< "$(anchor_show)"
+        check "$RUN" A3 "$([ "$r_rot" = 0 ] && [ "$seq3" = 2 ] && [ "$r_rot_replay" != 0 ] && [ "$seq4" = 2 ] && echo 1 || echo 0)" \
+          "rotation: the anchored key signs the successor's commitment; replay of it" \
+          "rotated (sequence 2), replay refused" "rotate exit=$r_rot sequence=$seq3 level=$level3; replay exit=$r_rot_replay sequence=$seq4"
         wait_slots 8 > /dev/null
         line=$(signed_line)
         if [ "$RUN" = anchor-on ]; then
           check "$RUN" A4 "$([ -n "$line" ] && echo 1 || echo 0)" "leader with --mldsa-identity, enable_mldsa_slot_signatures active" \
             "slots end with the ML-DSA slot signature FEC set" "$line"
+          # A5: the leader switched to K2 exactly one block after the
+          # rotation's block (its next slot on a single node).
+          k2short=$(sed -n 's/^identity key: //p' "$OUT/anchor-keygen-$RUN-2.txt")
+          sw=$(cat "$(ls "$LEDGER"/validator*.log | head -1)" "$OUT/validator-$RUN.out" 2>/dev/null \
+            | grep -m1 "signing key changed" | sed 's/.*ML-DSA slot signature for slot \([0-9]*\) by .*: key \([^,]*\),.*/\1 \2/')
+          read -r sw_slot sw_key <<< "$sw"
+          check "$RUN" A5 "$([ -n "$sw_slot" ] && [ "$sw_slot" = $((ROT_SLOT + 1)) ] && [ "$sw_key" = "$k2short" ] && echo 1 || echo 0)" \
+            "rotation K1 -> K2 landed in block r; leader runs with --mldsa-identity K1 --mldsa-identity-next K2" \
+            "signs with K2 from slot r+1 (activation delay one block, mid-epoch)" "rotation slot $ROT_SLOT; first K2 slot ${sw_slot:-none} key ${sw_key:-none} (K2 $k2short)"
         else
           check "$RUN" A4 "$([ -z "$line" ] && echo 1 || echo 0)" "leader without --mldsa-identity" \
             "no slot signature FEC set produced" "${line:-none}"
@@ -405,9 +422,10 @@ for RUN in $RUNS; do
     anchor-nokey)
       read -r rc bad frozen <<< "$(replay_ledger "$RUN")"
       line=$(grep -m1 "ML-DSA slot signature of leader" "$OUT/ledger-replay-$RUN.txt" | sed 's/.*slot \([0-9]*\): ML-DSA/slot \1: ML-DSA/' | cut -c1-200)
-      check "$RUN" R1 "$([ "$rc" != 0 ] && [ "$bad" -ge 1 ] && grep -q "missing ML-DSA slot signature" "$OUT/ledger-replay-$RUN.txt" && echo 1 || echo 0)" \
-        "replay of a leader with an anchor whose slots carry no slot signature" \
-        "first unsigned slot after the anchor rejected (dead: missing ML-DSA slot signature)" "exit=$rc; $line"
+      dead_slot=$(sed -n 's/^slot \([0-9]*\): .*/\1/p' <<< "$line")
+      check "$RUN" R1 "$([ "$rc" != 0 ] && [ "$bad" -ge 1 ] && grep -q "missing ML-DSA slot signature" "$OUT/ledger-replay-$RUN.txt" && [ "$dead_slot" = $((SET_SLOT + 1)) ] && echo 1 || echo 0)" \
+        "replay of a leader whose anchor was set in block a (mid-epoch) and whose slots carry no slot signature" \
+        "slots up to a accepted; slot a+1 rejected (dead: missing ML-DSA slot signature): activation delay one block" "anchor slot $SET_SLOT; exit=$rc; $line"
       ;;
   esac
   status "$RUN done"
