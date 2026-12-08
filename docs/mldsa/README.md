@@ -24,7 +24,7 @@ code computes the same bank hashes, fees and block costs as `v4.1`. Validators a
 | [`DESIGN.md`](DESIGN.md) | the precompile specification (`MLDSASigVerify11111111111111111111111111111`) |
 | [`native-accounts.md`](native-accounts.md) | native ML-DSA accounts: marker signature slot, auth program, address derivation v2, re-sign protection |
 | [`mldsa-87.md`](mldsa-87.md) | ML-DSA-87: decisions, price method, sizes |
-| [`IDENTITY-KEYS.md`](IDENTITY-KEYS.md) | ML-DSA validator identity keys: binding in gossip, per-slot shred signature, what is built and what is phased (gossip signing, votes), costs, rollout phases, threat model |
+| [`IDENTITY-KEYS.md`](IDENTITY-KEYS.md) | ML-DSA validator identity keys: binding in gossip, on-chain anchor in the vote account, trailing slot-signature FEC set and the replay rule, the owner's decisions (votes wait for a post-quantum Alpenglow certificate), costs, rollout, threat model |
 | [`rollout.md`](rollout.md) | every gate (id, meaning, requirements, activation step), the v1 fee rules, the release rule, what changes with the binary alone, operator notes |
 | [`WALLET_API.md`](WALLET_API.md) | wallet integration API (keys, addresses, signing, sending) |
 | [`WALLET-EXTENSION-GUIDE.md`](WALLET-EXTENSION-GUIDE.md) | building ML-DSA support into a browser wallet extension |
@@ -52,7 +52,7 @@ commands).
 | fee, CU and byte-budget model | `fee/`, `cost-model/`, `runtime-transaction/` | see [Fees, compute units and bytes](#fees-compute-units-and-bytes) below | guide §7 |
 | RPC / TPU | `rpc/`, `streamer/`, `validator/`, `test-validator/` | RPC accepts v1 by gate and size, sanitizes before verifying signatures, names the missing gate in errors; TPU / TPU-forward QUIC streams take up to 8,192 bytes with a per-connection limit on in-flight transactions over 1,232 bytes (`--tpu-max-large-transactions-in-flight-per-connection`, default 64) | guide §9, §10 |
 | client tools | `tools/mldsa-cli/`, `tools/mldsa-js/` | `mldsa-cli` (Rust) and `x1-mldsa-sdk` (JavaScript, with an `x1-mldsa` CLI), byte-identical transactions | [CLI, SDK and wallets](#cli-sdk-and-wallets) below |
-| validator identity keys | `mldsa-identity/`, `gossip`, `core/src/mldsa_identity_service.rs`, `ledger/src/shred/mldsa_slot_root.rs` | `--mldsa-identity <KEYFILE>` (ML-DSA-87 default, -44 option); with `enable_mldsa_identity_binding` the key's binding to the node identity is published in gossip (8 chunk values, one per packet), verified with AWS-LC and pinned (a re-bind needs a rotation signed by the pinned key); per-slot ML-DSA signature over the last shred merkle root as a library; transport, enforcement, gossip signing and votes phased | [IDENTITY-KEYS](IDENTITY-KEYS.md) |
+| validator identity keys | `mldsa-identity/`, `gossip`, `core/src/mldsa_identity_service.rs`, `ledger/src/shred/mldsa_slot_root.rs` | `--mldsa-identity <KEYFILE>` (ML-DSA-87 default, -44 option); with `enable_mldsa_identity_binding` the key's binding to the node identity is published in gossip (8 chunk values, one per packet), verified with AWS-LC and pinned (a re-bind needs a rotation signed by the pinned key); with `enable_mldsa_identity_anchor` a commitment to the key in the vote account (both signatures; durable pin, precedence over gossip); with `enable_mldsa_slot_signatures` a trailing signature FEC set per slot, enforced in replay for anchored leaders (TowerBFT blocks); votes: wait for a post-quantum Alpenglow certificate (decided); gossip signing and the Alpenglow block path phased | [IDENTITY-KEYS](IDENTITY-KEYS.md) |
 | localnet tooling | `mldsa-tests/localnet-tool/`, `mldsa-account/examples/mldsa_e2e_full.rs` | drivers for the e2e gate matrix: precompile, syscall, register, hybrid, native accounts | [TESTING](TESTING.md) |
 | test suite | `mldsa-tests/` | `run.sh unit / clippy / js / fmt / build / e2e / selfcheck / all`, exits non-zero on any failure | [TESTING](TESTING.md) |
 | CI | `ci/test-mldsa-differential.sh`, `ci/xtask` (Buildkite pipeline) | AWS-LC vs RustCrypto differential tests on x86_64 (dispatched SIMD and portable C paths) in the Buildkite PR pipeline; GitHub Actions in this fork are guarded by `github.repository == 'anza-xyz/agave'` and do not run, Buildkite is the CI | [TESTING](TESTING.md) |
@@ -76,6 +76,8 @@ cluster.
 | 4 | `enable_tx_v1_8k` | `AXdmPqqvmpXcrnNkeXChQR25v27ntCdPqb8Cr8HuHSXf` | v1 ≤ 8,192 B, 10 lamports per byte above 4,096 | v1 accepted |
 | 5 | `enable_mldsa_87` | `GzxqSKRLMNGVr9CL3ZezfJBoskgeQrmoQLEMx4Na8yVB` | level 87 in the precompile, the syscall and native accounts, at 38,400 CU | `enable_tx_v1_8k` for any transaction carrying a -87 signature |
 | 6 | `enable_mldsa_identity_binding` | `D1MQRyXT4hVcR5JVRU5cuGQMrY4t9XQ1TNySEH8QJpdz` | ML-DSA validator identity bindings in gossip (gossip only, no bank-hash effect) | – (independent) |
+| 7 | `enable_mldsa_identity_anchor` | `HpAdT1iXhao5v6XRhDAbFbTcAETmNzw7Mx64552rFpZj` | ML-DSA identity key commitment in the vote account, set / rotated with both signatures (vote-program instruction) | precompile, v1, `enable_tx_v1_8k` |
+| 8 | `enable_mldsa_slot_signatures` | `36uSbzAU1zyGFgWkkUSeoKo1QcDsfLJfyDmgSZmCBm5u` | trailing ML-DSA slot-signature FEC set; replay rejects anchored leaders' slots without a valid one (TowerBFT blocks) | after step 7 |
 
 Steps are the recommended activation order (one epoch or more apart); the release rule comes first: **no gate
 (including `enable_tx_v1`) is activated on any cluster until every validator runs this release.** Details and
@@ -138,10 +140,12 @@ Checked against `mldsa-cli --help` and the `x1-mldsa-sdk` exports at this head.
 
 ## Tests
 
-At code head `3d59bba6be` (validator identity keys; later commits change only test scripts and docs): e2e
-**529/529** rows over 12 validator runs, including `identity-on` / `identity-off`; Rust unit tests **3,316 pass,
-21 ignored** (27 crates). The only failures were `ENOMEM` snapshot tests, accepted: 7 passed at 1 thread, and 2
-are memlock-limited. JS **29/29** and differential AWS-LC vs RustCrypto on x86_64 (dispatched 11 + 7, portable 7)
+e2e at code head `c2a7bb5514` (identity anchor, slot signatures, replay rule): **541/541** rows over 15 validator
+runs, including `anchor-on` / `anchor-nokey` / `anchor-off`, each ending with a ledger replay from genesis; the
+three-node local cluster passes with the gate on (the anchored leader without a key is never rooted) and off. Rust
+unit tests at `a3a37e6ed1` (later commits add tests and the test runner only): **3,596 pass, 0 fail, 21 ignored**
+(29 crates); 9 `ENOMEM` snapshot tests passed at 1 thread (accepted). The `solana-unified-scheduler-pool` tests
+have a known upstream hang (also at `9dab8a22b5`), handled by a watchdog and one re-run. JS **29/29** and differential AWS-LC vs RustCrypto on x86_64 (dispatched 11 + 7, portable 7)
 at `80f2ecdf2e`, unchanged since. Clippy with the repository flags is clean; `cargo sort`, lockfiles,
 `ci/nits.sh`, crate order and dev-context checks pass. Details and how to rerun: [`TESTING.md`](TESTING.md).
 
@@ -150,9 +154,9 @@ at `80f2ecdf2e`, unchanged since. Clippy with the repository flags is clean; `ca
 Summary (full list: [`KNOWN-LIMITS.md`](KNOWN-LIMITS.md)): no mixed-binary cluster test; dev gate keys must be
 rotated before any public cluster; `enable_tx_v1` must be re-checked inactive on every cluster before deploy;
 one ML-DSA signer per transaction; validators x86_64 only; the 16 MiB byte budget is cheaper to fill than the
-CU budget (follow-up); validator identity keys: bindings are pinned in memory only (on-chain anchor phased), and
-slot signatures are not yet carried or enforced; gossip values and votes stay Ed25519
-([`IDENTITY-KEYS.md`](IDENTITY-KEYS.md)).
+CU budget (follow-up); validator identity keys: slot signatures are enforced on TowerBFT blocks only (Alpenglow block
+path phased), leaders without an anchor are not required to sign, gossip values and votes stay Ed25519 (votes: wait
+for a post-quantum Alpenglow certificate) ([`IDENTITY-KEYS.md`](IDENTITY-KEYS.md)).
 
 ## Regenerating the HTML
 

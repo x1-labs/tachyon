@@ -26,19 +26,31 @@ analysis), `ci/test-mldsa-differential.sh` and its Buildkite step, the new gate 
 fixes ([`REVIEWS.md`](REVIEWS.md)), [`TECH-DESIGN-GUIDE.md`](TECH-DESIGN-GUIDE.md),
 [`WALLET-EXTENSION-GUIDE.md`](WALLET-EXTENSION-GUIDE.md) and the rest of this documentation set.
 
-ML-DSA validator identity keys (owner decision, 2026-12-07; [`IDENTITY-KEYS.md`](IDENTITY-KEYS.md)), also only in
-#71:
+ML-DSA validator identity keys (owner decisions, 2026-12-07 and 2026-12-08; [`IDENTITY-KEYS.md`](IDENTITY-KEYS.md)),
+also only in #71:
 
 | part | where |
 |---|---|
 | key type, key file, binding record, chunking, pin / rotation cache, per-slot signature record | `mldsa-identity/` (crate `x1-mldsa-identity`) |
 | `mldsa-cli identity-keygen`; identity contexts refused by `sign` | `tools/mldsa-cli/` |
 | `--mldsa-identity` flag, `ValidatorConfig::mldsa_identity` | `validator/`, `test-validator/`, `core/src/validator.rs` |
-| gate `enable_mldsa_identity_binding` | `feature-set/src/lib.rs` |
+| gates `enable_mldsa_identity_binding`, `enable_mldsa_identity_anchor`, `enable_mldsa_slot_signatures` | `feature-set/src/lib.rs`, `svm-feature-set/src/lib.rs` |
+| identity anchor bytes (record, instruction, signed message, commitment, precompile parse) | `mldsa-program/src/identity_anchor.rs` |
+| identity anchor instruction in the vote program | `programs/vote/src/{mldsa_identity_anchor,vote_processor}.rs` |
+| anchor record kept by the Alpenglow vote-reward writer | `runtime/src/block_component_processor/vote_reward.rs` |
+| anchor client (set / rotate instructions), `mldsa-cli identity-anchor`, `identity-anchor-show` | `mldsa-identity/src/anchor.rs`, `tools/mldsa-cli/` |
+| on-chain anchors pin the gossip cache (precedence) | `mldsa-identity/src/cache.rs`, `core/src/mldsa_identity_service.rs` |
+| trailing signature FEC set at the leader; signer handle on `ClusterInfo` | `turbine/src/broadcast_stage{,/standard_broadcast_run}.rs`, `gossip/src/cluster_info.rs`, `core/src/validator.rs` |
+| slot signature record, replay check, blockstore split of the record, `verify_ticks`, block errors | `ledger/src/shred/mldsa_slot_root.rs`, `ledger/src/{blockstore,blockstore_processor,block_error}.rs` |
+| freeze only after the slot signature check | `core/src/replay_stage.rs` |
+| bank tests (anchor, gate-off bank hash), three-node local cluster | `runtime/src/bank/tests.rs`, `local-cluster/tests/mldsa_slot_signatures.rs` |
+| anchor record vs. vote-state writes at the largest V4 size (TowerSync, Authorize, UpdateCommission, Withdraw, V3 -> V4) | `programs/vote/src/vote_processor.rs` (`tests::mldsa_identity_anchor_record`) |
+| local-cluster test TPU takes 8 KB transactions; `ClusterConfig::deactivated_features` | `core/src/validator.rs` (`ValidatorTpuConfig::new_for_tests`), `local-cluster/src/local_cluster.rs` |
 | `MlDsaIdentityBindingChunk` CRDS value, gate filters, one chunk per packet | `gossip/src/{crds_data,crds_value,crds_filter,cluster_info,protocol}.rs` |
 | publish / verify / cache service | `core/src/mldsa_identity_service.rs` |
 | slot-root signing and verification over real merkle shreds | `ledger/src/shred/mldsa_slot_root.rs` |
-| e2e runs `identity-on`, `identity-off` | `mldsa-tests/e2e.sh` |
+| e2e runs `identity-on`, `identity-off`, `anchor-on`, `anchor-nokey`, `anchor-off` (ledger-tool replay checks) | `mldsa-tests/{e2e.sh,build.sh,lib/common.sh}` |
+| unit runner: watchdog and one re-run for the upstream scheduler-pool test hang; self-check cases | `mldsa-tests/{unit.sh,py/parse_unit.py,py/selfcheck.py}` |
 
 ## Coverage check
 

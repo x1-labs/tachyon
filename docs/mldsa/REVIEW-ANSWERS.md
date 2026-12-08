@@ -22,7 +22,7 @@ followed by my answer and pointers to where the details are. Points I still have
 | 12 | Justification and economics of 8 KB transactions and the block byte limit? | 8 KB behind its own late gate, budget counts v1 bytes only; economic changes not decided | Decision; open items [Jack to confirm] |
 | 13 | Protocol contexts usable through general signing APIs? | `x1-mldsa-account-v1` reserved in precompile, syscall, Rust and JS SDKs, wallet API; vault part n/a | Done in #71 |
 | 14 | Open vault design items? | Vault removed entirely | Removed (n/a) |
-| 15 | Post-quantum plan for validator-level signatures? | Decided: validator identity keys move to ML-DSA. Binding in gossip and the per-slot signature library are built in #71; slot-signature transport and enforcement, the on-chain anchor, gossip signing and votes are phased | Decision; partly built in #71 |
+| 15 | Post-quantum plan for validator-level signatures? | Decided: validator identity keys move to ML-DSA. Built in #71: binding in gossip, the on-chain anchor in the vote account (both signatures), and the trailing slot-signature FEC set enforced in replay for anchored leaders. Votes: decided to wait for a post-quantum Alpenglow certificate. Gossip signing and the Alpenglow block path are phased | Decisions; built in #71 |
 | 16 | Smaller PRs, tools elsewhere, leftover agent notes? | One PR by decision; vault gone; no agent notes left in the tree | Decision; separate repo [Jack to confirm] |
 
 ## 1. Anza's design and the key registry
@@ -198,18 +198,25 @@ validator's gossip, its shreds as leader and its votes. The design, with measure
   carry the record. The record travels as 8 chunk values (ML-DSA-87), one per packet, behind the new gate
   `enable_mldsa_identity_binding`. Every node verifies with AWS-LC and pins the first binding. A key change needs
   a rotation signed by the pinned ML-DSA key, so a later Ed25519 break cannot re-bind a pinned validator.
-* **Shreds** (library built, transport phased): one ML-DSA signature per slot over the merkle root of the last
-  FEC set, which chains to every FEC set of the slot. Sign and verify are tested on real merkle shreds; cost
-  4,701 B and one 62 µs verify per slot. Carrying it (a trailing signature FEC set) and refusing slots without
-  it change the block format and need their own gates.
+* **Durable anchor** (built, decided Dec 8, gate `enable_mldsa_identity_anchor`): a commitment to the ML-DSA key
+  in the last 128 bytes of the vote account (the vote-state serialization and every client parser are unchanged),
+  set by the new key and rotated by the anchored key, always with the node identity's Ed25519 signature; the
+  ML-DSA signature is a precompile instruction in the same transaction, verified by AWS-LC. Anchors are read from
+  the bank, so they survive restarts and are the same on every node; they take precedence over gossip pins.
+* **Shreds** (built, decided Dec 8, gate `enable_mldsa_slot_signatures`): the leader ends each slot with a
+  trailing signature FEC set holding one ML-DSA signature over the merkle root of the last entry FEC set, which
+  chains to every FEC set of the slot. Turbine, sigverify, repair and the blockstore carry it as ordinary shreds.
+  Replay marks dead a full slot whose leader has an on-chain anchor and no valid signature (TowerBFT blocks;
+  leaders without an anchor are accepted in this phase). Cost per slot: one 866 µs sign at the leader, one 62 µs
+  verify and one extra FEC set per node. Tested in unit tests, a three-node local cluster and the localnet e2e.
 * **Gossip signing** (phased): per-value ML-DSA does not fit a packet, and batched roots cost about 690 KB/s per
   node at 1,000 validators. ML-DSA stays on the binding, with ContactInfo later.
-* **Votes** (phased): an ML-DSA authorized voter works on chain through v1 today, but fork choice does not see
-  those votes. Per-vote ML-DSA-87 at 1,000 validators would be 38.4 M CU per slot (above `MAX_VOTE_UNITS`) and
-  about 19 MB/s per node. Votes need aggregation, or a post-quantum Alpenglow certificate.
+* **Votes** (decided Dec 8: wait for a post-quantum Alpenglow certificate; not built): per-vote ML-DSA-87 at 1,000
+  validators would be 38.4 M CU per slot (above `MAX_VOTE_UNITS`) and about 19 MB/s per node. An ML-DSA authorized
+  voter works on chain through v1 today, but fork choice does not see those votes.
 
-Open owner decisions are listed at the end of [`IDENTITY-KEYS.md`](IDENTITY-KEYS.md): the on-chain anchor, the
-slot-signature transport, and the vote approach.
+The three owner decisions (anchor: yes; transport: trailing signature FEC set; votes: wait) are recorded in
+[`IDENTITY-KEYS.md`](IDENTITY-KEYS.md) and [`DECISIONS.md`](DECISIONS.md).
 
 ## 16. Splitting #71 and cleaning it up
 

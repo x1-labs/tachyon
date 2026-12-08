@@ -41,31 +41,42 @@ in the design guide (§17) or the rollout notes where it belongs.
 * **The precompile runs only in v1 transactions**; legacy / v0 transactions referencing it are rejected once it
   is active. There is no builtins-default-costs entry for it (rejection instead of pricing).
 * **Legacy / v0 transactions stay at 1,232 bytes**; v1 has no address lookup tables.
-* **Consensus signatures** (votes, gossip values, shreds) are still verified as Ed25519. ML-DSA validator identity
-  keys are bound to node identities in gossip (`enable_mldsa_identity_binding`), and per-slot ML-DSA signatures
-  over the shred merkle root exist as a library, but nothing in consensus requires them yet. See
-  [`IDENTITY-KEYS.md`](IDENTITY-KEYS.md) and the next section.
+* **Consensus signatures**: votes and gossip values are still verified as Ed25519 only. Shreds keep their Ed25519
+  signatures and, with `enable_mldsa_slot_signatures`, a slot carries one ML-DSA leader signature in a trailing
+  FEC set, enforced for leaders with an on-chain anchor. See [`IDENTITY-KEYS.md`](IDENTITY-KEYS.md) and the next
+  section.
 
-## Validator identity keys (phased)
+## Validator identity keys
 
-What is built and what is phased, with reasons and numbers: [`IDENTITY-KEYS.md`](IDENTITY-KEYS.md).
+What is built and what is phased, with reasons and numbers: [`IDENTITY-KEYS.md`](IDENTITY-KEYS.md). Owner
+decisions of Dec 8: durable anchor yes (built), trailing signature FEC set (built), votes wait for a post-quantum
+Alpenglow certificate (decided, not built).
 
-* **Pins live in memory.** A node that first sees a validator after an Ed25519 break may pin a forged binding.
-  The durable anchor (the key commitment in the vote account, set with both signatures) is phased and is the
-  owner's decision. Persisting pins across restarts is also phased.
-* **Slot signatures are not carried or enforced.** The sign / verify library and its tests exist
-  (`ledger/src/shred/mldsa_slot_root.rs`). Transport (recommended: a trailing signature FEC set), repair, and
-  replay enforcement need a block-format change behind new gates.
-* **Gossip values and votes stay Ed25519.** Per-value ML-DSA does not fit a gossip packet. Per-vote ML-DSA-87
-  would be about 7.5 KB and 38,400 CU per vote: 38.4 M CU per slot at 1,000 validators, above
-  `MAX_VOTE_UNITS`. Both need aggregation designs.
+* **Votes stay Ed25519 (DECIDED).** Per-vote ML-DSA-87 would be about 7.5 KB and 38,400 CU per vote: 38.4 M CU per
+  slot at 1,000 validators, above `MAX_VOTE_UNITS`. The owner decided to wait for a post-quantum Alpenglow
+  certificate instead of building a per-node aggregate.
+* **Slot signatures on the Alpenglow block path are phased.** The trailing set and the replay rule apply to
+  TowerBFT blocks; once `alpenglow` is active, blocks are built from block components with a double-merkle block id,
+  which would need a marker variant.
+* **Leaders without an anchor are not required to sign** (by design in this phase), so their blocks stay as
+  forgeable as Ed25519. There is no cutoff epoch after which an anchor is mandatory.
+* **Gossip pins are not used to reject blocks.** Only on-chain anchors are (deterministic on every node); a gossip
+  binding is cross-checked against the anchor and otherwise trust-on-first-use.
+* **Rotation window.** After an on-chain rotation the old key stays acceptable in replay while the epoch's stake
+  snapshot holds it (at most about two epochs).
+* **An anchored leader that runs without its key loses its slots** (dead on every other node). Operators run with
+  `--mldsa-identity` before anchoring. The key is not hot-swappable: rotating to a new key needs a restart.
+* **A vote account's withdrawer** can change the node identity and so the anchor's owner; protecting the
+  withdrawer with ML-DSA is the native-account path, unchanged here.
+* **Gossip values stay Ed25519.** Per-value ML-DSA does not fit a gossip packet; it needs an aggregation design.
 * **An ML-DSA authorized voter** voting through v1 transactions works on chain. Fork choice and the vote listener
   do not see those votes, since the vote parsers read only the first instruction. No dedicated test.
 * **QUIC TLS identity, repair requests, ping / pong** stay Ed25519.
 * **The validator binary links RustCrypto `ml-dsa`** to sign with the identity key (deterministic signing). Every
   verification still goes through AWS-LC.
 * **v4.1 nodes after activation** drop the gossip packets that hold a binding chunk. Each chunk travels alone, so
-  nothing else is lost. No mixed-binary cluster test, as for the other gates.
+  nothing else is lost. After `enable_mldsa_identity_anchor` or `enable_mldsa_slot_signatures` they fork off
+  (consensus gates; release rule). No mixed-binary cluster test, as for the other gates.
 * **Validators are x86_64 only** (owner decision). Other architectures are not supported validator targets; the
   optional qemu aarch64 differential run is an extra check, not a validation of aarch64.
 
@@ -99,6 +110,16 @@ What is built and what is phased, with reasons and numbers: [`IDENTITY-KEYS.md`]
   v1 refused without `enable_x1_tx_v1_fees`).
 * **Same-batch re-sign** is tested below the e2e level only (runtime, banking consumer, `process_entries`,
   unified scheduler), because a localnet run cannot force two transactions into one batch.
+* **Upstream hang in the `solana-unified-scheduler-pool` tests (not ML-DSA code).** Its lib test binary
+  sometimes deadlocks at 4 test threads: the tests force an order of checkpoints between the test thread
+  and the pool's cleaner / timeout threads (`sleepless_testing`, cleaner interval and timeout 1 ms), and a
+  background thread that reaches a later checkpoint first (e.g. reports one expired timeout listener
+  before reporting none) waits forever. Seen in `test_scheduler_active_after_stale`,
+  `test_scheduler_schedule_execution_failure_{with,without}_extra_tx`, `test_scheduler_drop_overgrown` and
+  `test_scheduler_drop_stale`. Same build command, interleaved, 44 runs each: 5 hangs at this branch's head,
+  4 at `9dab8a22b5` (before the identity-anchor and slot-signature work), so it predates this work; each
+  test passes when run alone. `mldsa-tests/unit.sh` kills only that binary after 600 s and re-runs it once;
+  the hang is accepted only if the re-run passes. Not fixed here (upstream test code).
 * **No nightly rustfmt and no shellcheck locally**; CI covers them.
 * **Committed `.so` files.** The two `mldsa-program/verify-example/*.so` builds are checked in for the bank
   tests; the build is reproducible with the commands in `mldsa-program/verify-example/README.md`.
