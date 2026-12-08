@@ -208,14 +208,20 @@ validator's gossip, its shreds as leader and its votes. The design, with measure
   chains to every FEC set of the slot. Turbine, sigverify, repair and the blockstore carry it as ordinary shreds.
   Replay marks dead a full slot whose leader has an on-chain anchor and no valid signature (TowerBFT blocks;
   leaders without an anchor are accepted in this phase). Cost per slot: one 866 µs sign at the leader, one 62 µs
-  verify and one extra FEC set per node. Tested in unit tests, a three-node local cluster and the localnet e2e.
+  verify and one extra FEC set per node (77,792 B, about 194 KB/s per node; decided 2026-12-08: kept as is).
+  Tested in unit tests, a three-node local cluster and the localnet e2e.
+* **Anchor activation** (built, decided 2026-12-08): a set or rotation applies from the next block on the same
+  fork. Replay reads the anchor from the leader's primary vote account in the epoch stake snapshot, as of the slot's
+  parent bank, so every node reaches the same verdict, after restarts too. The leader signs each slot with whichever
+  configured key is anchored for it (`--mldsa-identity-next` during a rotation).
 * **Gossip signing** (phased): per-value ML-DSA does not fit a packet, and batched roots cost about 690 KB/s per
   node at 1,000 validators. ML-DSA stays on the binding, with ContactInfo later.
 * **Votes** (decided Dec 8: wait for a post-quantum Alpenglow certificate; not built): per-vote ML-DSA-87 at 1,000
   validators would be 38.4 M CU per slot (above `MAX_VOTE_UNITS`) and about 19 MB/s per node. An ML-DSA authorized
   voter works on chain through v1 today, but fork choice does not see those votes.
 
-The three owner decisions (anchor: yes; transport: trailing signature FEC set; votes: wait) are recorded in
+The owner decisions (anchor: yes; transport: trailing signature FEC set; votes: wait; bandwidth kept; activation one
+block after the change) are recorded in
 [`IDENTITY-KEYS.md`](IDENTITY-KEYS.md) and [`DECISIONS.md`](DECISIONS.md).
 
 ## 16. Splitting #71 and cleaning it up

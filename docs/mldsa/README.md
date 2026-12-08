@@ -140,11 +140,13 @@ Checked against `mldsa-cli --help` and the `x1-mldsa-sdk` exports at this head.
 
 ## Tests
 
-e2e at code head `c2a7bb5514` (identity anchor, slot signatures, replay rule): **541/541** rows over 15 validator
-runs, including `anchor-on` / `anchor-nokey` / `anchor-off`, each ending with a ledger replay from genesis; the
-three-node local cluster passes with the gate on (the anchored leader without a key is never rooted) and off. Rust
-unit tests at `a3a37e6ed1` (later commits add tests and the test runner only): **3,596 pass, 0 fail, 21 ignored**
-(29 crates); 9 `ENOMEM` snapshot tests passed at 1 thread (accepted). The `solana-unified-scheduler-pool` tests
+e2e at code head `0229c1f5be` (identity anchor, slot signatures, replay rule, one-block anchor activation):
+**543/543** rows over 15 validator runs, including `anchor-on` / `anchor-nokey` / `anchor-off`, each ending with a
+ledger replay from genesis (the slot right after the anchor's block is the first one rejected; a rotation switches
+the leader's key in the next block); the three-node local cluster passes with the gate on (an anchor set mid-epoch
+is enforced from the next block, the anchored leader without a key is never rooted again, a leader rotates with
+both keys and keeps rooting) and off. Rust unit tests at the same code: **3,605 pass, 0 fail, 21 ignored**
+(29 crates); 7 `ENOMEM` snapshot tests passed at 1 thread (accepted). The `solana-unified-scheduler-pool` tests
 have a known upstream hang (also at `9dab8a22b5`), handled by a watchdog and one re-run. JS **29/29** and differential AWS-LC vs RustCrypto on x86_64 (dispatched 11 + 7, portable 7)
 at `80f2ecdf2e`, unchanged since. Clippy with the repository flags is clean; `cargo sort`, lockfiles,
 `ci/nits.sh`, crate order and dev-context checks pass. Details and how to rerun: [`TESTING.md`](TESTING.md).

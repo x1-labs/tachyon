@@ -43,6 +43,8 @@ also only in #71:
 | trailing signature FEC set at the leader; signer handle on `ClusterInfo` | `turbine/src/broadcast_stage{,/standard_broadcast_run}.rs`, `gossip/src/cluster_info.rs`, `core/src/validator.rs` |
 | slot signature record, replay check, blockstore split of the record, `verify_ticks`, block errors | `ledger/src/shred/mldsa_slot_root.rs`, `ledger/src/{blockstore,blockstore_processor,block_error}.rs` |
 | freeze only after the slot signature check | `core/src/replay_stage.rs` |
+| anchor lookup: primary vote account from the epoch stake snapshot, key from the parent bank (one-block activation), snapshot floor | `ledger/src/blockstore_processor.rs` (`leader_identity_anchors`, tests `x1_anchor_lookup`) |
+| leader key choice per slot, `--mldsa-identity-next` (rotation) | `ledger/src/shred/mldsa_slot_root.rs` (`select_slot_signing_key`), `turbine/src/broadcast_stage/standard_broadcast_run.rs`, `gossip/src/cluster_info.rs` (`MlDsaSlotSigner`), `core/src/validator.rs`, `validator/src/{cli.rs,commands/run/,bin/solana-test-validator.rs}`, `test-validator/src/lib.rs`, `local-cluster/src/validator_configs.rs` |
 | bank tests (anchor, gate-off bank hash), three-node local cluster | `runtime/src/bank/tests.rs`, `local-cluster/tests/mldsa_slot_signatures.rs` |
 | anchor record vs. vote-state writes at the largest V4 size (TowerSync, Authorize, UpdateCommission, Withdraw, V3 -> V4) | `programs/vote/src/vote_processor.rs` (`tests::mldsa_identity_anchor_record`) |
 | local-cluster test TPU takes 8 KB transactions; `ClusterConfig::deactivated_features` | `core/src/validator.rs` (`ValidatorTpuConfig::new_for_tests`), `local-cluster/src/local_cluster.rs` |
