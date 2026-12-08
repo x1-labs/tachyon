@@ -4113,6 +4113,7 @@ dependencies = [
  "solana-define-syscall 5.1.0",
  "solana-instruction",
  "solana-pubkey 4.2.0",
+ "solana-sha256-hasher",
 ]
 
 [[package]]

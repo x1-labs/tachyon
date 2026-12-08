@@ -20,8 +20,8 @@
 
 use {
     crate::{
-        BINDING_CONTEXT, IdentityError, Level, ROTATION_CONTEXT, SLOT_ROOT_CONTEXT, identity_level,
-        key_commitment, short_key,
+        ANCHOR_CONTEXT, BINDING_CONTEXT, IDENTITY_SIGNING_CONTEXTS, IdentityError, Level,
+        ROTATION_CONTEXT, SLOT_ROOT_CONTEXT, identity_level, key_commitment, short_key,
     },
     ml_dsa::{KeyExport, MlDsa44, MlDsa87, SigningKey},
     serde_json::{Value, json},
@@ -134,7 +134,7 @@ impl MlDsaIdentityKeypair {
 
     fn sign(&self, message: &[u8], context: &[u8]) -> Vec<u8> {
         debug_assert!(
-            [BINDING_CONTEXT, ROTATION_CONTEXT, SLOT_ROOT_CONTEXT].contains(&context),
+            IDENTITY_SIGNING_CONTEXTS.contains(&context),
             "identity keys sign only with the identity contexts"
         );
         const MSG: &str = "context is shorter than 256 bytes";
@@ -169,6 +169,15 @@ impl MlDsaIdentityKeypair {
     /// [`crate::SlotRootSignature`]).
     pub(crate) fn sign_slot_root(&self, payload: &[u8]) -> Vec<u8> {
         self.sign(payload, SLOT_ROOT_CONTEXT)
+    }
+
+    /// On-chain identity anchor signature (message built by
+    /// [`crate::anchor`]).
+    pub(crate) fn sign_anchor_message(
+        &self,
+        message: &[u8; x1_mldsa_program::identity_anchor::MESSAGE_SIZE],
+    ) -> Vec<u8> {
+        self.sign(message, ANCHOR_CONTEXT)
     }
 
     /// Key file JSON (contains the secret seed: never log it).

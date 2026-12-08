@@ -33,6 +33,7 @@
 //!
 //! See `docs/mldsa/IDENTITY-KEYS.md`.
 
+pub mod anchor;
 pub mod binding;
 pub mod cache;
 pub mod chunks;
@@ -57,10 +58,17 @@ pub const ROTATION_CONTEXT: &[u8] = b"x1-mldsa-identity-rotation-v1";
 /// FIPS 204 context of the per-slot leader signature over the shred merkle
 /// root.
 pub const SLOT_ROOT_CONTEXT: &[u8] = b"x1-mldsa-slot-root-v1";
+/// FIPS 204 context of the on-chain identity anchor signature
+/// (`x1_mldsa_program::identity_anchor`).
+pub const ANCHOR_CONTEXT: &[u8] = x1_mldsa_program::identity_anchor::ANCHOR_CONTEXT;
 /// All contexts an identity key signs with. Tools that sign arbitrary
 /// messages (`mldsa-cli sign`) refuse them.
-pub const IDENTITY_SIGNING_CONTEXTS: &[&[u8]] =
-    &[BINDING_CONTEXT, ROTATION_CONTEXT, SLOT_ROOT_CONTEXT];
+pub const IDENTITY_SIGNING_CONTEXTS: &[&[u8]] = &[
+    BINDING_CONTEXT,
+    ROTATION_CONTEXT,
+    SLOT_ROOT_CONTEXT,
+    ANCHOR_CONTEXT,
+];
 
 /// Domain of [`key_commitment`].
 const KEY_COMMITMENT_DOMAIN: &[u8] = b"x1-mldsa-identity-key-v1";
@@ -131,6 +139,9 @@ pub enum IdentityError {
     LevelMismatch,
     /// The cache holds its maximum number of identities.
     CacheFull,
+    /// The identity has an on-chain identity anchor (vote account) and the
+    /// key is not the anchored one.
+    NotAnchoredKey,
 }
 
 impl fmt::Display for IdentityError {
@@ -143,6 +154,9 @@ impl fmt::Display for IdentityError {
             Self::InvalidSignature => f.write_str("invalid ML-DSA signature"),
             Self::InvalidRotationSignature => f.write_str("invalid ML-DSA rotation signature"),
             Self::IdentityMismatch => f.write_str("record identity does not match its signer"),
+            Self::NotAnchoredKey => {
+                f.write_str("key is not the identity's on-chain anchored ML-DSA key")
+            }
             Self::RebindWithoutRotation => {
                 f.write_str("identity already bound to another ML-DSA key; no valid rotation")
             }

@@ -15,6 +15,7 @@ targets = ["x86_64-unknown-linux-gnu"]
 [dependencies]
 solana-instruction = { workspace = true, features = ["std"] }
 solana-pubkey = { workspace = true }
+solana-sha256-hasher = { workspace = true, features = ["sha2"] }
 
 [target.'cfg(target_os = "solana")'.dependencies]
 solana-define-syscall = "5.1.0"

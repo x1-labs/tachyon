@@ -14,9 +14,18 @@
 //!   signatures can therefore publish chunks for any identity, but cannot
 //!   move an identity this node has pinned to a key of their choosing.
 //!
-//! The pin lives in memory. A node that starts after an Ed25519 break and
-//! never saw the honest binding has nothing to compare against; the durable
-//! anchor for that case is phased (see `docs/mldsa/IDENTITY-KEYS.md`).
+//! The pin lives in memory. The durable source is the on-chain identity
+//! anchor (`x1_mldsa_program::identity_anchor`, a commitment in the vote
+//! account, `enable_mldsa_identity_anchor`), loaded with
+//! [`MlDsaIdentityCache::set_onchain_anchors`] from the root bank. It takes
+//! precedence over gossip:
+//!
+//! * an identity with an anchor accepts only a binding whose key is an
+//!   anchored one; such a binding replaces whatever was pinned (no rotation
+//!   needed: the chain already authorized the key), and a pinned key that
+//!   no anchor names is dropped when the anchors are loaded;
+//! * an identity without an anchor follows the trust-on-first-use rules
+//!   above.
 
 use {
     crate::{IdentityError, Level, MlDsaIdentityBinding, chunks},
@@ -48,9 +57,32 @@ pub enum CacheUpdate {
     Rotated,
 }
 
+/// An on-chain identity anchor: vote account, level and commitment
+/// (`x1_mldsa_program::identity_anchor::commitment`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AnchoredKey {
+    pub vote_account: Pubkey,
+    pub level: u8,
+    pub commitment: [u8; 32],
+}
+
+impl AnchoredKey {
+    /// Whether `public_key` at `level` is this anchor's key for `identity`.
+    pub fn matches(&self, identity: &Pubkey, level: Level, public_key: &[u8]) -> bool {
+        self.level == level.as_u8()
+            && x1_mldsa_program::identity_anchor::commitment(
+                self.level,
+                public_key,
+                identity,
+                &self.vote_account,
+            ) == self.commitment
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct MlDsaIdentityCache {
     entries: HashMap<Pubkey, BoundKey>,
+    anchors: HashMap<Pubkey, Vec<AnchoredKey>>,
 }
 
 impl MlDsaIdentityCache {
@@ -74,6 +106,34 @@ impl MlDsaIdentityCache {
         self.entries.iter()
     }
 
+    /// The on-chain anchors of `identity`.
+    pub fn anchors(&self, identity: &Pubkey) -> &[AnchoredKey] {
+        self.anchors.get(identity).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// Replace the on-chain anchors (from the root bank's vote accounts) and
+    /// drop every pinned key that an anchored identity's anchors do not
+    /// name. Returns the identities whose pin was dropped.
+    pub fn set_onchain_anchors(
+        &mut self,
+        anchors: HashMap<Pubkey, Vec<AnchoredKey>>,
+    ) -> Vec<Pubkey> {
+        self.anchors = anchors;
+        let anchors = &self.anchors;
+        let mut dropped = vec![];
+        self.entries.retain(|identity, bound| {
+            let keep = anchors.get(identity).is_none_or(|a| {
+                a.iter()
+                    .any(|a| a.matches(identity, bound.level, &bound.public_key))
+            });
+            if !keep {
+                dropped.push(*identity);
+            }
+            keep
+        });
+        dropped
+    }
+
     /// Verify `binding` (signed in gossip by `signer`) and apply it.
     pub fn insert(
         &mut self,
@@ -84,16 +144,30 @@ impl MlDsaIdentityCache {
             return Err(IdentityError::IdentityMismatch);
         }
         let commitment = binding.commitment();
+        let anchors = self.anchors(&binding.identity);
+        let anchored = !anchors.is_empty();
+        // On-chain anchor: only an anchored key, and it wins over the pin.
+        if anchored
+            && !anchors
+                .iter()
+                .any(|a| a.matches(&binding.identity, binding.level, &binding.public_key))
+        {
+            return Err(IdentityError::NotAnchoredKey);
+        }
         // Cheap checks against the pinned entry before any ML-DSA verify.
         let update = match self.entries.get(&binding.identity) {
             None if self.entries.len() >= MAX_CACHED_IDENTITIES => {
                 return Err(IdentityError::CacheFull);
             }
             None => CacheUpdate::New,
-            Some(pinned) if binding.issued_at <= pinned.issued_at => {
+            Some(pinned)
+                if binding.issued_at <= pinned.issued_at
+                    && (!anchored || pinned.commitment == commitment) =>
+            {
                 return Err(IdentityError::Stale);
             }
             Some(pinned) if pinned.commitment == commitment => CacheUpdate::Refreshed,
+            Some(_) if anchored => CacheUpdate::Rotated,
             Some(pinned) => {
                 binding.verify_rotation(pinned.level, &pinned.public_key)?;
                 CacheUpdate::Rotated
@@ -270,5 +344,88 @@ mod tests {
         let id = Pubkey::new_unique();
         let b = MlDsaIdentityBinding::new(id, &k, 1);
         assert_eq!(cache.insert(&id, &b), Err(IdentityError::CacheFull));
+    }
+
+    fn anchor(k: &MlDsaIdentityKeypair, id: &Pubkey, vote: &Pubkey) -> AnchoredKey {
+        AnchoredKey {
+            vote_account: *vote,
+            level: k.level().as_u8(),
+            commitment: crate::anchor::anchor_commitment(k, id, vote),
+        }
+    }
+
+    #[test]
+    fn onchain_anchor_takes_precedence_over_gossip() {
+        let id = Pubkey::new_unique();
+        let vote = Pubkey::new_unique();
+        let (anchored, squatter, next) = (
+            key(Level::MlDsa87, 1),
+            key(Level::MlDsa87, 2),
+            key(Level::MlDsa44, 3),
+        );
+        let mut cache = MlDsaIdentityCache::new();
+        // Trust on first use pins a squatter's binding (e.g. published with a
+        // forged Ed25519 signature before this node saw the honest one).
+        assert_eq!(
+            cache.insert(&id, &MlDsaIdentityBinding::new(id, &squatter, 5)),
+            Ok(CacheUpdate::New)
+        );
+        // The on-chain anchor names another key: the pin is dropped ...
+        let anchors = HashMap::from([(id, vec![anchor(&anchored, &id, &vote)])]);
+        assert_eq!(cache.set_onchain_anchors(anchors.clone()), vec![id]);
+        assert!(cache.get(&id).is_none());
+        // ... the squatter cannot bind again, even with a newer binding ...
+        assert_eq!(
+            cache.insert(&id, &MlDsaIdentityBinding::new(id, &squatter, 9)),
+            Err(IdentityError::NotAnchoredKey)
+        );
+        // ... and the anchored key binds, whatever its issued_at.
+        assert_eq!(
+            cache.insert(&id, &MlDsaIdentityBinding::new(id, &anchored, 1)),
+            Ok(CacheUpdate::New)
+        );
+        assert_eq!(
+            cache.get(&id).unwrap().public_key.as_slice(),
+            anchored.public_key()
+        );
+        // Replays of the anchored binding are stale; refreshes are fine.
+        assert_eq!(
+            cache.insert(&id, &MlDsaIdentityBinding::new(id, &anchored, 1)),
+            Err(IdentityError::Stale)
+        );
+        assert_eq!(
+            cache.insert(&id, &MlDsaIdentityBinding::new(id, &anchored, 2)),
+            Ok(CacheUpdate::Refreshed)
+        );
+        // Loading the same anchors again keeps the pin.
+        assert!(cache.set_onchain_anchors(anchors).is_empty());
+        assert!(cache.get(&id).is_some());
+        // An on-chain rotation to `next`: the old pin is dropped and the new
+        // key binds without a gossip rotation record.
+        let rotated = HashMap::from([(id, vec![anchor(&next, &id, &vote)])]);
+        assert_eq!(cache.set_onchain_anchors(rotated), vec![id]);
+        assert_eq!(
+            cache.insert(&id, &MlDsaIdentityBinding::new(id, &next, 1)),
+            Ok(CacheUpdate::New)
+        );
+        // Without anchors, trust on first use again (other identities are
+        // never affected by an anchor).
+        let other = Pubkey::new_unique();
+        assert_eq!(
+            cache.insert(&other, &MlDsaIdentityBinding::new(other, &squatter, 1)),
+            Ok(CacheUpdate::New)
+        );
+        assert!(cache.set_onchain_anchors(HashMap::new()).is_empty());
+        assert_eq!(cache.len(), 2);
+        // An anchor for another node identity or vote account does not match.
+        let a = anchor(&anchored, &id, &vote);
+        assert!(a.matches(&id, Level::MlDsa87, anchored.public_key()));
+        assert!(!a.matches(&other, Level::MlDsa87, anchored.public_key()));
+        assert!(!a.matches(&id, Level::MlDsa44, anchored.public_key()));
+        assert!(!anchor(&anchored, &id, &Pubkey::new_unique()).matches(
+            &id,
+            Level::MlDsa87,
+            squatter.public_key()
+        ));
     }
 }

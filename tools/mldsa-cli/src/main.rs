@@ -57,6 +57,46 @@ enum Cmd {
         #[arg(long)]
         force: bool,
     },
+    /// Set or rotate the validator's on-chain ML-DSA identity anchor: the
+    /// commitment to its ML-DSA identity key in its vote account
+    /// (enable_mldsa_identity_anchor). Signed by the node identity (Ed25519)
+    /// and, through the ML-DSA precompile, by the identity key: the new key
+    /// for a first set, the anchored key for a rotation (--new-key). An
+    /// ML-DSA-87 signer needs enable_tx_v1_8k (the transaction is ~7.6 KB).
+    IdentityAnchor {
+        #[command(flatten)]
+        net: NetArgs,
+        /// The vote account.
+        #[arg(long)]
+        vote_account: Pubkey,
+        /// The node identity keypair (Ed25519; must be the vote account's
+        /// node identity). May be the same file as --payer.
+        #[arg(long)]
+        identity: PathBuf,
+        /// ML-DSA identity key: the key to anchor (set), or the anchored key
+        /// (rotate).
+        #[arg(long)]
+        key: PathBuf,
+        /// Rotate the anchor to this ML-DSA identity key (signed by --key).
+        #[arg(long)]
+        new_key: Option<PathBuf>,
+        /// Record sequence the change applies to (default: read from the
+        /// vote account).
+        #[arg(long)]
+        sequence: Option<u64>,
+        #[command(flatten)]
+        txo: TxArgs,
+    },
+    /// Show the ML-DSA identity anchor record of a vote account.
+    IdentityAnchorShow {
+        #[arg(long, default_value = "http://127.0.0.1:18899")]
+        url: String,
+        #[arg(long)]
+        vote_account: Pubkey,
+        /// Print one JSON object.
+        #[arg(long)]
+        json: bool,
+    },
     /// Generate a throwaway Ed25519 keypair file (Solana JSON format, mode 0600)
     /// for use as --payer / --ed25519.
     Ed25519Keygen {
@@ -186,6 +226,8 @@ struct TxArgs {
 }
 
 const PRECOMPILE_CU: u32 = 10_000;
+/// ML-DSA-87 precompile signature (38,400) + vote program (2,100) + margin.
+const IDENTITY_ANCHOR_CU: u32 = 45_000;
 const PRECOMPILE_LOADED: u32 = 64 * 1024;
 
 impl TxArgs {
@@ -382,6 +424,110 @@ fn run(cli: Cli) -> Result<()> {
                 out.display()
             );
             println!("identity key: {}", key.short());
+        }
+        Cmd::IdentityAnchor {
+            net,
+            vote_account,
+            identity,
+            key,
+            new_key,
+            sequence,
+            txo,
+        } => {
+            use x1_mldsa_identity::{
+                MlDsaIdentityKeypair,
+                anchor::{AnchorRecord, rotate_anchor_instructions, set_anchor_instructions},
+            };
+            let read_key = |path: &PathBuf| {
+                MlDsaIdentityKeypair::read_key_file(path)
+                    .map_err(|e| anyhow!("reading ML-DSA identity key {}: {e}", path.display()))
+            };
+            let identity = read_payer(&identity)?;
+            let key = read_key(&key)?;
+            let new_key = new_key.as_ref().map(read_key).transpose()?;
+            let sequence = match sequence {
+                Some(sequence) => sequence,
+                None => {
+                    let account = rpc(&net.url)
+                        .get_account(&vote_account)
+                        .with_context(|| format!("reading vote account {vote_account}"))?;
+                    AnchorRecord::from_vote_account_data(&account.data).map_or(0, |r| r.sequence)
+                }
+            };
+            let instructions = match &new_key {
+                None => set_anchor_instructions(&key, &vote_account, &identity.pubkey(), sequence),
+                Some(new_key) => rotate_anchor_instructions(
+                    &key,
+                    new_key,
+                    &vote_account,
+                    &identity.pubkey(),
+                    sequence,
+                ),
+            }
+            .map_err(|e| anyhow!("building the anchor instructions: {e}"))?;
+            let label = if new_key.is_some() {
+                "identity-anchor-rotate"
+            } else {
+                "identity-anchor-set"
+            };
+            eprintln!(
+                "{label}: vote account {vote_account}, signer key {}{}, sequence {sequence}",
+                key.short(),
+                new_key
+                    .as_ref()
+                    .map(|k| format!(", new key {}", k.short()))
+                    .unwrap_or_default()
+            );
+            let opts = txo.options(IDENTITY_ANCHOR_CU, PRECOMPILE_LOADED);
+            run_send(&net, &txo, label, &[&identity], |payer, bh| {
+                tx::build_v1_signed(payer, &[&identity], &instructions, bh, &opts)
+            })?;
+        }
+        Cmd::IdentityAnchorShow {
+            url,
+            vote_account,
+            json,
+        } => {
+            let account = rpc(&url)
+                .get_account(&vote_account)
+                .with_context(|| format!("reading vote account {vote_account}"))?;
+            let node = x1_mldsa_program::identity_anchor::vote_account_node_identity(&account.data);
+            let record =
+                x1_mldsa_identity::anchor::AnchorRecord::from_vote_account_data(&account.data);
+            let current = matches!((&record, &node), (Some(r), Some(n)) if r.node_identity == *n);
+            if json {
+                println!(
+                    "{}",
+                    json!({
+                        "vote_account": vote_account.to_string(),
+                        "node_identity": node.map(|n| n.to_string()),
+                        "anchored": record.is_some(),
+                        "current": current,
+                        "level": record.map(|r| r.level),
+                        "sequence": record.map(|r| r.sequence),
+                        "slot": record.map(|r| r.slot),
+                        "commitment": record.map(|r| hex::encode(r.commitment)),
+                    })
+                );
+            } else if let Some(r) = record {
+                println!("vote account: {vote_account}");
+                println!("level:        ML-DSA-{}", r.level);
+                println!("sequence:     {}", r.sequence);
+                println!("set in slot:  {}", r.slot);
+                println!("commitment:   {}", hex::encode(r.commitment));
+                println!(
+                    "identity:     {}{}",
+                    r.node_identity,
+                    if current {
+                        ""
+                    } else {
+                        " (stale: not the current node identity)"
+                    }
+                );
+            } else {
+                println!("vote account: {vote_account}");
+                println!("no ML-DSA identity anchor");
+            }
         }
         Cmd::Ed25519Keygen { out, force, show } => {
             if let Some(path) = show {

@@ -127,6 +127,21 @@ declare_process_instruction!(Entrypoint, DEFAULT_COMPUTE_UNITS, |invoke_context|
             .consume_checked(BLS_PROOF_OF_POSSESSION_VERIFICATION_COMPUTE_UNITS)
             .map_err(|_| InstructionError::ComputationalBudgetExceeded)
     };
+    // X1: the ML-DSA identity anchor (a tag that is not a VoteInstruction;
+    // before the gate it falls through and fails to deserialize, exactly
+    // like any unknown instruction).
+    if invoke_context
+        .get_feature_set()
+        .enable_mldsa_identity_anchor
+        && x1_mldsa_program::identity_anchor::AnchorInstruction::is_anchor_instruction(data)
+    {
+        return crate::mldsa_identity_anchor::process(
+            invoke_context,
+            &instruction_context,
+            &mut me,
+        );
+    }
+
     match limited_deserialize(data, solana_packet::PACKET_DATA_SIZE as u64)? {
         VoteInstruction::InitializeAccount(vote_init) => {
             let rent =

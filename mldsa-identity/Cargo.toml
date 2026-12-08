@@ -18,8 +18,10 @@ hex = { workspace = true }
 # Every verification goes through x1-mldsa-verify (AWS-LC).
 ml-dsa = { workspace = true, features = ["alloc"] }
 serde_json = { workspace = true }
+solana-instruction = { workspace = true }
 solana-pubkey = { workspace = true }
 solana-sha256-hasher = { workspace = true, features = ["sha2"] }
+x1-mldsa-program = { workspace = true }
 x1-mldsa-verify = { workspace = true }
 
 [dev-dependencies]

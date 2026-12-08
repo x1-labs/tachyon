@@ -14280,3 +14280,370 @@ fn test_mldsa_accounts_gate_off_in_batch_upstream_results() {
         &vec![Ok(()), Ok(()), Err(TransactionError::AlreadyProcessed)]
     );
 }
+
+// X1 `enable_mldsa_identity_anchor`: the ML-DSA identity anchor in the vote
+// account (vote-program instruction + ML-DSA precompile, both signatures).
+
+struct AnchorSetup {
+    genesis_config: GenesisConfig,
+    payer: Keypair,
+    node: Keypair,
+    withdrawer: Keypair,
+    vote: Pubkey,
+}
+
+fn anchor_setup(anchor_gate: bool) -> AnchorSetup {
+    let payer = Keypair::new_from_array([31; 32]);
+    let node = Keypair::new_from_array([32; 32]);
+    let withdrawer = Keypair::new_from_array([33; 32]);
+    let vote = Pubkey::new_from_array([34; 32]);
+    let GenesisConfigInfo {
+        mut genesis_config, ..
+    } = create_genesis_config_with_leader(1_000_000_000_000, &Pubkey::new_from_array([35; 32]), 42);
+    let mut inactive = vec![feature_set::enable_mldsa_precompile::id()];
+    if !anchor_gate {
+        inactive.push(feature_set::enable_mldsa_identity_anchor::id());
+    }
+    crate::genesis_utils::deactivate_features(&mut genesis_config, &inactive);
+    genesis_config.add_account(
+        payer.pubkey(),
+        AccountSharedData::new(100_000_000_000, 0, &system_program::id()),
+    );
+    genesis_config.add_account(
+        node.pubkey(),
+        AccountSharedData::new(1_000_000_000, 0, &system_program::id()),
+    );
+    let vote_account = create_v4_account_with_authorized(
+        &node.pubkey(),
+        &node.pubkey(),
+        [0; BLS_PUBLIC_KEY_COMPRESSED_SIZE],
+        &withdrawer.pubkey(),
+        0,
+        &withdrawer.pubkey(),
+        0,
+        &withdrawer.pubkey(),
+        1_000_000_000,
+    );
+    genesis_config.add_account(vote, vote_account);
+    AnchorSetup {
+        genesis_config,
+        payer,
+        node,
+        withdrawer,
+        vote,
+    }
+}
+
+/// A bank of `genesis_config` with v1 transactions and the ML-DSA precompile
+/// active (activated the way a cluster would, creating the precompile
+/// account).
+fn anchor_bank(genesis_config: &GenesisConfig) -> (Arc<Bank>, Arc<RwLock<BankForks>>) {
+    let mut bank = Bank::new_for_tests(genesis_config);
+    bank.activate_feature(&feature_set::enable_tx_v1::id());
+    let gate = feature_set::enable_mldsa_precompile::id();
+    bank.store_account(&gate, &feature::create_account(&Feature::default(), 42));
+    bank.compute_and_apply_new_feature_activations();
+    let (bank, bank_forks) = bank.wrap_with_bank_forks_for_tests();
+    let bank = new_from_parent_with_fork_next_slot(bank, bank_forks.as_ref());
+    assert!(bank.feature_set.is_active(&gate));
+    (bank, bank_forks)
+}
+
+fn anchor_tx(
+    bank: &Bank,
+    payer: &Keypair,
+    signers: &[&Keypair],
+    instructions: &[Instruction],
+) -> VersionedTransaction {
+    let message = v1::Message::try_compile_with_config(
+        &payer.pubkey(),
+        instructions,
+        bank.last_blockhash(),
+        v1::TransactionConfig {
+            compute_unit_limit: Some(60_000),
+            loaded_accounts_data_size_limit: Some(256 * 1024),
+            ..v1::TransactionConfig::empty()
+        },
+    )
+    .unwrap();
+    VersionedTransaction::try_new(VersionedMessage::V1(message), signers).unwrap()
+}
+
+fn anchor_record(bank: &Bank, vote: &Pubkey) -> Option<x1_mldsa_identity::anchor::AnchorRecord> {
+    x1_mldsa_identity::anchor::AnchorRecord::from_vote_account_data(
+        bank.get_account(vote).unwrap().data(),
+    )
+}
+
+fn process_one(bank: &Bank, tx: VersionedTransaction) -> Result<()> {
+    bank.try_process_entry_transactions(vec![tx])
+        .unwrap()
+        .pop()
+        .unwrap()
+}
+
+#[test]
+fn test_mldsa_identity_anchor_set_rotate_and_rejections() {
+    use x1_mldsa_identity::{
+        Level, MlDsaIdentityKeypair,
+        anchor::{anchor_commitment, rotate_anchor_instructions, set_anchor_instructions},
+    };
+    let AnchorSetup {
+        genesis_config,
+        payer,
+        node,
+        withdrawer,
+        vote,
+    } = anchor_setup(true);
+    let (bank, _bank_forks) = anchor_bank(&genesis_config);
+    let key = MlDsaIdentityKeypair::from_seed(Level::MlDsa87, &[1; 32]).unwrap();
+    let key2 = MlDsaIdentityKeypair::from_seed(Level::MlDsa44, &[2; 32]).unwrap();
+    let wrong = MlDsaIdentityKeypair::from_seed(Level::MlDsa87, &[3; 32]).unwrap();
+    let vote_before = bank.get_account(&vote).unwrap();
+    assert_eq!(anchor_record(&bank, &vote), None);
+
+    let set = set_anchor_instructions(&key, &vote, &node.pubkey(), 0).unwrap();
+    let tx = anchor_tx(&bank, &payer, &[&payer, &node], &set);
+    let size = wincode::serialized_size(&tx).unwrap();
+    println!("ML-DSA-87 anchor set transaction: {size} bytes");
+    let set44 = set_anchor_instructions(&key2, &vote, &node.pubkey(), 0).unwrap();
+    let size44 =
+        wincode::serialized_size(&anchor_tx(&bank, &payer, &[&payer, &node], &set44)).unwrap();
+    println!("ML-DSA-44 anchor set transaction: {size44} bytes");
+    // Over the 4096-byte v1 limit: needs enable_tx_v1_8k (8192 bytes).
+    assert!(size as usize > v1::MAX_TRANSACTION_SIZE && size <= 8192);
+
+    // Missing signer: the node identity does not sign.
+    let mut unsigned = set.clone();
+    unsigned[1].accounts[1].is_signer = false;
+    assert_eq!(
+        process_one(&bank, anchor_tx(&bank, &payer, &[&payer], &unsigned)),
+        Err(TransactionError::InstructionError(
+            1,
+            InstructionError::MissingRequiredSignature
+        ))
+    );
+    // Wrong identity: another signer in the node identity's place.
+    let impostor = Keypair::new_from_array([36; 32]);
+    let wrong_identity = set_anchor_instructions(&key, &vote, &impostor.pubkey(), 0).unwrap();
+    assert_eq!(
+        process_one(
+            &bank,
+            anchor_tx(&bank, &payer, &[&payer, &impostor], &wrong_identity)
+        ),
+        Err(TransactionError::InstructionError(
+            1,
+            InstructionError::InvalidArgument
+        ))
+    );
+    // Wrong ML-DSA signature: the precompile rejects the transaction.
+    let mut tampered = set.clone();
+    let sig_offset = usize::from(u16::from_le_bytes([
+        tampered[0].data[4],
+        tampered[0].data[5],
+    ]));
+    tampered[0].data[sig_offset + 10] ^= 1;
+    assert_matches!(
+        process_one(&bank, anchor_tx(&bank, &payer, &[&payer, &node], &tampered)),
+        Err(TransactionError::InstructionError(0, _))
+    );
+    // A valid ML-DSA signature by another key than the one committed to.
+    let mut other_key = set_anchor_instructions(&wrong, &vote, &node.pubkey(), 0).unwrap();
+    other_key[1] = set[1].clone();
+    assert_eq!(
+        process_one(
+            &bank,
+            anchor_tx(&bank, &payer, &[&payer, &node], &other_key)
+        ),
+        Err(TransactionError::InstructionError(
+            1,
+            InstructionError::MissingRequiredSignature
+        ))
+    );
+    // No ML-DSA instruction at all.
+    assert_eq!(
+        process_one(&bank, anchor_tx(&bank, &payer, &[&payer, &node], &set[1..])),
+        Err(TransactionError::InstructionError(
+            0,
+            InstructionError::MissingRequiredSignature
+        ))
+    );
+    // Nothing above changed the vote account.
+    assert_eq!(bank.get_account(&vote).unwrap(), vote_before);
+
+    // Set.
+    assert_eq!(process_one(&bank, tx), Ok(()));
+    let record = anchor_record(&bank, &vote).unwrap();
+    assert_eq!(record.sequence, 1);
+    assert_eq!(record.level, 87);
+    assert_eq!(record.node_identity, node.pubkey());
+    assert_eq!(
+        record.commitment,
+        anchor_commitment(&key, &node.pubkey(), &vote)
+    );
+    // The vote state (prefix) is unchanged and still deserializes.
+    let after = bank.get_account(&vote).unwrap();
+    assert_eq!(after.data()[..3634], vote_before.data()[..3634]);
+    assert!(bincode::deserialize::<VoteStateVersions>(after.data()).is_ok());
+
+    // Replay of the set (a new transaction with the same instructions), and
+    // a set over an existing record.
+    let replay = anchor_tx(&bank, &payer, &[&payer, &node], &set);
+    let tx = anchor_tx(&bank, &node, &[&node], &set);
+    assert_eq!(
+        process_one(&bank, tx),
+        Err(TransactionError::InstructionError(
+            1,
+            InstructionError::AccountAlreadyInitialized
+        ))
+    );
+    drop(replay);
+
+    // Rotation signed by the new key itself (not the anchored one).
+    let self_signed = rotate_anchor_instructions(&key2, &key2, &vote, &node.pubkey(), 1).unwrap();
+    assert_eq!(
+        process_one(
+            &bank,
+            anchor_tx(&bank, &payer, &[&payer, &node], &self_signed)
+        ),
+        Err(TransactionError::InstructionError(
+            1,
+            InstructionError::MissingRequiredSignature
+        ))
+    );
+    // Rotation with a stale sequence.
+    let stale = rotate_anchor_instructions(&key, &key2, &vote, &node.pubkey(), 0).unwrap();
+    assert_eq!(
+        process_one(&bank, anchor_tx(&bank, &payer, &[&payer, &node], &stale)),
+        Err(TransactionError::InstructionError(
+            1,
+            InstructionError::MissingRequiredSignature
+        ))
+    );
+    // Rotate: the anchored key signs the successor's commitment.
+    let rotate = rotate_anchor_instructions(&key, &key2, &vote, &node.pubkey(), 1).unwrap();
+    assert_eq!(
+        process_one(&bank, anchor_tx(&bank, &payer, &[&payer, &node], &rotate)),
+        Ok(())
+    );
+    let record = anchor_record(&bank, &vote).unwrap();
+    assert_eq!(record.sequence, 2);
+    assert_eq!(record.level, 44);
+    assert_eq!(
+        record.commitment,
+        anchor_commitment(&key2, &node.pubkey(), &vote)
+    );
+    // Replay of the rotation: the sequence moved on.
+    assert_eq!(
+        process_one(&bank, anchor_tx(&bank, &node, &[&node], &rotate)),
+        Err(TransactionError::InstructionError(
+            1,
+            InstructionError::MissingRequiredSignature
+        ))
+    );
+
+    // The vote program's own writes keep the record (prefix only).
+    let new_node = Keypair::new_from_array([37; 32]);
+    let update = vote_instruction::update_validator_identity(
+        &vote,
+        &withdrawer.pubkey(),
+        &new_node.pubkey(),
+    );
+    assert_eq!(
+        process_one(
+            &bank,
+            anchor_tx(&bank, &payer, &[&payer, &withdrawer, &new_node], &[update])
+        ),
+        Ok(())
+    );
+    assert_eq!(anchor_record(&bank, &vote), Some(record));
+    // ... but a record made for the previous node identity no longer
+    // counts; the new identity sets its own, continuing the sequence (so the
+    // old identity's signed messages cannot be replayed).
+    let data = bank.get_account(&vote).unwrap().data().to_vec();
+    assert_eq!(
+        x1_mldsa_identity::anchor::AnchorRecord::for_identity(&data, &node.pubkey()),
+        Some(record)
+    );
+    assert_eq!(
+        x1_mldsa_identity::anchor::AnchorRecord::for_identity(&data, &new_node.pubkey()),
+        None
+    );
+    let reset = set_anchor_instructions(&key, &vote, &new_node.pubkey(), 2).unwrap();
+    bank.transfer(1_000_000_000, &payer, &new_node.pubkey())
+        .unwrap();
+    assert_eq!(
+        process_one(
+            &bank,
+            anchor_tx(&bank, &payer, &[&payer, &new_node], &reset)
+        ),
+        Ok(())
+    );
+    let record = anchor_record(&bank, &vote).unwrap();
+    assert_eq!(record.sequence, 3);
+    assert_eq!(record.node_identity, new_node.pubkey());
+}
+
+/// With `enable_mldsa_identity_anchor` inactive the anchor instruction is an
+/// unknown vote instruction: it fails exactly like any other undecodable
+/// instruction data, changes no account, and the bank hash is the same as
+/// for the same transaction with garbage in place of the anchor instruction.
+#[test]
+fn test_mldsa_identity_anchor_gate_off_bank_hash_unchanged() {
+    use x1_mldsa_identity::{Level, MlDsaIdentityKeypair, anchor::set_anchor_instructions};
+    let key = MlDsaIdentityKeypair::from_seed(Level::MlDsa87, &[1; 32]).unwrap();
+
+    let setup_off = anchor_setup(false);
+    let setup_on = anchor_setup(true);
+    let run = |anchor_gate: bool, garbage: bool| {
+        // One genesis per gate state (its creation time is part of the hash).
+        let AnchorSetup {
+            genesis_config,
+            payer,
+            node,
+            vote,
+            ..
+        } = if anchor_gate { &setup_on } else { &setup_off };
+        let vote = *vote;
+        let (bank, bank_forks) = anchor_bank(genesis_config);
+        assert_eq!(
+            bank.feature_set
+                .is_active(&feature_set::enable_mldsa_identity_anchor::id()),
+            anchor_gate
+        );
+        let vote_before = bank.get_account(&vote).unwrap();
+        let mut ixs = set_anchor_instructions(&key, &vote, &node.pubkey(), 0).unwrap();
+        if garbage {
+            // Same length, accounts and precompile instruction; the data is
+            // not a vote instruction.
+            ixs[1].data = vec![0xee; ixs[1].data.len()];
+        }
+        let result = process_one(&bank, anchor_tx(&bank, payer, &[payer, node], &ixs));
+        let vote_after = bank.get_account(&vote).unwrap();
+        let bank = new_from_parent_with_fork_next_slot(bank, bank_forks.as_ref());
+        bank.freeze();
+        (result, vote_before == vote_after, bank.hash())
+    };
+
+    let (anchor_off, unchanged, hash_anchor_off) = run(false, false);
+    let (garbage_off, _, hash_garbage_off) = run(false, true);
+    assert_eq!(
+        anchor_off,
+        Err(TransactionError::InstructionError(
+            1,
+            InstructionError::InvalidInstructionData
+        ))
+    );
+    assert_eq!(anchor_off, garbage_off);
+    assert!(unchanged);
+    assert_eq!(hash_anchor_off, hash_garbage_off);
+
+    // Sanity: with the gate on, the same transaction succeeds and changes
+    // the bank hash; garbage still fails the same way.
+    let (anchor_on, unchanged_on, hash_anchor_on) = run(true, false);
+    let (garbage_on, _, _) = run(true, true);
+    assert_eq!(anchor_on, Ok(()));
+    assert!(!unchanged_on);
+    assert_ne!(hash_anchor_on, hash_anchor_off);
+    assert_eq!(garbage_on, garbage_off);
+}

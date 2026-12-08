@@ -1,6 +1,7 @@
 #![cfg(feature = "agave-unstable-api")]
 #![cfg_attr(feature = "frozen-abi", feature(min_specialization))]
 
+mod mldsa_identity_anchor;
 pub mod vote_processor;
 pub mod vote_state;
 

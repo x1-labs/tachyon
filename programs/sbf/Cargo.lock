@@ -6894,6 +6894,7 @@ dependencies = [
  "trees",
  "wincode",
  "x1-mldsa-identity",
+ "x1-mldsa-program",
  "x1-mldsa-verify",
 ]
 
@@ -7620,6 +7621,7 @@ dependencies = [
  "trees",
  "wincode",
  "x1-mldsa-identity",
+ "x1-mldsa-program",
 ]
 
 [[package]]
@@ -10428,6 +10430,7 @@ dependencies = [
  "solana-system-interface 3.2.0",
  "solana-transaction-context",
  "solana-vote-interface",
+ "x1-mldsa-program",
 ]
 
 [[package]]
@@ -12258,8 +12261,10 @@ dependencies = [
  "hex",
  "ml-dsa",
  "serde_json",
+ "solana-instruction",
  "solana-pubkey 4.2.0",
  "solana-sha256-hasher",
+ "x1-mldsa-program",
  "x1-mldsa-verify",
 ]
 
@@ -12270,6 +12275,7 @@ dependencies = [
  "solana-define-syscall 5.1.0",
  "solana-instruction",
  "solana-pubkey 4.2.0",
+ "solana-sha256-hasher",
 ]
 
 [[package]]

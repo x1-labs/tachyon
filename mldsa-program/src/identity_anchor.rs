@@ -1,0 +1,559 @@
+//! X1 ML-DSA identity anchor: the durable, on-chain commitment to a
+//! validator's ML-DSA identity key, stored in its vote account.
+//!
+//! This module is the single specification of the bytes; the vote program
+//! writes the record, the validator (replay, identity service) reads it. It
+//! has no cryptographic dependency beyond SHA-256: the ML-DSA signature that
+//! authorizes a change is verified by the ML-DSA precompile
+//! ([`crate::id`]) in the same transaction, and the vote program only checks
+//! that such a precompile instruction is present with the expected public
+//! key, context and message (see [`find_anchor_signature`]).
+//!
+//! # Commitment
+//!
+//! ```text
+//! commitment = SHA-256( COMMITMENT_DOMAIN || level (u8: 44 or 87)
+//!                       || ML-DSA public key || node identity (32) || vote account (32) )
+//! ```
+//!
+//! # Record (128 bytes at offset [`RECORD_OFFSET`] = 3,634 of the 3,762-byte vote account)
+//!
+//! | bytes    | field |
+//! |----------|-------|
+//! | 0..8     | magic `X1MLDSAI` |
+//! | 8        | record version (1) |
+//! | 9        | level (44 or 87) |
+//! | 10..16   | zero |
+//! | 16..24   | sequence (u64 LE): 1 for the first set, +1 for every change |
+//! | 24..32   | slot of the last change (u64 LE) |
+//! | 32..64   | node identity the commitment was made for |
+//! | 64..96   | commitment |
+//! | 96..128  | check = SHA-256(`RECORD_DOMAIN` \|\| bytes 0..96) |
+//!
+//! VoteStateV4 is serialized from offset 0 and is at most ~2.4 KB (31
+//! lockouts, 64 epoch credits, at most 6 authorized voters), so the vote
+//! program never writes these bytes when it updates the vote state. A record
+//! is only read from an account whose state is V4 (tag 3), and only if the
+//! magic, version, level, zero bytes and check hash are all right: leftover
+//! bytes of an older (V3) serialization in the same place are ignored.
+//!
+//! # Instruction (vote program, instruction data, 38 bytes)
+//!
+//! `tag (u32 LE, `[`INSTRUCTION_TAG`]`) || op (u8) || level (u8) || commitment (32)`;
+//! accounts: `[0] vote account (writable)`, `[1] node identity (signer)`.
+//!
+//! * `op = 0` ([`OP_SET`]): first set, or a set over a record made for a
+//!   previous node identity. The ML-DSA signature must be by the new key:
+//!   the precompile's public key must give `commitment`.
+//! * `op = 1` ([`OP_ROTATE`]): replace the commitment. The ML-DSA signature
+//!   must be by the anchored key (the precompile's public key must give the
+//!   stored commitment); `level` and `commitment` describe the new key.
+//!
+//! The tag is not a `VoteInstruction` variant (those are 0..=19), so before
+//! `enable_mldsa_identity_anchor` the vote program rejects it exactly like
+//! any unknown instruction (`InvalidInstructionData`).
+//!
+//! # Signed message (ML-DSA precompile, context [`ANCHOR_CONTEXT`], 107 bytes)
+//!
+//! `version (1) || op || vote account (32) || node identity (32) || level ||
+//! commitment (32) || sequence (u64 LE)`, where `sequence` is the record's
+//! current sequence (0 if there is none). A signed message is therefore
+//! valid for exactly one change of one vote account and cannot be replayed.
+
+use {
+    crate::{
+        CURRENT_INSTRUCTION_INDEX, DATA_START, MlDsaParameterSet, MlDsaSignatureOffsets,
+        SIGNATURE_OFFSETS_SERIALIZED_SIZE, SIGNATURE_OFFSETS_START,
+    },
+    solana_instruction::{AccountMeta, Instruction},
+    solana_pubkey::Pubkey,
+    solana_sha256_hasher::hashv,
+};
+
+/// The vote program (`Vote111111111111111111111111111111111111111`).
+pub const VOTE_PROGRAM_ID: Pubkey =
+    Pubkey::from_str_const("Vote111111111111111111111111111111111111111");
+
+/// FIPS 204 context of the ML-DSA signature that authorizes an anchor change.
+pub const ANCHOR_CONTEXT: &[u8] = b"x1-mldsa-identity-anchor-v1";
+/// Domain tag of the key commitment.
+pub const COMMITMENT_DOMAIN: &[u8] = b"x1-mldsa-identity-anchor-commitment-v1";
+/// Domain tag of the record check hash.
+pub const RECORD_DOMAIN: &[u8] = b"x1-mldsa-identity-anchor-record-v1";
+
+/// Size of a vote account (`VoteStateV4::size_of()`).
+pub const VOTE_ACCOUNT_SIZE: usize = 3762;
+/// Size of the anchor record.
+pub const RECORD_SIZE: usize = 128;
+/// Offset of the anchor record in the vote account (its last 128 bytes).
+pub const RECORD_OFFSET: usize = VOTE_ACCOUNT_SIZE - RECORD_SIZE;
+/// Record magic.
+pub const RECORD_MAGIC: [u8; 8] = *b"X1MLDSAI";
+/// Record version.
+pub const RECORD_VERSION: u8 = 1;
+/// `VoteStateVersions` tag of VoteStateV4 (u32 LE at offset 0).
+pub const VOTE_STATE_V4_TAG: u32 = 3;
+
+/// Vote-program instruction tag ("AI1X" as little-endian bytes); not a
+/// `VoteInstruction` variant.
+pub const INSTRUCTION_TAG: u32 = 0x5831_4941;
+/// Instruction data size.
+pub const INSTRUCTION_DATA_SIZE: usize = 4 + 1 + 1 + 32;
+/// First set (signed by the new key).
+pub const OP_SET: u8 = 0;
+/// Rotation (signed by the anchored key).
+pub const OP_ROTATE: u8 = 1;
+
+/// Signed message version.
+pub const MESSAGE_VERSION: u8 = 1;
+/// Signed message size.
+pub const MESSAGE_SIZE: usize = 1 + 1 + 32 + 32 + 1 + 32 + 8;
+
+/// Levels an identity key can have (FIPS 204 ML-DSA-44 and ML-DSA-87).
+pub const fn is_identity_level(level: u8) -> bool {
+    matches!(level, 44 | 87)
+}
+
+/// The key commitment (see the module docs).
+pub fn commitment(
+    level: u8,
+    public_key: &[u8],
+    node_identity: &Pubkey,
+    vote_account: &Pubkey,
+) -> [u8; 32] {
+    hashv(&[
+        COMMITMENT_DOMAIN,
+        &[level],
+        public_key,
+        node_identity.as_ref(),
+        vote_account.as_ref(),
+    ])
+    .to_bytes()
+}
+
+/// The anchor record stored in a vote account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AnchorRecord {
+    pub level: u8,
+    pub sequence: u64,
+    pub slot: u64,
+    pub node_identity: Pubkey,
+    pub commitment: [u8; 32],
+}
+
+impl AnchorRecord {
+    /// Encode the 128-byte record (with its check hash).
+    pub fn encode(&self) -> [u8; RECORD_SIZE] {
+        let mut out = [0u8; RECORD_SIZE];
+        out[0..8].copy_from_slice(&RECORD_MAGIC);
+        out[8] = RECORD_VERSION;
+        out[9] = self.level;
+        out[16..24].copy_from_slice(&self.sequence.to_le_bytes());
+        out[24..32].copy_from_slice(&self.slot.to_le_bytes());
+        out[32..64].copy_from_slice(self.node_identity.as_ref());
+        out[64..96].copy_from_slice(&self.commitment);
+        let check = hashv(&[RECORD_DOMAIN, &out[0..96]]);
+        out[96..128].copy_from_slice(check.as_ref());
+        out
+    }
+
+    /// Decode a 128-byte record; `None` unless every field and the check
+    /// hash are right.
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let bytes: &[u8; RECORD_SIZE] = bytes.try_into().ok()?;
+        if bytes[0..8] != RECORD_MAGIC
+            || bytes[8] != RECORD_VERSION
+            || !is_identity_level(bytes[9])
+            || bytes[10..16].iter().any(|b| *b != 0)
+            || hashv(&[RECORD_DOMAIN, &bytes[0..96]]).as_ref() != &bytes[96..128]
+        {
+            return None;
+        }
+        let u64_at = |at: usize| {
+            let mut b = [0u8; 8];
+            b.copy_from_slice(&bytes[at..at.saturating_add(8)]);
+            u64::from_le_bytes(b)
+        };
+        let mut commitment = [0u8; 32];
+        commitment.copy_from_slice(&bytes[64..96]);
+        Some(Self {
+            level: bytes[9],
+            sequence: u64_at(16),
+            slot: u64_at(24),
+            node_identity: Pubkey::try_from(&bytes[32..64]).ok()?,
+            commitment,
+        })
+    }
+
+    /// Read the record of a vote account's data: only from a 3,762-byte
+    /// account holding a V4 vote state.
+    pub fn from_vote_account_data(data: &[u8]) -> Option<Self> {
+        if data.len() != VOTE_ACCOUNT_SIZE || data.get(0..4)? != VOTE_STATE_V4_TAG.to_le_bytes() {
+            return None;
+        }
+        Self::decode(data.get(RECORD_OFFSET..)?)
+    }
+
+    /// The record if it was made for `node_identity` (a record made for a
+    /// previous node identity of the vote account is stale and ignored).
+    pub fn for_identity(data: &[u8], node_identity: &Pubkey) -> Option<Self> {
+        Self::from_vote_account_data(data).filter(|r| r.node_identity == *node_identity)
+    }
+}
+
+/// The node identity of a V4 vote account (its first field), if `data` is one.
+pub fn vote_account_node_identity(data: &[u8]) -> Option<Pubkey> {
+    if data.len() != VOTE_ACCOUNT_SIZE || data.get(0..4)? != VOTE_STATE_V4_TAG.to_le_bytes() {
+        return None;
+    }
+    Pubkey::try_from(data.get(4..36)?).ok()
+}
+
+/// A decoded anchor instruction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AnchorInstruction {
+    pub op: u8,
+    pub level: u8,
+    pub commitment: [u8; 32],
+}
+
+impl AnchorInstruction {
+    /// Whether vote-program instruction data carries the anchor tag.
+    pub fn is_anchor_instruction(data: &[u8]) -> bool {
+        data.get(0..4) == Some(INSTRUCTION_TAG.to_le_bytes().as_slice())
+    }
+
+    pub fn encode(&self) -> [u8; INSTRUCTION_DATA_SIZE] {
+        let mut out = [0u8; INSTRUCTION_DATA_SIZE];
+        out[0..4].copy_from_slice(&INSTRUCTION_TAG.to_le_bytes());
+        out[4] = self.op;
+        out[5] = self.level;
+        out[6..38].copy_from_slice(&self.commitment);
+        out
+    }
+
+    /// Strict decode: exact size, known op, identity level.
+    pub fn decode(data: &[u8]) -> Option<Self> {
+        if data.len() != INSTRUCTION_DATA_SIZE
+            || !Self::is_anchor_instruction(data)
+            || !matches!(data[4], OP_SET | OP_ROTATE)
+            || !is_identity_level(data[5])
+        {
+            return None;
+        }
+        let mut commitment = [0u8; 32];
+        commitment.copy_from_slice(&data[6..38]);
+        Some(Self {
+            op: data[4],
+            level: data[5],
+            commitment,
+        })
+    }
+
+    /// The message the ML-DSA key signs for this change.
+    pub fn message(
+        &self,
+        vote_account: &Pubkey,
+        node_identity: &Pubkey,
+        sequence: u64,
+    ) -> [u8; MESSAGE_SIZE] {
+        let mut out = [0u8; MESSAGE_SIZE];
+        out[0] = MESSAGE_VERSION;
+        out[1] = self.op;
+        out[2..34].copy_from_slice(vote_account.as_ref());
+        out[34..66].copy_from_slice(node_identity.as_ref());
+        out[66] = self.level;
+        out[67..99].copy_from_slice(&self.commitment);
+        out[99..107].copy_from_slice(&sequence.to_le_bytes());
+        out
+    }
+}
+
+/// The two instructions of an anchor change, in order: the ML-DSA
+/// precompile instruction (signature by `signer_public_key` at
+/// `signer_level` over `ix.message(vote_account, node_identity, sequence)`,
+/// context [`ANCHOR_CONTEXT`]) and the vote-program instruction (vote
+/// account writable, node identity signer). `sequence` is the record's
+/// current sequence (0 if none). The transaction must be signed by
+/// `node_identity`; with ML-DSA-87 it needs a v1 (8 KB) transaction.
+pub fn anchor_instructions(
+    vote_account: &Pubkey,
+    node_identity: &Pubkey,
+    ix: &AnchorInstruction,
+    signer_level: MlDsaParameterSet,
+    signer_public_key: &[u8],
+    signature: &[u8],
+    sequence: u64,
+) -> Result<[Instruction; 2], crate::MlDsaInstructionError> {
+    let message = ix.message(vote_account, node_identity, sequence);
+    let precompile = crate::new_mldsa_instruction_with_signature(
+        signer_level,
+        &message,
+        signature,
+        signer_public_key,
+        ANCHOR_CONTEXT,
+    )?;
+    let vote = Instruction::new_with_bytes(
+        VOTE_PROGRAM_ID,
+        &ix.encode(),
+        vec![
+            AccountMeta::new(*vote_account, false),
+            AccountMeta::new_readonly(*node_identity, true),
+        ],
+    );
+    Ok([precompile, vote])
+}
+
+/// A self-contained, single-signature ML-DSA precompile instruction (all
+/// offsets in the instruction itself), parsed into its parts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PrecompileSignature<'a> {
+    pub level: u8,
+    pub public_key: &'a [u8],
+    pub context: &'a [u8],
+    pub message: &'a [u8],
+}
+
+/// Parse precompile instruction data that carries exactly one signature
+/// whose public key, signature, context and message all live in the same
+/// instruction ([`CURRENT_INSTRUCTION_INDEX`]). Anything else is `None`.
+/// (The precompile itself verifies the signature; a transaction in which it
+/// fails does not execute.)
+pub fn parse_self_contained(data: &[u8]) -> Option<PrecompileSignature<'_>> {
+    if data.len() < DATA_START || data[0] != 1 || data[1] != 0 {
+        return None;
+    }
+    let offsets: &[u8; SIGNATURE_OFFSETS_SERIALIZED_SIZE] = data
+        .get(SIGNATURE_OFFSETS_START..DATA_START)?
+        .try_into()
+        .ok()?;
+    let o = MlDsaSignatureOffsets::from_bytes(offsets);
+    let set = MlDsaParameterSet::from_u8(o.parameter_set)?;
+    if o.reserved != 0
+        || [
+            o.signature_instruction_index,
+            o.public_key_instruction_index,
+            o.message_instruction_index,
+            o.context_instruction_index,
+        ]
+        .iter()
+        .any(|i| *i != CURRENT_INSTRUCTION_INDEX)
+    {
+        return None;
+    }
+    let slice = |offset: u16, len: usize| {
+        let start = usize::from(offset);
+        data.get(start..start.checked_add(len)?)
+    };
+    // The signature bytes must be in range (the precompile verifies them).
+    slice(o.signature_offset, set.signature_size())?;
+    Some(PrecompileSignature {
+        level: o.parameter_set,
+        public_key: slice(o.public_key_offset, set.public_key_size())?,
+        context: slice(o.context_offset, usize::from(o.context_size))?,
+        message: slice(o.message_data_offset, usize::from(o.message_data_size))?,
+    })
+}
+
+/// Among the instruction data of the transaction's ML-DSA precompile
+/// instructions, find one signature with context [`ANCHOR_CONTEXT`] over
+/// `message`, at `level`, whose public key gives `expected_commitment`
+/// (via [`commitment`] with `node_identity` and `vote_account`).
+pub fn find_anchor_signature<'a>(
+    precompile_instruction_datas: impl IntoIterator<Item = &'a [u8]>,
+    level: u8,
+    message: &[u8],
+    node_identity: &Pubkey,
+    vote_account: &Pubkey,
+    expected_commitment: &[u8; 32],
+) -> bool {
+    precompile_instruction_datas
+        .into_iter()
+        .filter_map(parse_self_contained)
+        .any(|sig| {
+            sig.level == level
+                && sig.context == ANCHOR_CONTEXT
+                && sig.message == message
+                && commitment(level, sig.public_key, node_identity, vote_account)
+                    == *expected_commitment
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use {super::*, crate::new_mldsa_instruction_with_signature};
+
+    fn record() -> AnchorRecord {
+        AnchorRecord {
+            level: 87,
+            sequence: 3,
+            slot: 42,
+            node_identity: Pubkey::new_from_array([7; 32]),
+            commitment: [9; 32],
+        }
+    }
+
+    #[test]
+    fn layout_constants() {
+        assert_eq!(RECORD_OFFSET, 3634);
+        assert_eq!(INSTRUCTION_DATA_SIZE, 38);
+        assert_eq!(MESSAGE_SIZE, 107);
+        assert_eq!(INSTRUCTION_TAG.to_le_bytes(), *b"AI1X");
+        // Not a VoteInstruction tag (0..=19).
+        const { assert!(INSTRUCTION_TAG > 19) };
+    }
+
+    #[test]
+    fn record_roundtrip_and_rejections() {
+        let r = record();
+        let bytes = r.encode();
+        assert_eq!(AnchorRecord::decode(&bytes), Some(r));
+        // Any changed byte is refused (check hash, magic, version, zeros).
+        for i in 0..RECORD_SIZE {
+            let mut b = bytes;
+            b[i] ^= 1;
+            assert_eq!(AnchorRecord::decode(&b), None, "byte {i}");
+        }
+        assert_eq!(AnchorRecord::decode(&bytes[1..]), None);
+        assert_eq!(AnchorRecord::decode(&[0u8; RECORD_SIZE]), None);
+    }
+
+    #[test]
+    fn record_in_vote_account() {
+        let r = record();
+        let mut data = vec![0u8; VOTE_ACCOUNT_SIZE];
+        data[0..4].copy_from_slice(&VOTE_STATE_V4_TAG.to_le_bytes());
+        data[4..36].copy_from_slice(r.node_identity.as_ref());
+        data[RECORD_OFFSET..].copy_from_slice(&r.encode());
+        assert_eq!(AnchorRecord::from_vote_account_data(&data), Some(r));
+        assert_eq!(vote_account_node_identity(&data), Some(r.node_identity));
+        assert_eq!(AnchorRecord::for_identity(&data, &r.node_identity), Some(r));
+        assert_eq!(
+            AnchorRecord::for_identity(&data, &Pubkey::new_from_array([8; 32])),
+            None
+        );
+        // Not a V4 state (e.g. V3, tag 2): the bytes are not a record.
+        data[0..4].copy_from_slice(&2u32.to_le_bytes());
+        assert_eq!(AnchorRecord::from_vote_account_data(&data), None);
+        assert_eq!(vote_account_node_identity(&data), None);
+        // Wrong size.
+        data[0..4].copy_from_slice(&VOTE_STATE_V4_TAG.to_le_bytes());
+        assert_eq!(AnchorRecord::from_vote_account_data(&data[1..]), None);
+    }
+
+    #[test]
+    fn instruction_roundtrip_and_message() {
+        let ix = AnchorInstruction {
+            op: OP_ROTATE,
+            level: 44,
+            commitment: [5; 32],
+        };
+        let data = ix.encode();
+        assert!(AnchorInstruction::is_anchor_instruction(&data));
+        assert_eq!(AnchorInstruction::decode(&data), Some(ix));
+        assert_eq!(AnchorInstruction::decode(&data[..37]), None);
+        let mut bad = data;
+        bad[4] = 2;
+        assert_eq!(AnchorInstruction::decode(&bad), None);
+        let mut bad = data;
+        bad[5] = 65;
+        assert_eq!(AnchorInstruction::decode(&bad), None);
+        let vote = Pubkey::new_from_array([1; 32]);
+        let node = Pubkey::new_from_array([2; 32]);
+        let m = ix.message(&vote, &node, 7);
+        assert_eq!(m.len(), MESSAGE_SIZE);
+        assert_ne!(m, ix.message(&vote, &node, 8));
+        assert_ne!(m, ix.message(&node, &vote, 7));
+    }
+
+    #[test]
+    fn find_signature_in_precompile_instructions() {
+        let vote = Pubkey::new_from_array([1; 32]);
+        let node = Pubkey::new_from_array([2; 32]);
+        let pk = vec![3u8; MlDsaParameterSet::MlDsa87.public_key_size()];
+        let sig = vec![4u8; MlDsaParameterSet::MlDsa87.signature_size()];
+        let c = commitment(87, &pk, &node, &vote);
+        let ix = AnchorInstruction {
+            op: OP_SET,
+            level: 87,
+            commitment: c,
+        };
+        let message = ix.message(&vote, &node, 0);
+        let pre = new_mldsa_instruction_with_signature(
+            MlDsaParameterSet::MlDsa87,
+            &message,
+            &sig,
+            &pk,
+            ANCHOR_CONTEXT,
+        )
+        .unwrap();
+        let parsed = parse_self_contained(&pre.data).unwrap();
+        assert_eq!(parsed.public_key, pk.as_slice());
+        assert_eq!(parsed.context, ANCHOR_CONTEXT);
+        assert_eq!(parsed.message, message.as_slice());
+        assert!(find_anchor_signature(
+            [pre.data.as_slice()],
+            87,
+            &message,
+            &node,
+            &vote,
+            &c
+        ));
+        // Wrong commitment, level, message, identity or context: not found.
+        assert!(!find_anchor_signature(
+            [pre.data.as_slice()],
+            87,
+            &message,
+            &node,
+            &vote,
+            &[0; 32]
+        ));
+        assert!(!find_anchor_signature(
+            [pre.data.as_slice()],
+            44,
+            &message,
+            &node,
+            &vote,
+            &c
+        ));
+        assert!(!find_anchor_signature(
+            [pre.data.as_slice()],
+            87,
+            &ix.message(&vote, &node, 1),
+            &node,
+            &vote,
+            &c
+        ));
+        assert!(!find_anchor_signature(
+            [pre.data.as_slice()],
+            87,
+            &message,
+            &vote,
+            &vote,
+            &c
+        ));
+        let other_ctx = new_mldsa_instruction_with_signature(
+            MlDsaParameterSet::MlDsa87,
+            &message,
+            &sig,
+            &pk,
+            b"other",
+        )
+        .unwrap();
+        assert!(!find_anchor_signature(
+            [other_ctx.data.as_slice()],
+            87,
+            &message,
+            &node,
+            &vote,
+            &c
+        ));
+        // Offsets pointing to another instruction are not self-contained.
+        let mut data = pre.data.clone();
+        // signature_instruction_index (bytes 6..8 of the instruction data).
+        data[6] = 0;
+        data[7] = 0;
+        assert_eq!(parse_self_contained(&data), None);
+        assert_eq!(parse_self_contained(&data[..10]), None);
+    }
+}

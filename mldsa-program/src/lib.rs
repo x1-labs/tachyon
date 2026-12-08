@@ -140,6 +140,7 @@
 
 use {solana_instruction::Instruction, std::fmt};
 
+pub mod identity_anchor;
 pub mod syscall;
 
 solana_pubkey::declare_id!("MLDSASigVerify11111111111111111111111111111");

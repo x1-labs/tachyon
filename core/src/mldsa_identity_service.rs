@@ -14,16 +14,26 @@
 //!   ([`MlDsaIdentityCache`]: first binding pinned, rotations only when signed
 //!   by the pinned key, replays ignored).
 //!
-//! Nothing in consensus reads the cache yet.
+//! Once `enable_mldsa_identity_anchor` is active, it also loads the on-chain
+//! identity anchors (commitments in the vote accounts,
+//! `x1_mldsa_program::identity_anchor`) from the root bank whenever they
+//! change; they take precedence over gossip (see
+//! [`MlDsaIdentityCache::set_onchain_anchors`]) and survive restarts with the
+//! bank. Replay does not read this cache: its slot signature check
+//! (`enable_mldsa_slot_signatures`) uses the bank's vote accounts only, so
+//! every node decides the same way.
 
 pub use x1_mldsa_identity::{MlDsaIdentityCache, MlDsaIdentityKeypair};
 use {
     agave_feature_set as feature_set,
     log::{debug, info, warn},
+    solana_account::ReadableAccount,
     solana_gossip::{cluster_info::ClusterInfo, crds::Cursor},
     solana_pubkey::Pubkey,
     solana_runtime::bank_forks::BankForks,
     solana_time_utils::timestamp,
+    solana_vote::vote_account::VoteAccountsHashMap,
+    std::collections::HashMap,
     std::{
         path::Path,
         sync::{
@@ -34,9 +44,35 @@ use {
         time::{Duration, Instant},
     },
     x1_mldsa_identity::{
-        CacheUpdate, IdentityError, MlDsaIdentityBinding, short_key, short_pubkey,
+        CacheUpdate, IdentityError, MlDsaIdentityBinding, cache::AnchoredKey, short_key,
+        short_pubkey,
     },
+    x1_mldsa_program::identity_anchor::{AnchorRecord, vote_account_node_identity},
 };
+
+/// The identity anchors in `vote_accounts`: node identity -> anchored keys.
+/// A record counts only if it was made for the vote account's current node
+/// identity.
+pub fn onchain_anchors(vote_accounts: &VoteAccountsHashMap) -> HashMap<Pubkey, Vec<AnchoredKey>> {
+    let mut anchors: HashMap<Pubkey, Vec<AnchoredKey>> = HashMap::new();
+    for (vote_account, (_stake, account)) in vote_accounts {
+        let data = account.account().data();
+        let Some(node) = vote_account_node_identity(data) else {
+            continue;
+        };
+        if let Some(record) = AnchorRecord::for_identity(data, &node) {
+            anchors.entry(node).or_default().push(AnchoredKey {
+                vote_account: *vote_account,
+                level: record.level,
+                commitment: record.commitment,
+            });
+        }
+    }
+    for keys in anchors.values_mut() {
+        keys.sort_unstable_by_key(|k| k.vote_account);
+    }
+    anchors
+}
 
 /// How often the gate is read and new chunks are processed.
 pub const POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -71,6 +107,7 @@ pub(crate) struct State {
     cursor: Cursor,
     published: Option<Published>,
     refresh_interval: Duration,
+    anchors: HashMap<Pubkey, Vec<AnchoredKey>>,
 }
 
 impl State {
@@ -84,7 +121,49 @@ impl State {
             cursor: Cursor::default(),
             published: None,
             refresh_interval: BINDING_REFRESH_INTERVAL,
+            anchors: HashMap::new(),
         }
+    }
+
+    /// Load the on-chain anchors (empty while `enable_mldsa_identity_anchor`
+    /// is inactive). On a change, pins that conflict are dropped and the
+    /// gossip bindings of anchored identities are checked again.
+    pub(crate) fn update_anchors(
+        &mut self,
+        cluster_info: &ClusterInfo,
+        anchors: HashMap<Pubkey, Vec<AnchoredKey>>,
+    ) {
+        if anchors == self.anchors {
+            return;
+        }
+        let dropped = self
+            .cache
+            .write()
+            .unwrap()
+            .set_onchain_anchors(anchors.clone());
+        for identity in &dropped {
+            warn!(
+                "ML-DSA identity binding of {} dropped: not the on-chain anchored key",
+                short_pubkey(identity)
+            );
+        }
+        info!(
+            "ML-DSA identity anchors loaded: {} identities",
+            anchors.len()
+        );
+        if cluster_info.mldsa_identity_binding_active() {
+            for identity in anchors.keys() {
+                if self.cache.read().unwrap().get(identity).is_some() {
+                    continue;
+                }
+                let chunks = cluster_info.get_mldsa_identity_binding_chunks(identity);
+                if chunks.is_empty() {
+                    continue;
+                }
+                self.apply(identity, &chunks);
+            }
+        }
+        self.anchors = anchors;
     }
 
     pub(crate) fn run_once(&mut self, cluster_info: &ClusterInfo, active: bool, now: Instant) {
@@ -147,7 +226,14 @@ impl State {
     fn ingest(&mut self, cluster_info: &ClusterInfo) {
         for origin in cluster_info.get_mldsa_identity_binding_origins(&mut self.cursor) {
             let chunks = cluster_info.get_mldsa_identity_binding_chunks(&origin);
-            let result = self.cache.write().unwrap().insert_chunks(&origin, &chunks);
+            self.apply(&origin, &chunks);
+        }
+    }
+
+    fn apply(&mut self, origin: &Pubkey, chunks: &[x1_mldsa_identity::chunks::BindingChunk]) {
+        let origin = *origin;
+        {
+            let result = self.cache.write().unwrap().insert_chunks(&origin, chunks);
             match result {
                 Ok(update) => {
                     let cache = self.cache.read().unwrap();
@@ -160,7 +246,7 @@ impl State {
                                 "ML-DSA identity binding of {} refreshed",
                                 short_pubkey(&origin)
                             );
-                            continue;
+                            return;
                         }
                     };
                     info!(
@@ -194,17 +280,28 @@ impl MlDsaIdentityService {
         exit: Arc<AtomicBool>,
     ) -> Self {
         let mut state = State::new(key, cache);
+        let mut anchors_slot = u64::MAX;
         let thread_hdl = Builder::new()
             .name("solMlDsaIdent".to_string())
             .spawn(move || {
                 while !exit.load(Ordering::Relaxed) {
-                    let active = bank_forks
-                        .read()
-                        .unwrap()
-                        .root_bank()
+                    let root_bank = bank_forks.read().unwrap().root_bank();
+                    let active = root_bank
                         .feature_set
                         .is_active(&feature_set::enable_mldsa_identity_binding::id());
                     state.run_once(&cluster_info, active, Instant::now());
+                    if root_bank.slot() != anchors_slot {
+                        anchors_slot = root_bank.slot();
+                        let anchors = if root_bank
+                            .feature_set
+                            .is_active(&feature_set::enable_mldsa_identity_anchor::id())
+                        {
+                            onchain_anchors(&root_bank.vote_accounts())
+                        } else {
+                            HashMap::new()
+                        };
+                        state.update_anchors(&cluster_info, anchors);
+                    }
                     thread::sleep(POLL_INTERVAL);
                 }
             })

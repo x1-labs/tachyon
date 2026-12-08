@@ -8213,6 +8213,7 @@ dependencies = [
  "wincode",
  "x1-mldsa-account",
  "x1-mldsa-identity",
+ "x1-mldsa-program",
  "x1-mldsa-verify",
 ]
 
@@ -9196,6 +9197,7 @@ dependencies = [
  "wincode",
  "x1-mldsa-account",
  "x1-mldsa-identity",
+ "x1-mldsa-program",
 ]
 
 [[package]]
@@ -9311,6 +9313,7 @@ dependencies = [
  "strum",
  "tempfile",
  "tokio-util 0.7.18",
+ "x1-mldsa-identity",
 ]
 
 [[package]]
@@ -10411,6 +10414,7 @@ dependencies = [
  "tikv-jemallocator",
  "wincode",
  "x1-mldsa-account",
+ "x1-mldsa-identity",
  "x1-mldsa-program",
 ]
 
@@ -11604,6 +11608,8 @@ dependencies = [
  "test-case",
  "thiserror 2.0.18",
  "wincode",
+ "x1-mldsa-identity",
+ "x1-mldsa-program",
 ]
 
 [[package]]
@@ -11797,6 +11803,7 @@ dependencies = [
  "solana-vote-interface",
  "solana-vote-program",
  "test-case",
+ "x1-mldsa-program",
 ]
 
 [[package]]
@@ -13688,9 +13695,11 @@ dependencies = [
  "hex",
  "ml-dsa",
  "serde_json",
+ "solana-instruction",
  "solana-pubkey 4.2.0",
  "solana-sha256-hasher",
  "tempfile",
+ "x1-mldsa-program",
  "x1-mldsa-verify",
 ]
 
@@ -13702,6 +13711,7 @@ dependencies = [
  "solana-define-syscall 5.1.0",
  "solana-instruction",
  "solana-pubkey 4.2.0",
+ "solana-sha256-hasher",
 ]
 
 [[package]]
