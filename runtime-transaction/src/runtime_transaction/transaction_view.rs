@@ -394,7 +394,7 @@ mod tests {
             },
             x1_mldsa_account::builder::{MlDsaAccountKeypair, transfer},
         };
-        let key = MlDsaAccountKeypair::from_seed(&[4u8; 32]);
+        let key = MlDsaAccountKeypair::from_seed_87(&[4u8; 32]);
         let tx = transfer(&key, &Pubkey::new_unique(), 1, Hash::new_unique()).unwrap();
         let bytes = wincode::serialize(&tx).unwrap();
         let view =

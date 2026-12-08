@@ -23,7 +23,7 @@ introspection) or `sol_mldsa_verify`.
 
 **ML-DSA-87 is the default parameter set** for key generation, account creation and the examples in this document
 (JS `DEFAULT_PARAMETER_SET = 87`, `MlDsaKeypair.generate()`, `mldsa-cli keygen`, Rust
-`MlDsaAccountKeypair::from_seed`). ML-DSA-44 is an explicit option (`MlDsaKeypair.generate(44)`,
+`MlDsaAccountKeypair::from_seed_87` / `builder::DEFAULT_PARAMETER_SET`). ML-DSA-44 is an explicit option (`MlDsaKeypair.generate(44)`,
 `new MlDsaKeypair(44, seed)`, `mldsa-cli keygen --param 44`, `MlDsaAccountKeypair::from_seed_44`). A native ML-DSA-87
 transaction is larger than 4,096 bytes, so it needs `enable_tx_v1_8k` and `enable_mldsa_87`; on a cluster where those
 are not active yet, only ML-DSA-44 accounts can send.
@@ -112,8 +112,9 @@ bip39_seed = PBKDF2-HMAC-SHA512(mnemonic, "mnemonic" || passphrase, 2048, 64)   
 `new_mldsa_instruction_with_signature`, `offsets_to_mldsa_instruction`, prices
 (`MLDSA_VERIFY_COMPUTE_UNITS`, `MLDSA_87_VERIFY_COMPUTE_UNITS`, `verify_compute_units`) and the syscall ABI
 (`syscall` module), and `RESERVED_CONTEXTS` / `is_reserved_context`. `x1-mldsa-account` (feature `builder`):
-native-account address derivation and transaction building; `MlDsaAccountKeypair::from_seed` is ML-DSA-87,
-`from_seed_44` ML-DSA-44, and `MlDsaAccountKeypair::sign` only signs v1 signing payloads.
+native-account address derivation and transaction building; `MlDsaAccountKeypair::from_seed_87` is ML-DSA-87,
+`from_seed_44` ML-DSA-44 (there is no level-less `from_seed`: a seed derives a different key at each level, so the
+level is always named), and `MlDsaAccountKeypair::sign` only signs v1 signing payloads.
 
 ## 5. Wallet-standard extension (📝 PROPOSAL)
 

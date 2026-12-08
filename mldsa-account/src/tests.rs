@@ -1006,10 +1006,19 @@ fn test_auth_signature_count_per_level() {
 }
 
 /// ML-DSA-87 is the default parameter set of the Rust SDK; ML-DSA-44 is an
-/// explicit option.
+/// explicit option. Every seed derivation names its level (there is no
+/// level-less `from_seed`).
 #[test]
 fn default_key_is_ml_dsa_87() {
-    let k = MlDsaAccountKeypair::from_seed(&SEED);
+    assert_eq!(
+        crate::builder::DEFAULT_PARAMETER_SET,
+        PARAMETER_SET_MLDSA_87
+    );
+    let k = MlDsaAccountKeypair::from_seed_with_parameter_set(
+        crate::builder::DEFAULT_PARAMETER_SET,
+        &SEED,
+    )
+    .unwrap();
     assert_eq!(k.parameter_set(), PARAMETER_SET_MLDSA_87);
     assert_eq!(k.scheme(), SCHEME_MLDSA_87);
     assert_eq!(
@@ -1026,7 +1035,7 @@ fn default_key_is_ml_dsa_87() {
 #[test]
 fn sign_refuses_anything_but_a_signing_payload() {
     for key in [
-        MlDsaAccountKeypair::from_seed(&SEED),
+        MlDsaAccountKeypair::from_seed_87(&SEED),
         MlDsaAccountKeypair::from_seed_44(&SEED),
     ] {
         assert!(key.sign(b"arbitrary message").is_err());

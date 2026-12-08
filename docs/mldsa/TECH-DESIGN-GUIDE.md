@@ -53,7 +53,7 @@ introspection of a `MLDSASigVerify1111…` instruction in the same transaction) 
 | `mldsa-program/verify-example` (stand-alone) | example SBF program using `sol_mldsa_verify` with a registered key (Register / Verify / Consume); `.so` builds for SBPF v0 and v3 are checked in |
 | `agave-precompiles` (`precompiles/`) | `mldsa.rs` (precompile verify: parse all records, then verify; reserved context refused), `mldsa_account.rs` (auth precompile: structure only) |
 | `solana-syscalls` (`syscalls/`) | `sol_mldsa_verify` (`syscalls/src/lib.rs:983`), registered under `enable_mldsa_verify_syscall` |
-| `x1-mldsa-account` (`mldsa-account/`) | native accounts: address derivation, signature-slot layout, auth-data parser, signing payload, signature checks used by every path, `AuthSignatureCount` pricing, builder (feature `builder`; `MlDsaAccountKeypair::from_seed` = ML-DSA-87, `from_seed_44` = ML-DSA-44), examples `mldsa_account_smoke`, `mldsa_e2e_full` |
+| `x1-mldsa-account` (`mldsa-account/`) | native accounts: address derivation, signature-slot layout, auth-data parser, signing payload, signature checks used by every path, `AuthSignatureCount` pricing, builder (feature `builder`; `MlDsaAccountKeypair::from_seed_87` / `from_seed_44`, level always explicit, `DEFAULT_PARAMETER_SET` = 87; `resign_hedged` test helper under `dev-context-only-utils`), examples `mldsa_account_smoke`, `mldsa_e2e_full` |
 | `agave-feature-set`, `solana-svm-feature-set` | the eight gates, `max_transaction_size(is_v1, enable_tx_v1_8k)` |
 | `solana-fee` (`fee/`) | v1 fee rules, ML-DSA per-signature pricing, v1 size surcharge |
 | `solana-cost-model` (`cost-model/`) | block cost per ML-DSA signature, `MAX_BLOCK_TX_BYTES` |

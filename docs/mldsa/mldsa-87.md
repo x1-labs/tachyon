@@ -7,7 +7,7 @@ replay, `Bank::verify_transaction`, RPC), the fee model, the cost model and
 `getFeeForMessage`, and the tooling (`x1-mldsa-account` builder and smoke
 example, `mldsa-cli`, `mldsa-js`).
 
-ML-DSA-87 is the **default level of the tooling**: `MlDsaAccountKeypair::from_seed` in the Rust SDK,
+ML-DSA-87 is the **default level of the tooling**: `builder::DEFAULT_PARAMETER_SET` (`from_seed_87`; there is no level-less `from_seed`) in the Rust SDK,
 `DEFAULT_PARAMETER_SET = 87` in `mldsa-js`, `mldsa-cli keygen` / `verify --param` and the wallet API all
 default to 87. ML-DSA-44 is an explicit option (`from_seed_44`, `new MlDsaKeypair(44, seed)`,
 `--param 44`).

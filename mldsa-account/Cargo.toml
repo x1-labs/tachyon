@@ -29,6 +29,8 @@ builder = [
     "dep:solana-signer",
     "dep:solana-transaction",
 ]
+# Test helpers for dependent crates' tests (`builder::resign_hedged`).
+dev-context-only-utils = ["builder"]
 
 [dependencies]
 ml-dsa = { workspace = true, optional = true, features = ["alloc"] }
@@ -51,7 +53,7 @@ solana-rpc-client = { workspace = true }
 solana-rpc-client-api = { workspace = true }
 solana-system-interface = { workspace = true, features = ["bincode"] }
 wincode = { workspace = true }
-x1-mldsa-account = { path = ".", features = ["builder"] }
+x1-mldsa-account = { path = ".", features = ["builder", "dev-context-only-utils"] }
 
 [lints]
 workspace = true

@@ -30,7 +30,7 @@ own verify through the precompile (instruction introspection) or the
 
 Code: `mldsa-account` crate (`x1-mldsa-account`): address derivation, layout,
 verifier and (feature `builder`) a transaction builder
-(`MlDsaAccountKeypair::from_seed` = ML-DSA-87, `from_seed_44` for ML-DSA-44;
+(`MlDsaAccountKeypair::from_seed_87` for ML-DSA-87, `from_seed_44` for ML-DSA-44; no level-less `from_seed`;
 `sign` only signs v1 signing payloads, deterministically); example
 `mldsa_account_smoke` (keygen / airdrop / transfer against a validator).
 

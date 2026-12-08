@@ -2,8 +2,8 @@
 //! transaction building.
 //!
 //! ```ignore
-//! let key = MlDsaAccountKeypair::from_seed(&seed); // ML-DSA-87 (default)
-//! let key44 = MlDsaAccountKeypair::from_seed_44(&seed); // ML-DSA-44 (explicit)
+//! let key = MlDsaAccountKeypair::from_seed_87(&seed); // ML-DSA-87 (default level)
+//! let key44 = MlDsaAccountKeypair::from_seed_44(&seed); // ML-DSA-44 (explicit option)
 //! let tx = builder::transfer(&key, &destination, lamports, recent_blockhash)?;
 //! // send `tx` with RpcClient::send_transaction (v1 / wincode path)
 //! ```
@@ -37,13 +37,17 @@ pub struct MlDsaAccountKeypair {
     public_key: Vec<u8>,
 }
 
-impl MlDsaAccountKeypair {
-    /// Derive a key pair of the default parameter set, ML-DSA-87, from its
-    /// 32-byte FIPS 204 seed (`xi`). Same as [`Self::from_seed_87`].
-    pub fn from_seed(seed: &[u8; 32]) -> Self {
-        Self::from_seed_87(seed)
-    }
+/// Default parameter set of the tooling: ML-DSA-87. ML-DSA-44 is an explicit
+/// option.
+///
+/// There is deliberately no level-less `from_seed`: the same seed derives a
+/// different key and address at each level, so every caller names the level
+/// ([`MlDsaAccountKeypair::from_seed_87`], [`MlDsaAccountKeypair::from_seed_44`]
+/// or [`MlDsaAccountKeypair::from_seed_with_parameter_set`]) and a change of
+/// default can never silently change the key derived from a stored seed.
+pub const DEFAULT_PARAMETER_SET: u8 = PARAMETER_SET_MLDSA_87;
 
+impl MlDsaAccountKeypair {
     /// Derive an ML-DSA-44 key pair from its 32-byte FIPS 204 seed (`xi`).
     /// ML-DSA-44 is supported as an explicit option; ML-DSA-87 is the default.
     pub fn from_seed_44(seed: &[u8; 32]) -> Self {
@@ -338,4 +342,59 @@ pub fn transfer(
         recent_blockhash,
         default_config(),
     )
+}
+
+/// Test-only (`dev-context-only-utils`): `tx`, a native ML-DSA transaction
+/// whose fee payer is `key`'s account, signed again over the same signing
+/// payload with the hedged (randomized) FIPS 204 variant and randomness
+/// `rnd`. The copy is valid, with a different signature, transaction id and
+/// message hash (the ML-DSA signature is inside the v1 message), and the same
+/// signing payload. Nodes accept hedged signatures (the FIPS 204 default); the
+/// SDK itself only signs deterministically. Tests use this to check that a
+/// re-signed copy is never executed twice.
+///
+/// # Panics
+/// If `tx` is not a v1 transaction with an auth instruction for `key`.
+#[cfg(feature = "dev-context-only-utils")]
+pub fn resign_hedged(
+    tx: &VersionedTransaction,
+    key: &MlDsaAccountKeypair,
+    rnd: [u8; 32],
+) -> VersionedTransaction {
+    let payload = signing_payload(&tx.message.serialize()).expect("native ML-DSA transaction");
+    let ctx_len = [u8::try_from(SIGNING_CONTEXT.len()).expect("context is shorter than 256 bytes")];
+    // FIPS 204 pure ML-DSA message prefix: 0 || len(ctx) || ctx || M.
+    let mp: [&[u8]; 4] = [&[0], &ctx_len, SIGNING_CONTEXT, &payload];
+    let signature = match &key.signing_key {
+        Inner::P44(k) => k
+            .expanded_key()
+            .sign_internal(&mp, &rnd.into())
+            .encode()
+            .to_vec(),
+        Inner::P87(k) => k
+            .expanded_key()
+            .sign_internal(&mp, &rnd.into())
+            .encode()
+            .to_vec(),
+    };
+    let mut tx = tx.clone();
+    let VersionedMessage::V1(message) = &mut tx.message else {
+        panic!("native ML-DSA transactions are v1");
+    };
+    let auth = message
+        .instructions
+        .iter_mut()
+        .find(|ix| {
+            message
+                .account_keys
+                .get(usize::from(ix.program_id_index))
+                .is_some_and(|program_id| *program_id == crate::id())
+        })
+        .expect("auth instruction");
+    let start = AUTH_HEADER_SIZE
+        .saturating_add(2)
+        .saturating_add(key.public_key().len());
+    auth.data[start..start.saturating_add(signature.len())].copy_from_slice(&signature);
+    tx.signatures[0] = signature_slot(key.scheme(), &signature);
+    tx
 }
