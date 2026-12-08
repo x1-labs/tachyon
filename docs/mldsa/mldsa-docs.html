@@ -171,15 +171,17 @@ fees, with no Ed25519 key involved:</p>
 <li><strong>Re-signing cannot double-execute.</strong> The ML-DSA signature sits inside the v1 message, so a re-signed copy
   of the same payload has a new message hash and transaction id. The bank therefore also records each
   processed native ML-DSA transaction in the status cache under
-  <code>sha256("x1-mldsa-signing-payload-v1" || signing_payload)</code>, and a re-signed copy is rejected
-  <code>AlreadyProcessed</code>. The SDKs sign deterministically. Wallets retry by resending the same signed bytes and
+  <code>sha256("x1-mldsa-signing-payload-v1" || signing_payload)</code>, and a batch rejects a second transaction with
+  the same signing payload, so a re-signed copy is rejected <code>AlreadyProcessed</code> in a later batch and in the
+  same batch alike (banking and replay reach the same verdict). The SDKs sign deterministically. Wallets retry by resending the same signed bytes and
   never re-sign.</li>
 </ul>
 <p>Gate: <code>enable_mldsa_accounts</code>; ML-DSA-87 signers also <code>enable_mldsa_87</code> and, because of their size,
 <code>enable_tx_v1_8k</code>.</p>
 <h3 id="whitepaper-4-5-larger-v1-transactions">4.5 Larger v1 transactions</h3>
 <ul>
-<li><code>enable_tx_v1</code> (in the v4.1 base, upstream meaning unchanged): v1 transactions up to 4,096 bytes; this
+<li><code>enable_tx_v1</code> (in the v4.1 base; X1 changes its meaning, see §9): v1 transactions up to 4,096 bytes,
+  accepted only while <code>enable_x1_tx_v1_fees</code> is active as well; this
   release makes RPC <code>sendTransaction</code> / <code>simulateTransaction</code> and the TPU QUIC servers accept them. From
   this gate on, a per-block budget <code>MAX_BLOCK_TX_BYTES</code> = 16 MiB applies to the wire size of the v1
   transactions in a block (legacy and v0 count 0, so no block that was valid before changes).</li>
@@ -418,13 +420,15 @@ meaning in place:</p>
 <li>every ML-DSA gate (<code>enable_tx_v1_8k</code>, <code>enable_mldsa_precompile</code>, <code>enable_mldsa_fee_model</code>,
   <code>enable_mldsa_verify_syscall</code>, <code>enable_mldsa_accounts</code>, <code>enable_mldsa_87</code>) has a new id in this release, so
   nothing activated under an id of the original PRs can carry the current behavior;</li>
-<li>the v1 fee rules have their own new gate, <code>enable_x1_tx_v1_fees</code>; <code>enable_tx_v1</code> keeps its id and its
-  upstream meaning. Its only addition, the per-block byte budget, counts v1 transactions only, which cannot
-  exist before it is active, so it changes no block that was valid before. It must still be checked to be
-  inactive on mainnet and testnet before the binary is deployed.</li>
+<li>the v1 fee rules have their own new gate, <code>enable_x1_tx_v1_fees</code>; <code>enable_tx_v1</code> keeps its id but gains
+  the per-block v1 byte budget and accepts v1 transactions only while <code>enable_x1_tx_v1_fees</code> is active as
+  well. Neither change affects a block that was valid before it is active (v1 transactions cannot exist
+  before). It is inactive on X1 mainnet and testnet (checked 2026-12-07) and must be checked again before
+  the binary is deployed.</li>
 </ul>
-<p>Recommended order afterwards: <code>enable_x1_tx_v1_fees</code> (<strong>no later than</strong> <code>enable_tx_v1</code>; otherwise v1
-transactions would for a while be priced from compute-budget instructions) and <code>enable_mldsa_fee_model</code> →
+<p>Recommended order afterwards: <code>enable_x1_tx_v1_fees</code> and <code>enable_tx_v1</code> (in either order: v1 transactions
+are accepted only once both are active, so they are never priced from compute-budget instructions) and
+<code>enable_mldsa_fee_model</code> →
 <code>enable_mldsa_precompile</code> and <code>enable_mldsa_verify_syscall</code> → <code>enable_mldsa_accounts</code> and <code>enable_tx_v1_8k</code>
 → <code>enable_mldsa_87</code>. Details: <a href="#rollout"><code>rollout.md</code></a>.</p>
 <h2 id="whitepaper-10-known-limits">10. Known limits</h2>
@@ -440,17 +444,20 @@ transactions would for a while be priced from compute-budget instructions) and <
   1,500 lamports) versus 0.6 XNT for the 60M-CU compute limit. Fee rules are unchanged here; pricing every v1 byte
   (or counting bytes in scheduler priority) is a follow-up.</li>
 <li>Feature-gate keys are development keys and must be replaced before any public cluster.</li>
+<li>Not yet run: a mixed cluster of v4.1 validators and validators running this release.</li>
 </ul>
 <h2 id="whitepaper-11-how-it-was-tested">11. How it was tested</h2>
 <p>The in-repo suite <code>mldsa-tests/</code> runs the Rust tests of every touched crate, clippy, the JS SDK tests, and a
 localnet <strong>gate matrix</strong> (all gates on; <code>enable_mldsa_87</code> off; <code>enable_tx_v1_8k</code> off;
-<code>enable_mldsa_accounts</code> off; Register with the level-87 gate on and off; every ML-DSA gate off; precompile on
-with the fee model off, where legacy / v0 precompile transactions are rejected) with native-account,
+<code>enable_mldsa_accounts</code> off; Register with the level-87 gate on and off; every ML-DSA gate off; every gate off
+including v1; <code>enable_tx_v1</code> alone, where v1 is rejected; precompile on with the fee model off, where legacy /
+v0 precompile transactions are rejected) with native-account,
 precompile, syscall and hybrid transactions at both levels, plus a re-signed duplicate of a native transaction
 that is rejected. Each step is checked against the outcome expected for that run's gates, and every landed
 transaction is captured with <code>getTransaction</code>. The step and transaction counts of the run for this release are
-in <code>mldsa-tests/README.md</code>. The AWS-LC / RustCrypto differential test runs in CI
-(<code>ci/test-mldsa-differential.sh</code>).
+in <code>mldsa-tests/README.md</code>. The AWS-LC / RustCrypto differential test runs in CI on x86_64
+(<code>ci/test-mldsa-differential.sh</code>) and was run once for aarch64 under qemu-user; real aarch64 hardware must be
+tested before a gate is activated on a cluster with aarch64 validators.
 See <code>mldsa-tests/README.md</code>, §14 of the technical design guide for the unit-test and e2e results, and its
 §15 for how to recognize each ML-DSA transaction type on chain.</p>
 <h2 id="whitepaper-12-how-this-compares-to-other-chains">12. How this compares to other chains</h2>
@@ -539,7 +546,7 @@ introspection of a <code>MLDSASigVerify1111…</code> instruction in the same tr
 </tr>
 <tr>
 <td><code>x1-mldsa-account</code> (<code>mldsa-account/</code>)</td>
-<td>native accounts: address derivation, signature-slot layout, auth-data parser, signing payload, signature checks used by every path, <code>AuthSignatureCount</code> pricing, builder (feature <code>builder</code>; <code>MlDsaAccountKeypair::from_seed</code> = ML-DSA-87, <code>from_seed_44</code> = ML-DSA-44), examples <code>mldsa_account_smoke</code>, <code>mldsa_e2e_full</code></td>
+<td>native accounts: address derivation, signature-slot layout, auth-data parser, signing payload, signature checks used by every path, <code>AuthSignatureCount</code> pricing, builder (feature <code>builder</code>; <code>MlDsaAccountKeypair::from_seed_87</code> / <code>from_seed_44</code>, level always explicit, <code>DEFAULT_PARAMETER_SET</code> = 87; <code>resign_hedged</code> test helper under <code>dev-context-only-utils</code>), examples <code>mldsa_account_smoke</code>, <code>mldsa_e2e_full</code></td>
 </tr>
 <tr>
 <td><code>agave-feature-set</code>, <code>solana-svm-feature-set</code></td>
@@ -609,8 +616,8 @@ take on the current behaviour.</p>
 <tr>
 <td><code>enable_tx_v1</code> (v4.1 base)</td>
 <td><code>4uvXM3get2DpA9KpNCXuLWvE5GAu87YYdR12mwQMQYHv</code></td>
-<td>v1 transactions ≤ 4,096 B (upstream meaning); <code>MAX_BLOCK_TX_BYTES</code> 16 MiB on the wire size of the v1 transactions in a block</td>
-<td><code>enable_x1_tx_v1_fees</code> (no later)</td>
+<td>v1 transactions ≤ 4,096 B, accepted only together with <code>enable_x1_tx_v1_fees</code> (<code>FeatureSnapshot::accepts_tx_v1</code>); <code>MAX_BLOCK_TX_BYTES</code> 16 MiB on the wire size of the v1 transactions in a block</td>
+<td><code>enable_x1_tx_v1_fees</code> (v1 needs both)</td>
 </tr>
 <tr>
 <td><code>enable_x1_tx_v1_fees</code></td>
@@ -744,7 +751,10 @@ signature sits inside the v1 message, so a re-signed copy of the same payload ha
 and transaction id. With <code>enable_mldsa_accounts</code> active the bank therefore also records a processed native
 ML-DSA transaction under <code>sha256("x1-mldsa-signing-payload-v1" ‖ signing_payload)</code> in the status cache
 (<code>Bank::update_transaction_statuses</code>, looked up in <code>check_transactions.rs</code> <code>get_processed_slot</code>); a re-signed
-copy of a processed transaction is rejected <code>AlreadyProcessed</code>. The Rust and JS SDKs sign deterministically.
+copy of a processed transaction is rejected <code>AlreadyProcessed</code>. Within one batch the same key is checked next to
+the message hash (<code>Bank::try_lock_accounts_with_results</code>): the second copy is <code>AlreadyProcessed</code>, so banking
+never executes both copies of a pair that replay (one transaction at a time, unified scheduler) would reject.
+The gate is read once per batch. The Rust and JS SDKs sign deterministically.
 Wallet rule: <strong>to retry, resend the same signed bytes; never re-sign.</strong></p>
 <h2 id="tech-design-guide-5-addresses">5. Addresses</h2>
 <table>
@@ -880,7 +890,8 @@ too.</p>
 <p><strong>v1 fee rules</strong> (<code>FeeFeatures::v1_fee_rules = enable_x1_tx_v1_fees || enable_mldsa_fee_model ||
 enable_mldsa_precompile</code>; <code>enable_tx_v1</code> does not select them): the configured CU limit prices non-builtin
 instructions (unset = 0); compute-budget instructions in v1 are ignored; the 1,500-lamport floor applies.
-<code>enable_x1_tx_v1_fees</code> must be active no later than <code>enable_tx_v1</code> (§16). ML-DSA precompile signatures are priced
+v1 transactions are accepted only while <code>enable_x1_tx_v1_fees</code> and <code>enable_tx_v1</code> are both active
+(<code>FeatureSnapshot::accepts_tx_v1</code>), so these rules always price them (§16). ML-DSA precompile signatures are priced
 when the precompile is active; the precompile runs only in v1 messages, so legacy / v0 never pay for it (and
 <code>solana-builtins-default-costs</code> needs no entry for it). Fee and cost models count at most 8 signatures per
 precompile instruction (the precompile rejects more). Native signers are priced as a builtin at 14,400 /
@@ -1070,19 +1081,27 @@ Every path, port and lock is an environment variable (<code>lib/common.sh</code>
 ledgers, no keys). The e2e runs one <code>tachyon-test-validator</code> at a time (refuses to start if one is running),
 stops it after each run and deletes the key directory on exit.</p>
 <p>Gate matrix: all on (<code>on</code>); <code>mldsa87-off</code>; <code>tx8k-off</code>; <code>accts-off</code>; <code>register-on</code> and <code>register-mldsa87-off</code>
-(Register with -87 off); <code>all-off</code> (every ML-DSA gate off, <code>enable_tx_v1</code> on); and precompile on with the fee
-model off (legacy / v0 precompile transactions rejected). Drivers: <code>mldsa_e2e_full</code> (native accounts, including
+(Register with -87 off); <code>all-off</code> (every ML-DSA gate off, <code>enable_tx_v1</code> on); <code>none</code> (every gate off,
+<code>enable_tx_v1</code> and <code>enable_x1_tx_v1_fees</code> included: the state the binary ships in); <code>tx-v1-only</code> (<code>enable_tx_v1</code>
+alone: v1 rejected without the fee gate); and precompile on with the fee model off (legacy / v0 precompile
+transactions rejected). Drivers: <code>mldsa_e2e_full</code> (native accounts, including
 a re-signed duplicate of a landed transfer, rejected) and <code>mldsa-localnet-tool</code> (precompile, syscall, register,
 hybrid, zero-sig, zero-CU, CPI introspection). Each step has an expected outcome per gate combination; "pass"
 means the outcome matched, including expected rejections. Every landed transaction is captured with
 <code>getTransaction</code> (json, jsonParsed, base64) and decoded by <code>py/analyze.py</code>. Remaining gaps (mixed-binary
-clusters, single-gate-off runs not in this list) are in §17.</p>
+clusters, single-gate-off runs not in this list) are in §17. The re-signed-copy case inside one batch is
+covered below the e2e level, where batches can be controlled: runtime (<code>prepare_sanitized_batch</code>, entry, child
+bank), banking consumer, <code>process_entries</code> and the unified scheduler, all <code>AlreadyProcessed</code> for the copy.</p>
 <p>The AWS-LC vs RustCrypto differential test (<code>mldsa-verify/tests/differential.rs</code>, incl. Wycheproof and ACVP
 vectors, with the portable AWS-LC code path forced on x86_64) runs in CI (<code>ci/test-mldsa-differential.sh</code>,
-Buildkite step).</p>
+Buildkite step, x86_64). <code>ci/test-mldsa-differential.sh --aarch64-qemu</code> runs it for aarch64 under qemu-user (done
+once for this release, all agree); a run on real aarch64 hardware is required before an ML-DSA gate is activated on
+a cluster with aarch64 validators (<a href="#rollout"><code>rollout.md</code></a>).</p>
 <p>Every command exits non-zero if anything it ran failed. The only accepted unit-test failures are tests that
 fail with <code>ENOMEM</code> in the 4-thread run (the locked-memory limit of small sandboxes) and, re-run alone, pass or
-fail with <code>ENOMEM</code> again; any other failure in the parallel run fails the suite even if the re-run passes. <code>run.sh selfcheck</code> checks the
+fail with <code>ENOMEM</code> again; any other failure in the parallel run fails the suite even if the re-run passes. A
+cargo test run that exits non-zero without only such failures, a compile error, a test binary that does not exit
+normally and a log without a <code>test result:</code> line all fail the suite. <code>run.sh selfcheck</code> checks the
 two result judges (<code>parse_unit.py</code>, <code>summarize_e2e.py</code>) against synthetic passing and failing logs.</p>
 <h2 id="tech-design-guide-14-test-results">14. Test results</h2>
 <p>Per-run and per-crate pass counts are in <a href="../../mldsa-tests/README.md"><code>mldsa-tests/README.md</code></a> (e2e matrix,
@@ -1662,8 +1681,8 @@ well-known program ids are shortened; long values are truncated.</p>
 <li><strong>Wait</strong> until every validator on the cluster runs it. All gates stay inactive until then, on mainnet,
    testnet and every long-lived devnet (release rule, <a href="#rollout"><code>rollout.md</code></a>).</li>
 <li><strong>Activate</strong>, one epoch or more apart, checking metrics in between:</li>
-<li><code>enable_x1_tx_v1_fees</code> and <code>enable_mldsa_fee_model</code>, with or before <code>enable_tx_v1</code>
-      (<code>enable_x1_tx_v1_fees</code> no later than <code>enable_tx_v1</code>);</li>
+<li><code>enable_x1_tx_v1_fees</code>, <code>enable_tx_v1</code> and <code>enable_mldsa_fee_model</code> (v1 transactions are accepted once
+      <code>enable_x1_tx_v1_fees</code> and <code>enable_tx_v1</code> are both active, in either order: enforced in code);</li>
 <li><code>enable_mldsa_precompile</code>, and <code>enable_mldsa_verify_syscall</code> with it or later;</li>
 <li><code>enable_mldsa_accounts</code> and <code>enable_tx_v1_8k</code>;</li>
 <li><code>enable_mldsa_87</code>, with or after <code>enable_mldsa_accounts</code> and <code>enable_tx_v1_8k</code> (before <code>enable_tx_v1_8k</code> a
@@ -1676,12 +1695,16 @@ behaviour changes as soon as the binary runs: TPU and TPU-forward QUIC streams a
 packets are dropped later, by gate, in sigverify) with a per-connection limit on transactions over 1,232 bytes;
 ML-DSA verification uses AWS-LC on every architecture, and <code>x1_mldsa_verify::init</code> aborts start-up if the linked
 AWS-LC version or its self-check is wrong (an unexpected AWS-LC error after start-up rejects the signature and
-is logged, it never aborts); Ed25519 signature checks go through <code>x1_mldsa_account::check_transaction_signatures</code>,
+is logged, rate-limited and counted, it never aborts; <a href="#rollout"><code>rollout.md</code></a> says what that log line means
+and how to recover); Ed25519 signature checks go through <code>x1_mldsa_account::check_transaction_signatures</code>,
 which runs the same per-signer <code>Signature::verify</code> as before for transactions without an ML-DSA marker slot; and
 RPC <code>sendTransaction</code> / <code>simulateTransaction</code> sanitize a transaction before verifying its signatures.</p>
-<p><strong>Gate ids and meanings.</strong> <code>enable_tx_v1</code> (v4.1 base) keeps its id and its upstream meaning; it no longer selects
-the v1 fee rules (that is <code>enable_x1_tx_v1_fees</code>). Its only addition, the per-block byte budget, counts v1
-transactions only, which cannot exist before it is active, so it cannot change a block that was valid before.
+<p><strong>Gate ids and meanings.</strong> <code>enable_tx_v1</code> (v4.1 base) keeps its id, but its meaning changes: it also switches on
+the per-block v1 byte budget, and v1 transactions are accepted only while <code>enable_x1_tx_v1_fees</code> is active as well
+(it does not select the v1 fee rules itself). Neither change can affect a block that was valid before it is
+active (v1 transactions cannot exist before), and it is inactive on every X1 cluster (feature account absent on
+mainnet and testnet, checked 2026-12-07); a v4.1 binary and this one disagree once it is active, so it is under
+the release rule.
 Every ML-DSA gate and <code>enable_x1_tx_v1_fees</code> have new ids in this release, so no cluster can have activated them
 under their current behaviour. Binaries with and without this release still disagree on bank hashes as soon as
 any of these gates is active, so safety rests on the release rule; confirm that <code>enable_tx_v1</code> is inactive on
@@ -1698,7 +1721,7 @@ safe while all ML-DSA gates are inactive.</p>
 <li>One native ML-DSA signer per transaction (<code>MAX_AUTH_ENTRIES = 1</code>; more would allow replay by re-signing);
   ML-DSA multisig needs a program (syscall) or a signature-independent dedup key (future work).</li>
 <li>A wallet that re-signs instead of resending the same bytes gets <code>AlreadyProcessed</code> while the first copy is
-  in the status cache; on a fork without the first copy, or after its blockhash has expired, the re-signed
+  in the status cache, or in the same batch (in-batch signing-payload check, so a leader never executes both); on a fork without the first copy, or after its blockhash has expired, the re-signed
   copy is a new transaction. Wallets must resend the same signed bytes (§4.4).</li>
 <li>ML-DSA-65: precompile and syscall only.</li>
 <li>Every ML-DSA-87 transaction that carries a signature needs 8 KB transactions (the signature alone is 4,627
@@ -1714,9 +1737,12 @@ safe while all ML-DSA gates are inactive.</p>
   cheapest block resource, and a byte-full block is reported as <code>WouldExceedMaxBlockCostLimit</code>. Fee semantics are
   unchanged in this release; a follow-up should either price every v1 byte (a small per-byte term below 4,096)
   or include bytes in the scheduler's priority, and add a byte-full metric.</li>
-<li>Not every gate combination has a localnet run: the matrix covers the setups in §13. Single-gate-off runs for
-  <code>enable_mldsa_verify_syscall</code>, <code>enable_tx_v1</code> and <code>enable_x1_tx_v1_fees</code>, and a mixed-binary run (base binary
-  next to this one), are covered only by unit and bank tests.</li>
+<li>Not every gate combination has a localnet run: the matrix covers the setups in §13 (including every gate off
+  and <code>enable_tx_v1</code> alone). Single-gate-off runs for <code>enable_mldsa_verify_syscall</code> and <code>enable_x1_tx_v1_fees</code>,
+  and a mixed-binary run (base v4.1 binary next to this one, gates off), are covered only by unit and bank tests
+  (left for later).</li>
+<li>Differential-tested architectures: x86_64 in CI; aarch64 once under qemu-user. Real aarch64 hardware must be
+  tested before a gate is activated on a cluster with aarch64 validators.</li>
 <li>Legacy/v0 transactions stay at 1,232 bytes; there are no lookup tables in v1.</li>
 <li>Consensus signatures (votes, identity, gossip, shreds) are unchanged (Ed25519).</li>
 <li>Hardware-wallet support does not exist yet.</li>
@@ -2159,7 +2185,7 @@ Programs that need ML-DSA authorization verify signatures themselves, with the p
 introspection) or <code>sol_mldsa_verify</code>.</p>
 <p><strong>ML-DSA-87 is the default parameter set</strong> for key generation, account creation and the examples in this document
 (JS <code>DEFAULT_PARAMETER_SET = 87</code>, <code>MlDsaKeypair.generate()</code>, <code>mldsa-cli keygen</code>, Rust
-<code>MlDsaAccountKeypair::from_seed</code>). ML-DSA-44 is an explicit option (<code>MlDsaKeypair.generate(44)</code>,
+<code>MlDsaAccountKeypair::from_seed_87</code> / <code>builder::DEFAULT_PARAMETER_SET</code>). ML-DSA-44 is an explicit option (<code>MlDsaKeypair.generate(44)</code>,
 <code>new MlDsaKeypair(44, seed)</code>, <code>mldsa-cli keygen --param 44</code>, <code>MlDsaAccountKeypair::from_seed_44</code>). A native ML-DSA-87
 transaction is larger than 4,096 bytes, so it needs <code>enable_tx_v1_8k</code> and <code>enable_mldsa_87</code>; on a cluster where those
 are not active yet, only ML-DSA-44 accounts can send.</p>
@@ -2263,8 +2289,9 @@ and v0 transactions (1,232 bytes) cannot carry an ML-DSA signature.</p>
 <code>new_mldsa_instruction_with_signature</code>, <code>offsets_to_mldsa_instruction</code>, prices
 (<code>MLDSA_VERIFY_COMPUTE_UNITS</code>, <code>MLDSA_87_VERIFY_COMPUTE_UNITS</code>, <code>verify_compute_units</code>) and the syscall ABI
 (<code>syscall</code> module), and <code>RESERVED_CONTEXTS</code> / <code>is_reserved_context</code>. <code>x1-mldsa-account</code> (feature <code>builder</code>):
-native-account address derivation and transaction building; <code>MlDsaAccountKeypair::from_seed</code> is ML-DSA-87,
-<code>from_seed_44</code> ML-DSA-44, and <code>MlDsaAccountKeypair::sign</code> only signs v1 signing payloads.</p>
+native-account address derivation and transaction building; <code>MlDsaAccountKeypair::from_seed_87</code> is ML-DSA-87,
+<code>from_seed_44</code> ML-DSA-44 (there is no level-less <code>from_seed</code>: a seed derives a different key at each level, so the
+level is always named), and <code>MlDsaAccountKeypair::sign</code> only signs v1 signing payloads.</p>
 <h2 id="wallet-api-5-wallet-standard-extension-proposal">5. Wallet-standard extension (📝 PROPOSAL)</h2>
 <p>Wallet-standard features are namespaced <code>"&lt;chain&gt;:&lt;feature&gt;"</code>. Proposed feature: <strong><code>x1:mldsa</code></strong>, version <code>1.0.0</code>.</p>
 <pre><code class="language-ts">import type { WalletAccount } from &quot;@wallet-standard/base&quot;;
@@ -2561,7 +2588,7 @@ own verify through the precompile (instruction introspection) or the
 </table>
 <p>Code: <code>mldsa-account</code> crate (<code>x1-mldsa-account</code>): address derivation, layout,
 verifier and (feature <code>builder</code>) a transaction builder
-(<code>MlDsaAccountKeypair::from_seed</code> = ML-DSA-87, <code>from_seed_44</code> for ML-DSA-44;
+(<code>MlDsaAccountKeypair::from_seed_87</code> for ML-DSA-87, <code>from_seed_44</code> for ML-DSA-44; no level-less <code>from_seed</code>;
 <code>sign</code> only signs v1 signing payloads, deterministically); example
 <code>mldsa_account_smoke</code> (keygen / airdrop / transfer against a validator).</p>
 <h2 id="native-accounts-address-v2-off-curve">Address (v2, off-curve)</h2>
@@ -2643,7 +2670,11 @@ signatures, and only then the ML-DSA signatures (the expensive step).</p>
 <li><strong>Status cache</strong> (<code>enable_mldsa_accounts</code>): besides its message hash, a
   processed native ML-DSA transaction is recorded under
   <code>sha256("x1-mldsa-signing-payload-v1" || signing_payload)</code>, so a re-signed
-  copy of the same payload is rejected <code>AlreadyProcessed</code> (see Risks).</li>
+  copy of the same payload is rejected <code>AlreadyProcessed</code> (see Risks). The
+  same key is checked within a batch (<code>Bank::try_lock_accounts_with_results</code>,
+  next to the message-hash check), so two copies in one banking batch never
+  both execute: the leader produces what replay, which commits one
+  transaction at a time, accepts.</li>
 <li><strong>Execution</strong>: the auth instruction is a precompile registered with the
   feature; it only re-checks structure and uses no compute units. It can only
   succeed in a transaction whose ML-DSA signatures were verified (above), so
@@ -2772,7 +2803,7 @@ native ML-DSA accounts (address, auth instruction, signing payload, sigverify,
 replay, <code>Bank::verify_transaction</code>, RPC), the fee model, the cost model and
 <code>getFeeForMessage</code>, and the tooling (<code>x1-mldsa-account</code> builder and smoke
 example, <code>mldsa-cli</code>, <code>mldsa-js</code>).</p>
-<p>ML-DSA-87 is the <strong>default level of the tooling</strong>: <code>MlDsaAccountKeypair::from_seed</code> in the Rust SDK,
+<p>ML-DSA-87 is the <strong>default level of the tooling</strong>: <code>builder::DEFAULT_PARAMETER_SET</code> (<code>from_seed_87</code>; there is no level-less <code>from_seed</code>) in the Rust SDK,
 <code>DEFAULT_PARAMETER_SET = 87</code> in <code>mldsa-js</code>, <code>mldsa-cli keygen</code> / <code>verify --param</code> and the wallet API all
 default to 87. ML-DSA-44 is an explicit option (<code>from_seed_44</code>, <code>new MlDsaKeypair(44, seed)</code>,
 <code>--param 44</code>).</p>
@@ -2927,7 +2958,8 @@ ML-DSA-87 behind a new gate.</p>
 <li>Every ML-DSA gate, including <code>enable_mldsa_precompile</code>,
   <code>enable_mldsa_verify_syscall</code> and <code>enable_mldsa_87</code>, has a new id in the
   combined release, so a gate activated under an id of #62 or #66 can never
-  select this behavior, and no gate changes meaning in place.</li>
+  select this behavior. (<code>enable_tx_v1</code> keeps its id but changes meaning,
+  see <code>rollout.md</code>.)</li>
 <li>The release rule in <code>rollout.md</code> still applies: no gate is activated on
   any cluster until every validator runs the combined release.</li>
 <li>Tests pin the gate-off rejection: <code>precompiles</code> <code>test_mldsa_87_feature_gate</code>,
@@ -3203,12 +3235,12 @@ checks it with real ML-DSA-87 transfers:</p>
 <tr>
 <td><code>enable_tx_v1</code></td>
 <td><code>4uvXM3get2DpA9KpNCXuLWvE5GAu87YYdR12mwQMQYHv</code> (v4.1 base)</td>
-<td>v1 (SIMD-0385) transactions, up to 4,096 bytes; the per-block budget <code>MAX_BLOCK_TX_BYTES</code> (16 MiB) on the wire size of the v1 transactions in a block</td>
+<td>v1 (SIMD-0385) transactions, up to 4,096 bytes, <strong>accepted only while <code>enable_x1_tx_v1_fees</code> is active as well</strong> (X1); the per-block budget <code>MAX_BLOCK_TX_BYTES</code> (16 MiB) on the wire size of the v1 transactions in a block</td>
 </tr>
 <tr>
 <td><code>enable_x1_tx_v1_fees</code></td>
 <td><code>8oRe69f7enbEmxG4ZsKE2gSPTAK88sH7QryPARjSQQLZ</code></td>
-<td>the <strong>v1 fee rules</strong> (below) for every v1 message</td>
+<td>the <strong>v1 fee rules</strong> (below) for every v1 message; v1 transactions are rejected (<code>UnsupportedVersion</code>) unless it is active together with <code>enable_tx_v1</code></td>
 </tr>
 <tr>
 <td><code>enable_tx_v1_8k</code></td>
@@ -3233,7 +3265,7 @@ checks it with real ML-DSA-87 transfers:</p>
 <tr>
 <td><code>enable_mldsa_accounts</code></td>
 <td><code>J8YeiSAMewRp3RNK6wZhct8TrXZZFaRdMTEDsjdSJBUh</code></td>
-<td>native ML-DSA accounts (<a href="#native-accounts">native-accounts.md</a>); a processed native ML-DSA transaction is also keyed on its signing payload in the status cache, so a re-signed copy is <code>AlreadyProcessed</code></td>
+<td>native ML-DSA accounts (<a href="#native-accounts">native-accounts.md</a>); a processed native ML-DSA transaction is also keyed on its signing payload in the status cache, and a batch also rejects a second transaction with the same signing payload, so a re-signed copy is <code>AlreadyProcessed</code> in a later batch and in the same batch (banking and replay agree)</td>
 </tr>
 <tr>
 <td><code>enable_mldsa_87</code></td>
@@ -3291,7 +3323,7 @@ checks it with real ML-DSA-87 transfers:</p>
 </tr>
 </tbody>
 </table>
-<p><code>enable_tx_v1</code> keeps its id and its upstream meaning. Its only addition here, the per-block byte budget, counts v1 transactions only, and those cannot exist before it is active, so it cannot change any block that was valid before.</p>
+<p><code>enable_tx_v1</code> keeps its id, but <strong>its meaning changes</strong> in this release: it also switches on the per-block v1 byte budget, and v1 transactions are accepted only while <code>enable_x1_tx_v1_fees</code> is active as well. A v4.1 binary and this binary therefore disagree once it is active (for example on a block with more than 16 MiB of v1 transactions, or on any v1 transaction while <code>enable_x1_tx_v1_fees</code> is inactive), which is why it is under the release rule below. It keeps its id because neither change can affect a block that was valid before it is active (v1 transactions cannot exist before), and because it is inactive on every X1 cluster: on 2026-12-07 its feature account did not exist on mainnet (<code>rpc.mainnet.x1.xyz</code>, v4.1.3) or testnet (<code>rpc.testnet.x1.xyz</code>, v4.2.2).</p>
 <h2 id="rollout-v1-fee-rules">v1 fee rules</h2>
 <p>The v1 fee rules apply to every v1 message while <code>enable_x1_tx_v1_fees</code> is active. They also apply when either ML-DSA fee gate (<code>enable_mldsa_fee_model</code>, <code>enable_mldsa_precompile</code>) is active. See <code>solana_fee::FeeFeatures::v1_fee_rules</code>. Under these rules:</p>
 <ul>
@@ -3303,20 +3335,26 @@ checks it with real ML-DSA-87 transfers:</p>
 <p>Legacy and v0 pricing is unchanged by <code>enable_tx_v1</code>, <code>enable_x1_tx_v1_fees</code> and <code>enable_mldsa_precompile</code>. Only <code>enable_mldsa_fee_model</code> changes it. ML-DSA precompile instructions never run in legacy / v0 messages (rejected while the precompile is active), so the precompile needs no builtin-cost entry for them.</p>
 <h2 id="rollout-activation-order">Activation order</h2>
 <ul>
-<li><strong><code>enable_x1_tx_v1_fees</code> no later than <code>enable_tx_v1</code>.</strong> Otherwise there is a window in which v1 transactions exist and are priced from compute-budget instructions (a <code>SetComputeUnitLimit(0)</code> instruction would buy a 1,400,000-CU transaction for 1,500 lamports).</li>
+<li><strong><code>enable_x1_tx_v1_fees</code> and <code>enable_tx_v1</code>: either order, enforced in code.</strong> v1 transactions are accepted only while both are active (<code>FeatureSnapshot::accepts_tx_v1</code>: bank verification, <code>check_transactions</code>, sigverify, RPC). Without this a v1 transaction could execute while priced from compute-budget instructions (a <code>SetComputeUnitLimit(0)</code> instruction would buy a 1,400,000-CU transaction for 1,500 lamports). Activating <code>enable_tx_v1</code> alone therefore enables nothing but the byte budget (e2e run <code>tx-v1-only</code>).</li>
 <li><strong>Precompile on, fee model off.</strong> v1 ML-DSA transactions pay 14,400 CU per signature plus the configured limit, the same as with the fee model; legacy / v0 transactions with a precompile instruction are rejected.</li>
 <li><strong>Block cost.</strong> ML-DSA signatures enter block cost exactly when the precompile verifies them.</li>
 </ul>
 <p>Recommended order:</p>
 <ol>
-<li><code>enable_x1_tx_v1_fees</code> (with or before <code>enable_tx_v1</code>) and <code>enable_mldsa_fee_model</code>.</li>
+<li><code>enable_x1_tx_v1_fees</code> and <code>enable_tx_v1</code> (v1 is accepted once both are active) and <code>enable_mldsa_fee_model</code>.</li>
 <li><code>enable_mldsa_precompile</code>.</li>
 <li><code>enable_mldsa_verify_syscall</code>, at the same time as the precompile or later.</li>
 <li><code>enable_mldsa_accounts</code> and <code>enable_tx_v1_8k</code>.</li>
 <li><code>enable_mldsa_87</code>, with or after <code>enable_mldsa_accounts</code> and <code>enable_tx_v1_8k</code> (before <code>enable_tx_v1_8k</code> a native ML-DSA-87 transaction is simply too large).</li>
 </ol>
 <h2 id="rollout-release-rule-fork-risk">Release rule (fork risk)</h2>
-<p>Binaries with and without these fee, cost and verification rules disagree on bank hashes as soon as any of the gates above is active. Therefore none of them (and <code>enable_tx_v1</code>) may be activated on any cluster (mainnet, testnet, every long-lived devnet) until every validator runs a release that contains this work. All gate ids except <code>enable_tx_v1</code> are new in this revision, so no cluster can have activated them; <code>enable_tx_v1</code> must still be checked to be inactive on mainnet and testnet before the binary is deployed.</p>
+<p>Binaries with and without these fee, cost and verification rules disagree on bank hashes as soon as any of the gates above is active. Therefore none of them (and <code>enable_tx_v1</code>) may be activated on any cluster (mainnet, testnet, every long-lived devnet) until every validator runs a release that contains this work. All gate ids except <code>enable_tx_v1</code> are new in this revision, so no cluster can have activated them. <code>enable_tx_v1</code> was checked on 2026-12-07 (feature account absent on mainnet and testnet, so neither active nor pending); check again before the binary is deployed:</p>
+<pre><code class="language-sh">for url in https://rpc.mainnet.x1.xyz https://rpc.testnet.x1.xyz; do
+  curl -s &quot;$url&quot; -H 'content-type: application/json' -d \
+    '{&quot;jsonrpc&quot;:&quot;2.0&quot;,&quot;id&quot;:1,&quot;method&quot;:&quot;getAccountInfo&quot;,&quot;params&quot;:[&quot;4uvXM3get2DpA9KpNCXuLWvE5GAu87YYdR12mwQMQYHv&quot;,{&quot;encoding&quot;:&quot;base64&quot;}]}'
+done   # &quot;value&quot;:null = not activated or pending
+</code></pre>
+<p>Architectures: the differential tests (AWS-LC against RustCrypto <code>ml-dsa</code>, ACVP, Wycheproof, random and tampered inputs) run in CI on x86_64 (AWS-LC's dispatched SIMD path and, SIMD masked, its portable C path). aarch64 was run once for this release under qemu-user (<code>ci/test-mldsa-differential.sh --aarch64-qemu</code>: all agree). qemu emulates a single CPU model, so <strong>a differential run on real aarch64 hardware is required before any ML-DSA gate is activated on a cluster with aarch64 validators</strong>; other architectures are not validated.</p>
 <h2 id="rollout-not-gated-what-changes-with-the-binary">Not gated: what changes with the binary</h2>
 <p>Every consensus change is behind a gate: with all gates inactive, this release computes the same bank hashes,
 fees and block costs as v4.1. These changes take effect as soon as a validator runs the binary:</p>
@@ -3327,7 +3365,18 @@ fees and block costs as v4.1. These changes take effect as soon as a validator r
 <li>ML-DSA verification uses AWS-LC on every architecture. <code>x1_mldsa_verify::init</code> aborts start-up if the linked
   AWS-LC version or its known-answer self-check is wrong (fail-fast for a mis-built binary); an unexpected AWS-LC
   error after start-up rejects the signature and is logged, it never aborts the validator.</li>
-<li>Ed25519 signature checks run through <code>x1_mldsa_account::check_transaction_signatures</code>; for transactions without
-  an ML-DSA marker slot it performs the same per-signer verification as before.</li>
-<li>RPC <code>sendTransaction</code> / <code>simulateTransaction</code> sanitize a transaction before verifying its signatures.</li>
-</ul></article></main></div></body></html>
+</ul>
+<p><strong><code>x1-mldsa-verify: unexpected AWS-LC failure in &lt;step&gt; (&lt;code&gt;) …</code></strong> (error log; rate-limited to the first 16
+  occurrences, then every power of two; <code>x1_mldsa_verify::unexpected_failure_count()</code> counts all of them). The
+  node hit a node-local AWS-LC failure (allocation failure or an AWS-LC error code other than "invalid
+  signature") and treated a signature as invalid that the rest of the cluster most likely accepted. Its verdict
+  can then differ from the cluster's: on the native-account path its replay marks that slot dead, on the
+  precompile and syscall paths it computes a different bank hash. Either way the node stops following the
+  cluster's fork, not the cluster. Recovery: check the host (memory pressure, OOM-killer, hardware errors,
+  <code>dmesg</code>), restart the validator (start-up re-runs the AWS-LC self-check, and replay recomputes the verdict),
+  and let it repair the duplicate-confirmed block from the cluster; if the line repeats on a healthy host, keep
+  the node out of the leader schedule and report the step and code with the transaction (possible AWS-LC
+  regression). With every ML-DSA gate inactive no consensus path calls the verifier.
+- Ed25519 signature checks run through <code>x1_mldsa_account::check_transaction_signatures</code>; for transactions without
+  an ML-DSA marker slot it performs the same per-signer verification as before.
+- RPC <code>sendTransaction</code> / <code>simulateTransaction</code> sanitize a transaction before verifying its signatures.</p></article></main></div></body></html>
