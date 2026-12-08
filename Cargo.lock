@@ -9193,6 +9193,7 @@ dependencies = [
  "trees",
  "wincode",
  "x1-mldsa-account",
+ "x1-mldsa-identity",
 ]
 
 [[package]]

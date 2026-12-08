@@ -87,6 +87,7 @@ mod common;
 pub mod filter;
 pub mod merkle;
 pub mod merkle_tree;
+pub mod mldsa_slot_root;
 mod payload;
 mod shred_code;
 pub(crate) mod shred_data;
