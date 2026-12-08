@@ -301,6 +301,43 @@ impl SlotSignatureRecord {
 /// Anchored keys of a slot leader: `(vote account, level, commitment)`.
 pub type LeaderAnchors = Vec<(Pubkey, u8, [u8; 32])>;
 
+/// The key (and vote account) a leader signs a slot with, chosen from the
+/// keys it is configured with (`--mldsa-identity`, `--mldsa-identity-next`):
+///
+/// * the leader has an anchor for the slot (`anchors`, computed from the
+///   slot's parent bank exactly as replay computes them): the configured key
+///   whose commitment for that vote account is the anchored one. During a
+///   rotation a leader with both keys configured thus signs every slot with
+///   the key the other nodes will check, on every fork. `None` if no
+///   configured key is anchored (the slot would be rejected);
+/// * no anchor: the first key, with `default_vote_account` (any valid
+///   signature is accepted then).
+pub fn select_slot_signing_key<'a>(
+    keys: &'a [std::sync::Arc<MlDsaIdentityKeypair>],
+    leader: &Pubkey,
+    anchors: &LeaderAnchors,
+    default_vote_account: &Pubkey,
+) -> Option<(&'a std::sync::Arc<MlDsaIdentityKeypair>, Pubkey)> {
+    if anchors.is_empty() {
+        return keys.first().map(|key| (key, *default_vote_account));
+    }
+    keys.iter().find_map(|key| {
+        anchors
+            .iter()
+            .find_map(|(vote_account, level, commitment)| {
+                (*level == key.level().as_u8()
+                    && *commitment
+                        == x1_mldsa_program::identity_anchor::commitment(
+                            *level,
+                            key.public_key(),
+                            leader,
+                            vote_account,
+                        ))
+                .then_some((key, *vote_account))
+            })
+    })
+}
+
 /// Replay's rule for a full slot once `enable_mldsa_slot_signatures` is
 /// active. `root` is the chained merkle root of the slot's final FEC set
 /// (the root of the FEC set before it); `anchors` are the leader's identity
@@ -752,5 +789,68 @@ mod tests {
                 Err(SlotSignatureError::NotAnchoredKey)
             );
         }
+    }
+
+    /// X1 R6: the leader's key choice (`select_slot_signing_key`) matches
+    /// what replay checks (`check_slot_signature` with the same anchors).
+    #[test]
+    fn test_select_slot_signing_key() {
+        use std::sync::Arc;
+        let leader = Pubkey::new_unique();
+        let (vote, default_vote) = (Pubkey::new_unique(), Pubkey::new_unique());
+        let old = Arc::new(MlDsaIdentityKeypair::from_seed(Level::MlDsa87, &[1; 32]).unwrap());
+        let new = Arc::new(MlDsaIdentityKeypair::from_seed(Level::MlDsa44, &[2; 32]).unwrap());
+        let anchor = |key: &MlDsaIdentityKeypair, vote: &Pubkey| {
+            (
+                *vote,
+                key.level().as_u8(),
+                x1_mldsa_program::identity_anchor::commitment(
+                    key.level().as_u8(),
+                    key.public_key(),
+                    &leader,
+                    vote,
+                ),
+            )
+        };
+        let both = vec![old.clone(), new.clone()];
+        let pick = |keys: &[Arc<MlDsaIdentityKeypair>], anchors: &LeaderAnchors| {
+            select_slot_signing_key(keys, &leader, anchors, &default_vote)
+                .map(|(key, vote)| (key.public_key().to_vec(), vote))
+        };
+        // No anchor: the first key, with the configured vote account.
+        assert_eq!(
+            pick(&both, &vec![]),
+            Some((old.public_key().to_vec(), default_vote))
+        );
+        assert_eq!(pick(&[], &vec![]), None);
+        // Anchored to the second key: that key, with the anchored account.
+        let anchors = vec![anchor(&new, &vote)];
+        assert_eq!(
+            pick(&both, &anchors),
+            Some((new.public_key().to_vec(), vote))
+        );
+        // Not configured / same key for another vote account / wrong level.
+        assert_eq!(pick(&both[..1], &anchors), None);
+        assert_eq!(
+            pick(&both, &vec![anchor(&new, &default_vote)]).unwrap().1,
+            default_vote
+        );
+        let mut wrong_level = anchor(&old, &vote);
+        wrong_level.1 = 44;
+        assert_eq!(pick(&both, &vec![wrong_level]), None);
+        // What the leader signs with is what replay accepts.
+        let (key, vote_account) =
+            select_slot_signing_key(&both, &leader, &anchors, &default_vote).unwrap();
+        let root = Hash::new_unique();
+        let record = SlotSignatureRecord::sign(key, leader, 7, root, vote_account);
+        assert_eq!(
+            check_slot_signature(Some(&record.encode()), 7, &leader, Some(&root), &anchors),
+            Ok(())
+        );
+        let record = SlotSignatureRecord::sign(&old, leader, 7, root, vote_account);
+        assert_eq!(
+            check_slot_signature(Some(&record.encode()), 7, &leader, Some(&root), &anchors),
+            Err(SlotSignatureError::NotAnchoredKey)
+        );
     }
 }

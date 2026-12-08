@@ -1788,12 +1788,28 @@ pub fn mldsa_slot_signatures_active(bank: &Bank) -> bool {
             .is_active(&agave_feature_set::alpenglow::id())
 }
 
-/// X1: the slot leader's ML-DSA identity anchors (vote account, level,
-/// commitment), from the parent bank's vote accounts and the epoch's vote
-/// accounts (so a change is honoured from the slot after it lands, and the
-/// key anchored at the epoch boundary stays valid for the rest of the
-/// epoch). Only V4 vote accounts whose node identity is the leader and whose
-/// record was made for that identity count. Deterministic: bank state only.
+/// X1: the slot leader's ML-DSA identity anchor for `bank`'s slot (at most
+/// one entry: vote account, level, commitment). Deterministic: it depends
+/// only on the fork `bank` is on (the epoch stake snapshot and the parent
+/// bank), never on gossip, caches or timing.
+///
+/// * **Which vote account speaks for the leader**: of the vote accounts in
+///   the epoch's stake snapshot (`epoch_vote_accounts(bank.epoch())`, the
+///   accounts the epoch's leader schedule was computed from) whose node
+///   identity is the leader, the one with the most stake (ties: the smallest
+///   address), the leader's *primary* vote account. A vote account created or
+///   re-pointed to the leader later does not count, so a key anchored there
+///   (which needs only the leader's Ed25519 signature) cannot sign the
+///   leader's slots.
+/// * **Which key is anchored**: the primary account's record as of the
+///   **parent bank**, i.e. the state the slot is built on. A set or rotation
+///   executed in block `c` applies to every block built on `c` (activation
+///   delay: one block); `c` itself and blocks on other forks are judged by the
+///   state before it.
+/// * **Floor**: if the parent bank's state holds no record for the leader in
+///   that account (it was closed or its node identity changed), the record of
+///   the stake snapshot applies, so an anchor in the snapshot cannot be
+///   removed for the rest of the epoch with Ed25519 signatures alone.
 pub fn leader_identity_anchors(
     bank: &Bank,
     leader: &Pubkey,
@@ -1802,31 +1818,29 @@ pub fn leader_identity_anchors(
         solana_account::ReadableAccount,
         x1_mldsa_program::identity_anchor::{AnchorRecord, vote_account_node_identity},
     };
-    let mut anchors = crate::shred::mldsa_slot_root::LeaderAnchors::new();
-    let mut add = |vote_accounts: &solana_vote::vote_account::VoteAccountsHashMap| {
-        for (vote_pubkey, (_stake, vote_account)) in vote_accounts {
-            if vote_account.node_pubkey() != leader {
-                continue;
-            }
-            let data = vote_account.account().data();
-            if vote_account_node_identity(data).as_ref() != Some(leader) {
-                continue;
-            }
-            if let Some(record) = AnchorRecord::for_identity(data, leader) {
-                let anchor = (*vote_pubkey, record.level, record.commitment);
-                if !anchors.contains(&anchor) {
-                    anchors.push(anchor);
-                }
-            }
-        }
+    let Some(epoch_vote_accounts) = bank.epoch_vote_accounts(bank.epoch()) else {
+        return Vec::new();
     };
-    if let Some(parent) = bank.parent() {
-        add(&parent.vote_accounts());
-    }
-    if let Some(epoch_vote_accounts) = bank.epoch_vote_accounts(bank.epoch()) {
-        add(epoch_vote_accounts);
-    }
-    anchors
+    let Some((primary, (_stake, snapshot_account))) = epoch_vote_accounts
+        .iter()
+        .filter(|(_, (stake, account))| *stake > 0 && account.node_pubkey() == leader)
+        .max_by(|(a, (stake_a, _)), (b, (stake_b, _))| stake_a.cmp(stake_b).then_with(|| b.cmp(a)))
+    else {
+        return Vec::new();
+    };
+    let record_for_leader = |data: &[u8]| {
+        (vote_account_node_identity(data).as_ref() == Some(leader))
+            .then(|| AnchorRecord::for_identity(data, leader))
+            .flatten()
+    };
+    let current = bank
+        .parent()
+        .and_then(|parent| parent.get_vote_account(primary))
+        .and_then(|account| record_for_leader(account.account().data()));
+    current
+        .or_else(|| record_for_leader(snapshot_account.account().data()))
+        .map(|record| vec![(*primary, record.level, record.commitment)])
+        .unwrap_or_default()
 }
 
 /// X1: replay's ML-DSA slot signature check for a full slot (see
@@ -3435,6 +3449,418 @@ pub mod tests {
         }
         // Readers of entries (RPC, ledger-tool) see the slot's ticks only.
         assert_eq!(rpc_entries as u64, ticks_per_slot);
+    }
+
+    /// X1 R6: the leader's anchor for a slot (`leader_identity_anchors`):
+    /// the leader's primary vote account in the epoch stake snapshot, with
+    /// its record as of the slot's PARENT bank (activation delay D = 1
+    /// block), and the snapshot's record as a floor. Anchors are set and
+    /// rotated with real transactions (vote program + ML-DSA precompile).
+    mod x1_anchor_lookup {
+        use {
+            super::*,
+            crate::shred::mldsa_slot_root::{LeaderAnchors, select_slot_signing_key},
+            solana_account::ReadableAccount,
+            solana_message::{VersionedMessage, v1},
+            solana_transaction::versioned::VersionedTransaction,
+            test_case::test_case,
+            x1_mldsa_identity::{
+                Level, MlDsaIdentityKeypair,
+                anchor::{
+                    AnchorRecord, anchor_commitment, rotate_anchor_instructions,
+                    set_anchor_instructions,
+                },
+            },
+            x1_mldsa_program::identity_anchor::RECORD_OFFSET,
+        };
+
+        pub(super) struct Fixture {
+            pub genesis_config: GenesisConfig,
+            pub mint: Keypair,
+            pub leader: Keypair,
+            pub vote: Pubkey,
+            pub bank_forks: Arc<RwLock<BankForks>>,
+            pub bank0: Arc<Bank>,
+        }
+
+        pub(super) fn key(seed: u8) -> MlDsaIdentityKeypair {
+            MlDsaIdentityKeypair::from_seed(Level::MlDsa44, &[seed; 32]).unwrap()
+        }
+
+        /// Genesis: `leader` staked through vote account `vote`, all features
+        /// active; `snapshot_key` anchored in genesis (hence in the epoch
+        /// stake snapshot) if given; `extra` accounts added.
+        pub(super) fn fixture(
+            snapshot_key: Option<&MlDsaIdentityKeypair>,
+            extra: impl FnOnce(&mut GenesisConfig, &Pubkey, &Pubkey),
+        ) -> Fixture {
+            let leader = Keypair::new();
+            let GenesisConfigInfo {
+                mut genesis_config,
+                mint_keypair,
+                ..
+            } = create_genesis_config_with_leader(
+                1_000_000 * LAMPORTS_PER_SOL,
+                &leader.pubkey(),
+                1_000 * LAMPORTS_PER_SOL,
+            );
+            let vote = *genesis_config
+                .accounts
+                .iter()
+                .find(|(_, a)| a.owner == solana_vote_program::id())
+                .unwrap()
+                .0;
+            if let Some(key) = snapshot_key {
+                let record = AnchorRecord {
+                    level: key.level().as_u8(),
+                    sequence: 1,
+                    slot: 0,
+                    node_identity: leader.pubkey(),
+                    commitment: anchor_commitment(key, &leader.pubkey(), &vote),
+                };
+                genesis_config.accounts.get_mut(&vote).unwrap().data[RECORD_OFFSET..]
+                    .copy_from_slice(&record.encode());
+            }
+            extra(&mut genesis_config, &leader.pubkey(), &vote);
+            let (bank0, bank_forks) =
+                Bank::new_for_tests(&genesis_config).wrap_with_bank_forks_for_tests();
+            Fixture {
+                genesis_config,
+                mint: mint_keypair,
+                leader,
+                vote,
+                bank_forks,
+                bank0,
+            }
+        }
+
+        pub(super) fn child(f: &Fixture, parent: &Arc<Bank>, slot: Slot) -> Arc<Bank> {
+            let bank = Bank::new_from_parent(parent.clone(), SlotLeader::default(), slot);
+            f.bank_forks
+                .write()
+                .unwrap()
+                .insert(bank)
+                .clone_without_scheduler()
+        }
+
+        fn sequence(bank: &Bank, vote: &Pubkey) -> u64 {
+            AnchorRecord::from_vote_account_data(bank.get_account(vote).unwrap().data())
+                .map_or(0, |r| r.sequence)
+        }
+
+        fn send(f: &Fixture, bank: &Bank, instructions: &[solana_instruction::Instruction]) {
+            let message = v1::Message::try_compile_with_config(
+                &f.mint.pubkey(),
+                instructions,
+                bank.last_blockhash(),
+                v1::TransactionConfig {
+                    compute_unit_limit: Some(60_000),
+                    loaded_accounts_data_size_limit: Some(256 * 1024),
+                    ..v1::TransactionConfig::empty()
+                },
+            )
+            .unwrap();
+            let tx =
+                VersionedTransaction::try_new(VersionedMessage::V1(message), &[&f.mint, &f.leader])
+                    .unwrap();
+            let result = bank
+                .try_process_entry_transactions(vec![tx])
+                .unwrap()
+                .pop()
+                .unwrap();
+            assert_eq!(result, Ok(()));
+        }
+
+        /// A set transaction executed in `bank` (the new key's proof of
+        /// possession and the node identity's signature).
+        pub(super) fn set(f: &Fixture, bank: &Bank, key: &MlDsaIdentityKeypair) {
+            let ixs =
+                set_anchor_instructions(key, &f.vote, &f.leader.pubkey(), sequence(bank, &f.vote))
+                    .unwrap();
+            send(f, bank, &ixs);
+        }
+
+        /// A rotation executed in `bank` (signed by the anchored `old` key).
+        pub(super) fn rotate(
+            f: &Fixture,
+            bank: &Bank,
+            old: &MlDsaIdentityKeypair,
+            new: &MlDsaIdentityKeypair,
+        ) {
+            let ixs = rotate_anchor_instructions(
+                old,
+                new,
+                &f.vote,
+                &f.leader.pubkey(),
+                sequence(bank, &f.vote),
+            )
+            .unwrap();
+            send(f, bank, &ixs);
+        }
+
+        /// The anchor of `key` on the fixture's vote account.
+        pub(super) fn anchored(f: &Fixture, key: &MlDsaIdentityKeypair) -> LeaderAnchors {
+            vec![(
+                f.vote,
+                key.level().as_u8(),
+                anchor_commitment(key, &f.leader.pubkey(), &f.vote),
+            )]
+        }
+
+        pub(super) fn anchors(f: &Fixture, bank: &Bank) -> LeaderAnchors {
+            leader_identity_anchors(bank, &f.leader.pubkey())
+        }
+
+        /// Delay boundary. A set executed in block c: c itself (D - 1 = 0
+        /// blocks after) is judged by the state before it, c's child (D = 1)
+        /// and grandchild (D + 1) by the new anchor. Slot gaps (skipped
+        /// slots) do not matter: the delay counts blocks on the fork.
+        #[test]
+        fn test_x1_anchor_set_applies_from_the_next_block() {
+            let f = fixture(None, |_, _, _| {});
+            let a = key(1);
+            let bank1 = child(&f, &f.bank0, 1);
+            assert_eq!(anchors(&f, &bank1), vec![]);
+            set(&f, &bank1, &a);
+            // The record names the slot of the change: anchor_slot = 1.
+            let record =
+                AnchorRecord::from_vote_account_data(bank1.get_account(&f.vote).unwrap().data())
+                    .unwrap();
+            assert_eq!(record.slot, 1);
+            // c = 1 itself (its own set does not apply to it).
+            assert_eq!(anchors(&f, &bank1), vec![]);
+            bank1.freeze();
+            // c + 1 (D) and c + 2 (D + 1), and a child after skipped slots.
+            let bank2 = child(&f, &bank1, 2);
+            assert_eq!(anchors(&f, &bank2), anchored(&f, &a));
+            bank2.freeze();
+            let bank3 = child(&f, &bank2, 3);
+            assert_eq!(anchors(&f, &bank3), anchored(&f, &a));
+            let bank9 = child(&f, &bank1, 9);
+            assert_eq!(anchors(&f, &bank9), anchored(&f, &a));
+            // The epoch stake snapshot still has no record: the faster
+            // activation does not come from the snapshot.
+            let snapshot = f.bank0.epoch_vote_accounts(bank3.epoch()).unwrap();
+            assert!(
+                AnchorRecord::for_identity(
+                    snapshot.get(&f.vote).unwrap().1.account().data(),
+                    &f.leader.pubkey()
+                )
+                .is_none()
+            );
+        }
+
+        /// A leader's own slot carrying its rotation is judged by the PARENT
+        /// bank's anchor (the old key); from the next block on only the new
+        /// key is anchored (the old one is revoked at once). The leader with
+        /// both keys configured picks the right one for each slot.
+        #[test]
+        fn test_x1_anchor_rotation_in_the_leaders_own_slot() {
+            let f = fixture(None, |_, _, _| {});
+            let (a, b) = (key(1), key(2));
+            let bank1 = child(&f, &f.bank0, 1);
+            set(&f, &bank1, &a);
+            bank1.freeze();
+            let bank2 = child(&f, &bank1, 2);
+            rotate(&f, &bank2, &a, &b);
+            assert_eq!(anchors(&f, &bank2), anchored(&f, &a));
+            bank2.freeze();
+            let bank3 = child(&f, &bank2, 3);
+            assert_eq!(anchors(&f, &bank3), anchored(&f, &b));
+
+            // Leader side: old + new configured.
+            let keys = vec![Arc::new(a), Arc::new(b)];
+            let other_vote = Pubkey::new_unique();
+            let leader = f.leader.pubkey();
+            let pick = |bank: &Bank| {
+                select_slot_signing_key(&keys, &leader, &anchors(&f, bank), &other_vote)
+                    .map(|(key, vote)| (key.public_key().to_vec(), vote))
+            };
+            assert_eq!(pick(&bank2), Some((keys[0].public_key().to_vec(), f.vote)));
+            assert_eq!(pick(&bank3), Some((keys[1].public_key().to_vec(), f.vote)));
+            // Only the old key configured: nothing to sign the rotated slot with.
+            assert!(
+                select_slot_signing_key(&keys[..1], &leader, &anchors(&f, &bank3), &other_vote)
+                    .is_none()
+            );
+            // Unanchored (bank 1): the first key, with the configured vote account.
+            assert_eq!(
+                pick(&bank1),
+                Some((keys[0].public_key().to_vec(), other_vote))
+            );
+        }
+
+        /// Forks: a set or rotation counts only on the fork that executed it.
+        /// Two forks with different anchors judge their own blocks by their
+        /// own anchor; a fork off before the set (the set's fork abandoned)
+        /// never sees it.
+        #[test]
+        fn test_x1_anchor_forks_diverge() {
+            let f = fixture(None, |_, _, _| {});
+            let (a, b, c) = (key(1), key(2), key(3));
+            let bank1 = child(&f, &f.bank0, 1);
+            set(&f, &bank1, &a);
+            bank1.freeze();
+            // Fork x rotates to b, fork y to c, both from bank 1.
+            let bank2 = child(&f, &bank1, 2);
+            rotate(&f, &bank2, &a, &b);
+            bank2.freeze();
+            let bank3 = child(&f, &bank1, 3);
+            rotate(&f, &bank3, &a, &c);
+            bank3.freeze();
+            assert_eq!(anchors(&f, &bank2), anchored(&f, &a));
+            assert_eq!(anchors(&f, &bank3), anchored(&f, &a));
+            let bank4 = child(&f, &bank2, 4);
+            let bank5 = child(&f, &bank3, 5);
+            let bank6 = child(&f, &bank1, 6);
+            assert_eq!(anchors(&f, &bank4), anchored(&f, &b));
+            assert_eq!(anchors(&f, &bank5), anchored(&f, &c));
+            assert_eq!(anchors(&f, &bank6), anchored(&f, &a));
+            // A fork that left before the set (slot 7 on slot 0): unanchored.
+            let bank7 = child(&f, &f.bank0, 7);
+            bank7.freeze();
+            assert_eq!(anchors(&f, &child(&f, &bank7, 8)), vec![]);
+        }
+
+        /// Ed25519-only hijack attempt: a NEW vote account naming the leader
+        /// as its node identity (needs only the leader's Ed25519 signature)
+        /// with a record for the leader. It is not the leader's primary vote
+        /// account in the epoch stake snapshot, so it never counts: neither
+        /// when the leader is unanchored nor when it is anchored. An unstaked
+        /// vote account of the leader already in genesis does not count
+        /// either.
+        #[test]
+        fn test_x1_anchor_other_vote_accounts_of_the_leader_ignored() {
+            let a = key(1);
+            let x = key(9);
+            let unstaked = Pubkey::new_unique();
+            let f = fixture(None, |genesis, leader, vote| {
+                // An unstaked vote account naming the leader, anchored to x,
+                // already in the snapshot.
+                let mut account = genesis.accounts.get(vote).unwrap().clone();
+                let record = AnchorRecord {
+                    level: x.level().as_u8(),
+                    sequence: 1,
+                    slot: 0,
+                    node_identity: *leader,
+                    commitment: anchor_commitment(&x, leader, &unstaked),
+                };
+                account.data[RECORD_OFFSET..].copy_from_slice(&record.encode());
+                genesis.accounts.insert(unstaked, account);
+            });
+            assert!(f.bank0.vote_accounts().contains_key(&unstaked));
+            let forged = Pubkey::new_unique();
+            let bank1 = child(&f, &f.bank0, 1);
+            {
+                let mut account = AccountSharedData::from(
+                    f.genesis_config.accounts.get(&f.vote).unwrap().clone(),
+                );
+                let record = AnchorRecord {
+                    level: x.level().as_u8(),
+                    sequence: 1,
+                    slot: 1,
+                    node_identity: f.leader.pubkey(),
+                    commitment: anchor_commitment(&x, &f.leader.pubkey(), &forged),
+                };
+                account.data_as_mut_slice()[RECORD_OFFSET..].copy_from_slice(&record.encode());
+                bank1.store_account(&forged, &account);
+            }
+            assert!(bank1.vote_accounts().contains_key(&forged));
+            bank1.freeze();
+            let bank2 = child(&f, &bank1, 2);
+            assert_eq!(anchors(&f, &bank2), vec![]);
+            set(&f, &bank2, &a);
+            bank2.freeze();
+            let bank3 = child(&f, &bank2, 3);
+            assert_eq!(anchors(&f, &bank3), anchored(&f, &a));
+        }
+
+        /// Floor: if the parent state holds no record for the leader in its
+        /// primary account (identity changed, record bytes gone, account
+        /// closed), the epoch stake snapshot's record still applies.
+        #[test_case(0; "identity_changed")]
+        #[test_case(1; "record_erased")]
+        #[test_case(2; "account_closed")]
+        fn test_x1_anchor_snapshot_record_is_a_floor(case: u8) {
+            let a = key(1);
+            let f = fixture(Some(&a), |_, _, _| {});
+            let bank1 = child(&f, &f.bank0, 1);
+            assert_eq!(anchors(&f, &bank1), anchored(&f, &a));
+            let mut account = bank1.get_account(&f.vote).unwrap();
+            match case {
+                0 => account.data_as_mut_slice()[4..36]
+                    .copy_from_slice(Pubkey::new_unique().as_ref()),
+                1 => account.data_as_mut_slice()[RECORD_OFFSET..].fill(0),
+                _ => account = AccountSharedData::default(),
+            }
+            bank1.store_account(&f.vote, &account);
+            bank1.freeze();
+            let bank2 = child(&f, &bank1, 2);
+            assert_eq!(anchors(&f, &bank2), anchored(&f, &a));
+        }
+
+        /// Restart: a bank rebuilt from a snapshot archive gives its children
+        /// the same anchors as the original bank (the lookup reads only bank
+        /// state, which the snapshot carries).
+        #[test]
+        fn test_x1_anchor_same_after_restart_from_snapshot() {
+            use {
+                agave_snapshots::snapshot_config::SnapshotConfig,
+                solana_runtime::{
+                    runtime_config::RuntimeConfig, snapshot_bank_utils,
+                    snapshot_utils::create_tmp_accounts_dir_for_tests,
+                },
+            };
+            let f = fixture(None, |_, _, _| {});
+            let (a, b) = (key(1), key(2));
+            let bank1 = child(&f, &f.bank0, 1);
+            set(&f, &bank1, &a);
+            bank1.freeze();
+            // The snapshot bank rotates: its children see b, not a.
+            let bank2 = child(&f, &bank1, 2);
+            rotate(&f, &bank2, &a, &b);
+            bank2.fill_bank_with_ticks_for_tests();
+            bank2.set_block_id(Some(Hash::new_unique()));
+            bank2.freeze();
+
+            let (_accounts_tmp, accounts_dir) = create_tmp_accounts_dir_for_tests();
+            let dirs: Vec<_> = (0..3).map(|_| tempfile::TempDir::new().unwrap()).collect();
+            let snapshot_config = SnapshotConfig {
+                full_snapshot_archives_dir: dirs[0].path().to_path_buf(),
+                incremental_snapshot_archives_dir: dirs[1].path().to_path_buf(),
+                bank_snapshots_dir: dirs[2].path().to_path_buf(),
+                ..SnapshotConfig::default()
+            };
+            let archive =
+                snapshot_bank_utils::bank_to_full_snapshot_archive(&snapshot_config, &bank2)
+                    .unwrap();
+            let restored = snapshot_bank_utils::bank_from_snapshot_archives(
+                &[accounts_dir],
+                &archive,
+                None,
+                &snapshot_config,
+                &f.genesis_config,
+                &RuntimeConfig::default(),
+                None,
+                Some(*bank2.leader()),
+                None,
+                false,
+                false,
+                false,
+                solana_accounts_db::accounts_db::ACCOUNTS_DB_CONFIG_FOR_TESTING,
+                None,
+                Arc::default(),
+            )
+            .unwrap();
+            assert_eq!(restored.hash(), bank2.hash());
+            let restored_forks = BankForks::new_rw_arc(restored);
+            let restored = restored_forks.read().unwrap().root_bank();
+            assert!(restored.parent().is_none());
+            let original_child = child(&f, &bank2, 3);
+            let restored_child = Bank::new_from_parent(restored, SlotLeader::default(), 3);
+            assert_eq!(anchors(&f, &original_child), anchored(&f, &b));
+            assert_eq!(anchors(&f, &restored_child), anchored(&f, &b));
+        }
     }
 
     #[test]
