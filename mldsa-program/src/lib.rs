@@ -131,8 +131,9 @@
 //! # Activation and release
 //!
 //! The ML-DSA fee rules are tied to the ML-DSA gates in code.
-//! `enable_x1_tx_v1_fees` must be active no later than `enable_tx_v1`, and
-//! all of these gates must stay inactive until every validator runs a
+//! v1 transactions are accepted only while `enable_x1_tx_v1_fees` and
+//! `enable_tx_v1` are both active, and all of these gates (and
+//! `enable_tx_v1`) must stay inactive until every validator runs a
 //! release that has these fee and cost rules: see `docs/mldsa/rollout.md`.
 //!
 //! [FIPS 204]: https://csrc.nist.gov/pubs/fips/204/final

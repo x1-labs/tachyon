@@ -127,7 +127,11 @@ signatures, and only then the ML-DSA signatures (the expensive step).
 * **Status cache** (`enable_mldsa_accounts`): besides its message hash, a
   processed native ML-DSA transaction is recorded under
   `sha256("x1-mldsa-signing-payload-v1" || signing_payload)`, so a re-signed
-  copy of the same payload is rejected `AlreadyProcessed` (see Risks).
+  copy of the same payload is rejected `AlreadyProcessed` (see Risks). The
+  same key is checked within a batch (`Bank::try_lock_accounts_with_results`,
+  next to the message-hash check), so two copies in one banking batch never
+  both execute: the leader produces what replay, which commits one
+  transaction at a time, accepts.
 * **Execution**: the auth instruction is a precompile registered with the
   feature; it only re-checks structure and uses no compute units. It can only
   succeed in a transaction whose ML-DSA signatures were verified (above), so

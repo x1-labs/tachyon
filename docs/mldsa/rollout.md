@@ -6,13 +6,13 @@ All of the PRs named below ship together in the combined ML-DSA release (PR #71,
 
 | gate | public key | what it does |
 |---|---|---|
-| `enable_tx_v1` | `4uvXM3get2DpA9KpNCXuLWvE5GAu87YYdR12mwQMQYHv` (v4.1 base) | v1 (SIMD-0385) transactions, up to 4,096 bytes; the per-block budget `MAX_BLOCK_TX_BYTES` (16 MiB) on the wire size of the v1 transactions in a block |
-| `enable_x1_tx_v1_fees` | `8oRe69f7enbEmxG4ZsKE2gSPTAK88sH7QryPARjSQQLZ` | the **v1 fee rules** (below) for every v1 message |
+| `enable_tx_v1` | `4uvXM3get2DpA9KpNCXuLWvE5GAu87YYdR12mwQMQYHv` (v4.1 base) | v1 (SIMD-0385) transactions, up to 4,096 bytes, **accepted only while `enable_x1_tx_v1_fees` is active as well** (X1); the per-block budget `MAX_BLOCK_TX_BYTES` (16 MiB) on the wire size of the v1 transactions in a block |
+| `enable_x1_tx_v1_fees` | `8oRe69f7enbEmxG4ZsKE2gSPTAK88sH7QryPARjSQQLZ` | the **v1 fee rules** (below) for every v1 message; v1 transactions are rejected (`UnsupportedVersion`) unless it is active together with `enable_tx_v1` |
 | `enable_tx_v1_8k` | `AXdmPqqvmpXcrnNkeXChQR25v27ntCdPqb8Cr8HuHSXf` | v1 transactions up to 8,192 bytes, 10 lamports per byte above 4,096 |
 | `enable_mldsa_precompile` | `5TBRDATkPMEhjpmD3RLsbnCwkKtFmg5Z4rFzktoZNXSP` | the ML-DSA precompile (`MLDSASigVerify1111…`) verifies signatures, in v1 transactions only (a legacy / v0 transaction with an instruction to it is rejected, `UnsupportedVersion`, no fee); block cost and the v1 fee charge 14,400 CU per ML-DSA signature (at most 8 counted per instruction); the reserved context `x1-mldsa-account-v1` is refused |
 | `enable_mldsa_fee_model` | `DPuiwamJ446r1iJWQ9nwnhwVWtRYnHLyLv5kuz8NBec8` | the per-signature price and the 1,500-lamport minimum fee for every message, and the v1 fee rules |
 | `enable_mldsa_verify_syscall` | `AHanGrTupWzUi8wgUgbWUQiwuBViBcRedgMqCsCMUiE9` | the `sol_mldsa_verify` syscall (public key read from account data); refuses the reserved context (`ReservedContext`, 6) |
-| `enable_mldsa_accounts` | `J8YeiSAMewRp3RNK6wZhct8TrXZZFaRdMTEDsjdSJBUh` | native ML-DSA accounts ([native-accounts.md](native-accounts.md)); a processed native ML-DSA transaction is also keyed on its signing payload in the status cache, so a re-signed copy is `AlreadyProcessed` |
+| `enable_mldsa_accounts` | `J8YeiSAMewRp3RNK6wZhct8TrXZZFaRdMTEDsjdSJBUh` | native ML-DSA accounts ([native-accounts.md](native-accounts.md)); a processed native ML-DSA transaction is also keyed on its signing payload in the status cache, and a batch also rejects a second transaction with the same signing payload, so a re-signed copy is `AlreadyProcessed` in a later batch and in the same batch (banking and replay agree) |
 | `enable_mldsa_87` | `GzxqSKRLMNGVr9CL3ZezfJBoskgeQrmoQLEMx4Na8yVB` | ML-DSA-87 in the precompile, `sol_mldsa_verify` and native accounts, priced at 38,400 CU per signature ([mldsa-87.md](mldsa-87.md)) |
 
 The X1 dev team holds every key except `enable_tx_v1` (v4.1 base). The keypairs are kept off-repo. This is dev code: rotate the keys before any public cluster.
@@ -31,7 +31,7 @@ Every ML-DSA gate changed behavior between earlier heads of PR #71 and this one,
 | `enable_mldsa_accounts` | `A27ygq…` | signing-payload status-cache key |
 | `enable_mldsa_87` | `CHeGhZ…` | its -87 handling changed across PR heads |
 
-`enable_tx_v1` keeps its id and its upstream meaning. Its only addition here, the per-block byte budget, counts v1 transactions only, and those cannot exist before it is active, so it cannot change any block that was valid before.
+`enable_tx_v1` keeps its id, but **its meaning changes** in this release: it also switches on the per-block v1 byte budget, and v1 transactions are accepted only while `enable_x1_tx_v1_fees` is active as well. A v4.1 binary and this binary therefore disagree once it is active (for example on a block with more than 16 MiB of v1 transactions, or on any v1 transaction while `enable_x1_tx_v1_fees` is inactive), which is why it is under the release rule below. It keeps its id because neither change can affect a block that was valid before it is active (v1 transactions cannot exist before), and because it is inactive on every X1 cluster: on 2026-12-07 its feature account did not exist on mainnet (`rpc.mainnet.x1.xyz`, v4.1.3) or testnet (`rpc.testnet.x1.xyz`, v4.2.2).
 
 ## v1 fee rules
 
@@ -46,13 +46,13 @@ Legacy and v0 pricing is unchanged by `enable_tx_v1`, `enable_x1_tx_v1_fees` and
 
 ## Activation order
 
-- **`enable_x1_tx_v1_fees` no later than `enable_tx_v1`.** Otherwise there is a window in which v1 transactions exist and are priced from compute-budget instructions (a `SetComputeUnitLimit(0)` instruction would buy a 1,400,000-CU transaction for 1,500 lamports).
+- **`enable_x1_tx_v1_fees` and `enable_tx_v1`: either order, enforced in code.** v1 transactions are accepted only while both are active (`FeatureSnapshot::accepts_tx_v1`: bank verification, `check_transactions`, sigverify, RPC). Without this a v1 transaction could execute while priced from compute-budget instructions (a `SetComputeUnitLimit(0)` instruction would buy a 1,400,000-CU transaction for 1,500 lamports). Activating `enable_tx_v1` alone therefore enables nothing but the byte budget (e2e run `tx-v1-only`).
 - **Precompile on, fee model off.** v1 ML-DSA transactions pay 14,400 CU per signature plus the configured limit, the same as with the fee model; legacy / v0 transactions with a precompile instruction are rejected.
 - **Block cost.** ML-DSA signatures enter block cost exactly when the precompile verifies them.
 
 Recommended order:
 
-1. `enable_x1_tx_v1_fees` (with or before `enable_tx_v1`) and `enable_mldsa_fee_model`.
+1. `enable_x1_tx_v1_fees` and `enable_tx_v1` (v1 is accepted once both are active) and `enable_mldsa_fee_model`.
 2. `enable_mldsa_precompile`.
 3. `enable_mldsa_verify_syscall`, at the same time as the precompile or later.
 4. `enable_mldsa_accounts` and `enable_tx_v1_8k`.
@@ -60,7 +60,16 @@ Recommended order:
 
 ## Release rule (fork risk)
 
-Binaries with and without these fee, cost and verification rules disagree on bank hashes as soon as any of the gates above is active. Therefore none of them (and `enable_tx_v1`) may be activated on any cluster (mainnet, testnet, every long-lived devnet) until every validator runs a release that contains this work. All gate ids except `enable_tx_v1` are new in this revision, so no cluster can have activated them; `enable_tx_v1` must still be checked to be inactive on mainnet and testnet before the binary is deployed.
+Binaries with and without these fee, cost and verification rules disagree on bank hashes as soon as any of the gates above is active. Therefore none of them (and `enable_tx_v1`) may be activated on any cluster (mainnet, testnet, every long-lived devnet) until every validator runs a release that contains this work. All gate ids except `enable_tx_v1` are new in this revision, so no cluster can have activated them. `enable_tx_v1` was checked on 2026-12-07 (feature account absent on mainnet and testnet, so neither active nor pending); check again before the binary is deployed:
+
+```sh
+for url in https://rpc.mainnet.x1.xyz https://rpc.testnet.x1.xyz; do
+  curl -s "$url" -H 'content-type: application/json' -d \
+    '{"jsonrpc":"2.0","id":1,"method":"getAccountInfo","params":["4uvXM3get2DpA9KpNCXuLWvE5GAu87YYdR12mwQMQYHv",{"encoding":"base64"}]}'
+done   # "value":null = not activated or pending
+```
+
+Architectures: the differential tests (AWS-LC against RustCrypto `ml-dsa`, ACVP, Wycheproof, random and tampered inputs) run in CI on x86_64 (AWS-LC's dispatched SIMD path and, SIMD masked, its portable C path). aarch64 was run once for this release under qemu-user (`ci/test-mldsa-differential.sh --aarch64-qemu`: all agree). qemu emulates a single CPU model, so **a differential run on real aarch64 hardware is required before any ML-DSA gate is activated on a cluster with aarch64 validators**; other architectures are not validated.
 
 ## Not gated: what changes with the binary
 
@@ -73,6 +82,18 @@ fees and block costs as v4.1. These changes take effect as soon as a validator r
 - ML-DSA verification uses AWS-LC on every architecture. `x1_mldsa_verify::init` aborts start-up if the linked
   AWS-LC version or its known-answer self-check is wrong (fail-fast for a mis-built binary); an unexpected AWS-LC
   error after start-up rejects the signature and is logged, it never aborts the validator.
+
+  **`x1-mldsa-verify: unexpected AWS-LC failure in <step> (<code>) …`** (error log; rate-limited to the first 16
+  occurrences, then every power of two; `x1_mldsa_verify::unexpected_failure_count()` counts all of them). The
+  node hit a node-local AWS-LC failure (allocation failure or an AWS-LC error code other than "invalid
+  signature") and treated a signature as invalid that the rest of the cluster most likely accepted. Its verdict
+  can then differ from the cluster's: on the native-account path its replay marks that slot dead, on the
+  precompile and syscall paths it computes a different bank hash. Either way the node stops following the
+  cluster's fork, not the cluster. Recovery: check the host (memory pressure, OOM-killer, hardware errors,
+  `dmesg`), restart the validator (start-up re-runs the AWS-LC self-check, and replay recomputes the verdict),
+  and let it repair the duplicate-confirmed block from the cluster; if the line repeats on a healthy host, keep
+  the node out of the leader schedule and report the step and code with the transaction (possible AWS-LC
+  regression). With every ML-DSA gate inactive no consensus path calls the verifier.
 - Ed25519 signature checks run through `x1_mldsa_account::check_transaction_signatures`; for transactions without
   an ML-DSA marker slot it performs the same per-signer verification as before.
 - RPC `sendTransaction` / `simulateTransaction` sanitize a transaction before verifying its signatures.

@@ -119,8 +119,9 @@ fees, with no Ed25519 key involved:
 * **Re-signing cannot double-execute.** The ML-DSA signature sits inside the v1 message, so a re-signed copy
   of the same payload has a new message hash and transaction id. The bank therefore also records each
   processed native ML-DSA transaction in the status cache under
-  `sha256("x1-mldsa-signing-payload-v1" || signing_payload)`, and a re-signed copy is rejected
-  `AlreadyProcessed`. The SDKs sign deterministically. Wallets retry by resending the same signed bytes and
+  `sha256("x1-mldsa-signing-payload-v1" || signing_payload)`, and a batch rejects a second transaction with
+  the same signing payload, so a re-signed copy is rejected `AlreadyProcessed` in a later batch and in the
+  same batch alike (banking and replay reach the same verdict). The SDKs sign deterministically. Wallets retry by resending the same signed bytes and
   never re-sign.
 
 Gate: `enable_mldsa_accounts`; ML-DSA-87 signers also `enable_mldsa_87` and, because of their size,
@@ -128,7 +129,8 @@ Gate: `enable_mldsa_accounts`; ML-DSA-87 signers also `enable_mldsa_87` and, bec
 
 ### 4.5 Larger v1 transactions
 
-* `enable_tx_v1` (in the v4.1 base, upstream meaning unchanged): v1 transactions up to 4,096 bytes; this
+* `enable_tx_v1` (in the v4.1 base; X1 changes its meaning, see §9): v1 transactions up to 4,096 bytes,
+  accepted only while `enable_x1_tx_v1_fees` is active as well; this
   release makes RPC `sendTransaction` / `simulateTransaction` and the TPU QUIC servers accept them. From
   this gate on, a per-block budget `MAX_BLOCK_TX_BYTES` = 16 MiB applies to the wire size of the v1
   transactions in a block (legacy and v0 count 0, so no block that was valid before changes).
@@ -257,13 +259,15 @@ meaning in place:
 * every ML-DSA gate (`enable_tx_v1_8k`, `enable_mldsa_precompile`, `enable_mldsa_fee_model`,
   `enable_mldsa_verify_syscall`, `enable_mldsa_accounts`, `enable_mldsa_87`) has a new id in this release, so
   nothing activated under an id of the original PRs can carry the current behavior;
-* the v1 fee rules have their own new gate, `enable_x1_tx_v1_fees`; `enable_tx_v1` keeps its id and its
-  upstream meaning. Its only addition, the per-block byte budget, counts v1 transactions only, which cannot
-  exist before it is active, so it changes no block that was valid before. It must still be checked to be
-  inactive on mainnet and testnet before the binary is deployed.
+* the v1 fee rules have their own new gate, `enable_x1_tx_v1_fees`; `enable_tx_v1` keeps its id but gains
+  the per-block v1 byte budget and accepts v1 transactions only while `enable_x1_tx_v1_fees` is active as
+  well. Neither change affects a block that was valid before it is active (v1 transactions cannot exist
+  before). It is inactive on X1 mainnet and testnet (checked 2026-12-07) and must be checked again before
+  the binary is deployed.
 
-Recommended order afterwards: `enable_x1_tx_v1_fees` (**no later than** `enable_tx_v1`; otherwise v1
-transactions would for a while be priced from compute-budget instructions) and `enable_mldsa_fee_model` →
+Recommended order afterwards: `enable_x1_tx_v1_fees` and `enable_tx_v1` (in either order: v1 transactions
+are accepted only once both are active, so they are never priced from compute-budget instructions) and
+`enable_mldsa_fee_model` →
 `enable_mldsa_precompile` and `enable_mldsa_verify_syscall` → `enable_mldsa_accounts` and `enable_tx_v1_8k`
 → `enable_mldsa_87`. Details: [`rollout.md`](rollout.md).
 
@@ -280,18 +284,21 @@ transactions would for a while be priced from compute-budget instructions) and `
   1,500 lamports) versus 0.6 XNT for the 60M-CU compute limit. Fee rules are unchanged here; pricing every v1 byte
   (or counting bytes in scheduler priority) is a follow-up.
 * Feature-gate keys are development keys and must be replaced before any public cluster.
+* Not yet run: a mixed cluster of v4.1 validators and validators running this release.
 
 ## 11. How it was tested
 
 The in-repo suite `mldsa-tests/` runs the Rust tests of every touched crate, clippy, the JS SDK tests, and a
 localnet **gate matrix** (all gates on; `enable_mldsa_87` off; `enable_tx_v1_8k` off;
-`enable_mldsa_accounts` off; Register with the level-87 gate on and off; every ML-DSA gate off; precompile on
-with the fee model off, where legacy / v0 precompile transactions are rejected) with native-account,
+`enable_mldsa_accounts` off; Register with the level-87 gate on and off; every ML-DSA gate off; every gate off
+including v1; `enable_tx_v1` alone, where v1 is rejected; precompile on with the fee model off, where legacy /
+v0 precompile transactions are rejected) with native-account,
 precompile, syscall and hybrid transactions at both levels, plus a re-signed duplicate of a native transaction
 that is rejected. Each step is checked against the outcome expected for that run's gates, and every landed
 transaction is captured with `getTransaction`. The step and transaction counts of the run for this release are
-in `mldsa-tests/README.md`. The AWS-LC / RustCrypto differential test runs in CI
-(`ci/test-mldsa-differential.sh`).
+in `mldsa-tests/README.md`. The AWS-LC / RustCrypto differential test runs in CI on x86_64
+(`ci/test-mldsa-differential.sh`) and was run once for aarch64 under qemu-user; real aarch64 hardware must be
+tested before a gate is activated on a cluster with aarch64 validators.
 See `mldsa-tests/README.md`, §14 of the technical design guide for the unit-test and e2e results, and its
 §15 for how to recognize each ML-DSA transaction type on chain.
 

@@ -116,7 +116,8 @@ ML-DSA-87 behind a new gate.
 - Every ML-DSA gate, including `enable_mldsa_precompile`,
   `enable_mldsa_verify_syscall` and `enable_mldsa_87`, has a new id in the
   combined release, so a gate activated under an id of #62 or #66 can never
-  select this behavior, and no gate changes meaning in place.
+  select this behavior. (`enable_tx_v1` keeps its id but changes meaning,
+  see `rollout.md`.)
 - The release rule in `rollout.md` still applies: no gate is activated on
   any cluster until every validator runs the combined release.
 - Tests pin the gate-off rejection: `precompiles` `test_mldsa_87_feature_gate`,
