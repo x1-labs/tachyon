@@ -85,6 +85,7 @@ pub fn safe_clone_config(config: &ValidatorConfig) -> ValidatorConfig {
         repair_handler_type: config.repair_handler_type.clone(),
         snapshot_packager_niceness_adj: config.snapshot_packager_niceness_adj,
         mldsa_identity: config.mldsa_identity.clone(),
+        mldsa_identity_next: config.mldsa_identity_next.clone(),
     }
 }
 

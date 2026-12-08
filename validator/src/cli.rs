@@ -831,6 +831,18 @@ pub fn test_app<'a>(version: &'a str, default_args: &'a DefaultTestArgs) -> App<
                 ),
         )
         .arg(
+            Arg::with_name("mldsa_identity_next")
+                .long("mldsa-identity-next")
+                .value_name("KEYFILE")
+                .takes_value(true)
+                .requires("mldsa_identity")
+                .help(
+                    "X1: the next ML-DSA identity key, for a rotation of the on-chain identity \
+                     anchor: each slot is signed with whichever of the two keys is anchored for \
+                     it.",
+                ),
+        )
+        .arg(
             Arg::with_name("deactivate_feature")
                 .long("deactivate-feature")
                 .takes_value(true)

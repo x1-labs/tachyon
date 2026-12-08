@@ -432,6 +432,10 @@ pub fn execute(
         .value_of("mldsa_identity")
         .map(|path| solana_core::mldsa_identity_service::load_identity_key(Path::new(path)))
         .transpose()?;
+    let mldsa_identity_next = matches
+        .value_of("mldsa_identity_next")
+        .map(|path| solana_core::mldsa_identity_service::load_identity_key(Path::new(path)))
+        .transpose()?;
 
     let authorized_voter_keypairs = keypairs_of(matches, "authorized_voter_keypairs")
         .map(|keypairs| keypairs.into_iter().map(Arc::new).collect())
@@ -924,6 +928,7 @@ pub fn execute(
             i8
         ),
         mldsa_identity,
+        mldsa_identity_next,
     };
     validator_config
         .block_production_method

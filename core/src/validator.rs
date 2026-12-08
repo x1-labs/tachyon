@@ -396,6 +396,10 @@ pub struct ValidatorConfig {
     /// identity is published in gossip once `enable_mldsa_identity_binding`
     /// is active (`crate::mldsa_identity_service`).
     pub mldsa_identity: Option<Arc<crate::mldsa_identity_service::MlDsaIdentityKeypair>>,
+    /// X1: the next ML-DSA identity key during a rotation
+    /// (`--mldsa-identity-next`). The broadcast stage signs each slot with
+    /// whichever of the two keys is anchored for it.
+    pub mldsa_identity_next: Option<Arc<crate::mldsa_identity_service::MlDsaIdentityKeypair>>,
 }
 
 impl ValidatorConfig {
@@ -480,6 +484,7 @@ impl ValidatorConfig {
             repair_handler_type: RepairHandlerType::default(),
             snapshot_packager_niceness_adj: 0,
             mldsa_identity: None,
+            mldsa_identity_next: None,
         }
     }
 
@@ -1434,10 +1439,14 @@ impl Validator {
             exit.clone(),
         );
         // X1: the broadcast stage signs this node's slots with its ML-DSA
-        // identity key once `enable_mldsa_slot_signatures` is active.
+        // identity key (or, during a rotation, with whichever of the current
+        // and next keys is anchored for the slot) once
+        // `enable_mldsa_slot_signatures` is active.
         cluster_info.set_mldsa_slot_signer(config.mldsa_identity.clone().map(|key| {
             solana_gossip::cluster_info::MlDsaSlotSigner {
-                key,
+                keys: std::iter::once(key)
+                    .chain(config.mldsa_identity_next.clone())
+                    .collect(),
                 vote_account: *vote_account,
             }
         }));

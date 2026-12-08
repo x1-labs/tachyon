@@ -151,6 +151,8 @@ pub struct TestValidatorGenesis {
     /// X1: ML-DSA identity key (`--mldsa-identity`), see
     /// `solana_core::mldsa_identity_service`.
     pub mldsa_identity: Option<Arc<solana_core::mldsa_identity_service::MlDsaIdentityKeypair>>,
+    /// X1: next ML-DSA identity key during a rotation (`--mldsa-identity-next`).
+    pub mldsa_identity_next: Option<Arc<solana_core::mldsa_identity_service::MlDsaIdentityKeypair>>,
 }
 
 impl Default for TestValidatorGenesis {
@@ -188,6 +190,7 @@ impl Default for TestValidatorGenesis {
             admin_rpc_service_post_init:
                 Arc::<RwLock<Option<AdminRpcRequestMetadataPostInit>>>::default(),
             mldsa_identity: None,
+            mldsa_identity_next: None,
         }
     }
 }
@@ -1173,6 +1176,7 @@ impl TestValidator {
             runtime_config,
             enable_scheduler_bindings: config.enable_scheduler_bindings,
             mldsa_identity: config.mldsa_identity.clone(),
+            mldsa_identity_next: config.mldsa_identity_next.clone(),
             ..ValidatorConfig::default_for_test()
         };
         if let Some(ref tower_storage) = config.tower_storage {

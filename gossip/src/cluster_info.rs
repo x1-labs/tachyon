@@ -179,11 +179,17 @@ pub struct ClusterInfo {
     mldsa_slot_signer: MlDsaSlotSignerHandle,
 }
 
-/// X1: the key a leader signs its slots with (`--mldsa-identity`) and the
-/// vote account whose identity anchor commits to it.
+/// X1: an ML-DSA identity key a leader can sign its slots with.
+pub type MlDsaSlotKey = Arc<x1_mldsa_identity::MlDsaIdentityKeypair>;
+
+/// X1: the keys a leader signs its slots with (`--mldsa-identity`, then
+/// `--mldsa-identity-next` during a rotation) and the vote account used when
+/// the leader has no anchor. For each slot the broadcast stage signs with the
+/// key anchored for it (`solana_ledger::shred::mldsa_slot_root::
+/// select_slot_signing_key`).
 #[derive(Clone)]
 pub struct MlDsaSlotSigner {
-    pub key: Arc<x1_mldsa_identity::MlDsaIdentityKeypair>,
+    pub keys: Vec<MlDsaSlotKey>,
     pub vote_account: Pubkey,
 }
 

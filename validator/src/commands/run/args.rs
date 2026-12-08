@@ -170,6 +170,19 @@ pub fn add_args<'a>(app: App<'a, 'a>, default_args: &'a DefaultArgs) -> App<'a, 
             ),
     )
     .arg(
+        Arg::with_name("mldsa_identity_next")
+            .long("mldsa-identity-next")
+            .value_name("KEYFILE")
+            .takes_value(true)
+            .requires("mldsa_identity")
+            .help(
+                "X1: the next ML-DSA identity key, for a rotation of the on-chain identity \
+                 anchor. Each slot this validator leads is signed with whichever of \
+                 --mldsa-identity and this key is anchored for it, so the rotation can land at \
+                 any time. Checked at start-up.",
+            ),
+    )
+    .arg(
         Arg::with_name("authorized_voter_keypairs")
             .long("authorized-voter")
             .value_name("KEYPAIR")
@@ -1453,11 +1466,41 @@ mod tests {
 
         // It takes a value.
         assert!(
-            app.get_matches_from_safe(vec![
+            app.clone()
+                .get_matches_from_safe(vec![
+                    "run_command",
+                    "--identity",
+                    identity,
+                    "--mldsa-identity",
+                ])
+                .is_err()
+        );
+
+        // X1: --mldsa-identity-next (rotation) is passed on with the current key ...
+        let matches = app
+            .clone()
+            .get_matches_from_safe(vec![
                 "run_command",
                 "--identity",
                 identity,
                 "--mldsa-identity",
+                "/path/old.json",
+                "--mldsa-identity-next",
+                "/path/new.json",
+            ])
+            .unwrap();
+        assert_eq!(
+            matches.value_of("mldsa_identity_next"),
+            Some("/path/new.json")
+        );
+        // ... and requires it.
+        assert!(
+            app.get_matches_from_safe(vec![
+                "run_command",
+                "--identity",
+                identity,
+                "--mldsa-identity-next",
+                "/path/new.json",
             ])
             .is_err()
         );
