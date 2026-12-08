@@ -402,9 +402,9 @@ bank), banking consumer, `process_entries` and the unified scheduler, all `Alrea
 
 The AWS-LC vs RustCrypto differential test (`mldsa-verify/tests/differential.rs`, incl. Wycheproof and ACVP
 vectors, with the portable AWS-LC code path forced on x86_64) runs in CI (`ci/test-mldsa-differential.sh`,
-Buildkite step, x86_64). `ci/test-mldsa-differential.sh --aarch64-qemu` runs it for aarch64 under qemu-user (done
-once for this release, all agree); a run on real aarch64 hardware is required before an ML-DSA gate is activated on
-a cluster with aarch64 validators ([`rollout.md`](rollout.md)).
+Buildkite step, x86_64). X1 validators are x86_64 only. As an optional extra check (not a release requirement),
+`ci/test-mldsa-differential.sh --aarch64-qemu` runs it for aarch64 under qemu-user (done once for this release,
+all agree).
 
 Every command exits non-zero if anything it ran failed. The only accepted unit-test failures are tests that
 fail with `ENOMEM` in the 4-thread run (the locked-memory limit of small sandboxes) and, re-run alone, pass or
@@ -957,8 +957,8 @@ safe while all ML-DSA gates are inactive.
   and `enable_tx_v1` alone). Single-gate-off runs for `enable_mldsa_verify_syscall` and `enable_x1_tx_v1_fees`,
   and a mixed-binary run (base v4.1 binary next to this one, gates off), are covered only by unit and bank tests
   (left for later).
-* Differential-tested architectures: x86_64 in CI; aarch64 once under qemu-user. Real aarch64 hardware must be
-  tested before a gate is activated on a cluster with aarch64 validators.
+* Validators are x86_64 only (owner decision); the differential tests run on x86_64 in CI. aarch64 is not a
+  supported validator architecture; an optional qemu-user run of the differential tests passed once.
 * Legacy/v0 transactions stay at 1,232 bytes; there are no lookup tables in v1.
 * Consensus signatures (votes, identity, gossip, shreds) are unchanged (Ed25519).
 * Hardware-wallet support does not exist yet.

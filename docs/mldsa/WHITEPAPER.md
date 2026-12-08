@@ -297,8 +297,8 @@ precompile, syscall and hybrid transactions at both levels, plus a re-signed dup
 that is rejected. Each step is checked against the outcome expected for that run's gates, and every landed
 transaction is captured with `getTransaction`. The step and transaction counts of the run for this release are
 in `mldsa-tests/README.md`. The AWS-LC / RustCrypto differential test runs in CI on x86_64
-(`ci/test-mldsa-differential.sh`) and was run once for aarch64 under qemu-user; real aarch64 hardware must be
-tested before a gate is activated on a cluster with aarch64 validators.
+(`ci/test-mldsa-differential.sh`); X1 validators are x86_64 only. An optional qemu-user run for aarch64 also
+passed once (an extra check, not a requirement).
 See `mldsa-tests/README.md`, §14 of the technical design guide for the unit-test and e2e results, and its
 §15 for how to recognize each ML-DSA transaction type on chain.
 

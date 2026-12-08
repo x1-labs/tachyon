@@ -140,8 +140,9 @@ See `out/e2e-summary.txt` for the exact numbers of a run.
   `sol_mldsa_verify`; the run checks that the validator refuses them, instead of
   running their instructions.
 * A mixed-binary cluster (v4.1 validators next to this release): left for later.
-* aarch64: the differential tests were run once under qemu-user
-  (`ci/test-mldsa-differential.sh --aarch64-qemu`); the e2e runs on x86_64 only.
+* Other architectures: X1 validators are x86_64 only, and the e2e runs on x86_64.
+  As an optional extra check the differential tests were run once for aarch64
+  under qemu-user (`ci/test-mldsa-differential.sh --aarch64-qemu`).
 
 ## Reading the results
 

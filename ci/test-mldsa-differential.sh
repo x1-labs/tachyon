@@ -12,11 +12,9 @@
 # under qemu-user. Needs the Rust target aarch64-unknown-linux-gnu,
 # aarch64-linux-gnu-gcc (Debian: gcc-aarch64-linux-gnu, libc6-dev-arm64-cross)
 # and qemu-aarch64 (Debian: qemu-user). The Buildkite step runs x86_64 only.
-# Validated architectures: x86_64 (CI, dispatched and portable paths) and
-# aarch64 under qemu-user (run locally for this release, see
-# docs/mldsa/rollout.md). qemu emulates one aarch64 CPU model, so a run on
-# real aarch64 hardware is still required before any ML-DSA gate is activated
-# on a cluster with aarch64 validators.
+# X1 validators are x86_64 only (docs/mldsa/rollout.md): the x86_64 runs
+# (CI, dispatched and portable paths) are the required ones. The aarch64 run
+# under qemu-user is an optional extra check, not a release requirement.
 
 set -eo pipefail
 cd "$(dirname "$0")/.."
