@@ -5325,4 +5325,399 @@ mod tests {
         assert_eq!(accounts[0].data(), vec![0; VoteStateV4::size_of()]);
         assert_eq!(accounts[1].lamports(), vote_account_lamports);
     }
+
+    // X1: the ML-DSA identity anchor record (last 128 bytes of the vote
+    // account, `x1_mldsa_program::identity_anchor`) must survive every
+    // vote-state write. Writes go through `set_state` (bincode into the
+    // account's prefix), so the record is safe as long as no V4 state
+    // serializes past RECORD_OFFSET. This test builds the largest V4 state
+    // the vote program can hold and drives the real instruction paths over
+    // it, then checks the V3 -> V4 conversion.
+    mod mldsa_identity_anchor_record {
+        use {
+            super::*,
+            solana_vote_interface::{
+                authorized_voters::AuthorizedVoters,
+                state::{
+                    BlockTimestamp, CircBuf, LandedVote, MAX_EPOCH_CREDITS_HISTORY,
+                    MAX_LOCKOUT_HISTORY,
+                },
+            },
+            std::collections::VecDeque,
+            x1_mldsa_program::identity_anchor::{AnchorRecord, RECORD_OFFSET, RECORD_SIZE},
+        };
+
+        const EPOCH: u64 = 100;
+        const SLOTS_PER_EPOCH: u64 = 32;
+        // Slot 5 of epoch 100: first half (commission updates allowed).
+        const SLOT: u64 = EPOCH * SLOTS_PER_EPOCH + 5;
+        const LAST_VOTE: u64 = 3_131;
+
+        struct Keys {
+            vote: Pubkey,
+            node: Pubkey,
+            voter: Pubkey,
+            withdrawer: Pubkey,
+        }
+
+        fn landed(lockouts: &VecDeque<Lockout>) -> VecDeque<LandedVote> {
+            lockouts
+                .iter()
+                .map(|lockout| LandedVote {
+                    latency: 1,
+                    lockout: *lockout,
+                })
+                .collect()
+        }
+
+        fn epoch_credits() -> Vec<(u64, u64, u64)> {
+            (0..MAX_EPOCH_CREDITS_HISTORY as u64)
+                .map(|i| {
+                    let epoch = EPOCH + 1 - MAX_EPOCH_CREDITS_HISTORY as u64 + i;
+                    (epoch, 2_000_000 + i, 1_000_000 + i)
+                })
+                .collect()
+        }
+
+        /// The largest V4 state: BLS key, 31 landed votes, a root, 64 epoch
+        /// credits, and `voters` authorized-voter entries.
+        fn max_v4(keys: &Keys, voters: u64) -> VoteStateV4 {
+            let tower = TowerSync::new_from_slot(LAST_VOTE, Hash::new_unique());
+            assert_eq!(tower.lockouts.len(), MAX_LOCKOUT_HISTORY);
+            let mut authorized_voters = AuthorizedVoters::new(EPOCH - 1, keys.voter);
+            for i in 0..voters.saturating_sub(1) {
+                // EPOCH, EPOCH + 1, then EPOCH + 3, EPOCH + 4, ...: leaves
+                // EPOCH + 2 (leader schedule epoch + 1, the Authorize target)
+                // free.
+                let epoch = if i < 2 { EPOCH + i } else { EPOCH + 1 + i };
+                authorized_voters.insert(epoch, keys.voter);
+            }
+            VoteStateV4 {
+                node_pubkey: keys.node,
+                authorized_withdrawer: keys.withdrawer,
+                inflation_rewards_collector: Pubkey::new_unique(),
+                block_revenue_collector: Pubkey::new_unique(),
+                inflation_rewards_commission_bps: 1_000,
+                block_revenue_commission_bps: 10_000,
+                // A u64: its value does not change the size. Withdraw keeps it
+                // in the account, so leave room for a partial withdraw.
+                pending_delegator_rewards: 1_000,
+                bls_pubkey_compressed: Some([7; BLS_PUBLIC_KEY_COMPRESSED_SIZE]),
+                votes: landed(&tower.lockouts),
+                root_slot: tower.root,
+                authorized_voters,
+                epoch_credits: epoch_credits(),
+                last_timestamp: BlockTimestamp {
+                    slot: LAST_VOTE,
+                    timestamp: i64::MAX / 2,
+                },
+            }
+        }
+
+        fn v4_len(state: &VoteStateV4) -> usize {
+            bincode::serialized_size(&VoteStateVersions::V4(Box::new(state.clone()))).unwrap()
+                as usize
+        }
+
+        fn sysvars() -> Vec<(Pubkey, AccountSharedData)> {
+            let clock = Clock {
+                slot: SLOT,
+                epoch: EPOCH,
+                leader_schedule_epoch: EPOCH + 1,
+                unix_timestamp: i64::MAX / 2,
+                ..Clock::default()
+            };
+            let slot_hashes = SlotHashes::new(&[(LAST_VOTE + 1, Hash::new_from_array([9; 32]))]);
+            vec![
+                (
+                    sysvar::clock::id(),
+                    account::create_account_shared_data_for_test(&clock),
+                ),
+                (
+                    sysvar::epoch_schedule::id(),
+                    account::create_account_shared_data_for_test(&EpochSchedule::custom(
+                        SLOTS_PER_EPOCH,
+                        SLOTS_PER_EPOCH,
+                        false,
+                    )),
+                ),
+                (
+                    sysvar::rent::id(),
+                    account::create_account_shared_data_for_test(&Rent::free()),
+                ),
+                (
+                    sysvar::slot_hashes::id(),
+                    account::create_account_shared_data_for_test(&slot_hashes),
+                ),
+            ]
+        }
+
+        /// Run `instruction` against `vote_account`; returns the vote
+        /// account afterwards.
+        fn run(
+            keys: &Keys,
+            vote_account: &AccountSharedData,
+            instruction: &Instruction,
+        ) -> AccountSharedData {
+            let mut transaction_accounts = sysvars();
+            for meta in &instruction.accounts {
+                if transaction_accounts
+                    .iter()
+                    .any(|(key, _)| *key == meta.pubkey)
+                {
+                    continue;
+                }
+                let account = if meta.pubkey == keys.vote {
+                    vote_account.clone()
+                } else {
+                    AccountSharedData::new(0, 0, &solana_sdk_ids::system_program::id())
+                };
+                transaction_accounts.push((meta.pubkey, account));
+            }
+            let index = transaction_accounts
+                .iter()
+                .position(|(key, _)| *key == keys.vote)
+                .unwrap();
+            process_instruction(
+                VoteProgramFeatures::default(),
+                &instruction.data,
+                transaction_accounts,
+                instruction.accounts.clone(),
+                Ok(()),
+            )
+            .swap_remove(index)
+        }
+
+        fn record_bytes(account: &AccountSharedData) -> Vec<u8> {
+            account.data()[RECORD_OFFSET..].to_vec()
+        }
+
+        #[test]
+        fn max_v4_state_ends_before_the_record() {
+            let keys = Keys {
+                vote: Pubkey::new_unique(),
+                node: Pubkey::new_unique(),
+                voter: Pubkey::new_unique(),
+                withdrawer: Pubkey::new_unique(),
+            };
+            assert_eq!(RECORD_OFFSET + RECORD_SIZE, VoteStateV4::size_of());
+            // The vote program keeps authorized voters for epochs
+            // current - 1 ..= current + 2 (purged on every vote and
+            // authorize, SIMD-0185): at most 4 entries.
+            let max = v4_len(&max_v4(&keys, 4));
+            assert_eq!(max, 2_181 + 4 * 40);
+            assert!(
+                RECORD_OFFSET - max >= 1_200,
+                "margin {} bytes",
+                RECORD_OFFSET - max
+            );
+            // Headroom: even 36 entries (9x the bound) end before the record.
+            assert!(v4_len(&max_v4(&keys, 36)) <= RECORD_OFFSET);
+            assert!(v4_len(&max_v4(&keys, 37)) > RECORD_OFFSET);
+        }
+
+        #[test]
+        fn record_survives_vote_program_writes_at_max_v4_size() {
+            let keys = Keys {
+                vote: Pubkey::new_unique(),
+                node: Pubkey::new_unique(),
+                voter: Pubkey::new_unique(),
+                withdrawer: Pubkey::new_unique(),
+            };
+            // Three voter entries (EPOCH - 1, EPOCH, EPOCH + 1): the Authorize
+            // below adds EPOCH + 2, the 4-entry maximum.
+            let state = max_v4(&keys, 3);
+            let mut vote_account =
+                AccountSharedData::new(1_000_000_000, VoteStateV4::size_of(), &id());
+            vote_account
+                .set_state(&VoteStateVersions::V4(Box::new(state)))
+                .unwrap();
+            let record = AnchorRecord {
+                level: 87,
+                sequence: 1,
+                slot: 42,
+                node_identity: keys.node,
+                commitment: [0xAB; 32],
+            };
+            vote_account.data_as_mut_slice()[RECORD_OFFSET..].copy_from_slice(&record.encode());
+            let expected = record_bytes(&vote_account);
+            let vote = keys.vote;
+            let check = |account: &AccountSharedData, step: &str| {
+                let v4 = VoteStateV4::deserialize(account.data(), &vote).unwrap();
+                assert!(
+                    v4_len(&v4) <= RECORD_OFFSET,
+                    "{step}: state reaches the record"
+                );
+                assert_eq!(
+                    record_bytes(account),
+                    expected,
+                    "{step}: record bytes changed"
+                );
+                assert_eq!(
+                    AnchorRecord::from_vote_account_data(account.data()),
+                    Some(record),
+                    "{step}"
+                );
+                v4
+            };
+            check(&vote_account, "initial");
+
+            // TowerSync: a full 31-vote tower one slot further (root
+            // advances, a credit is earned), with a timestamp.
+            let mut tower = TowerSync::new_from_slot(LAST_VOTE + 1, Hash::new_from_array([9; 32]));
+            tower.timestamp = Some(i64::MAX / 2 + 1);
+            let vote_account = run(
+                &keys,
+                &vote_account,
+                &tower_sync(&keys.vote, &keys.voter, tower),
+            );
+            let v4 = check(&vote_account, "tower sync");
+            assert_eq!(v4.votes.len(), MAX_LOCKOUT_HISTORY);
+            assert_eq!(
+                v4.root_slot,
+                Some(LAST_VOTE + 1 - MAX_LOCKOUT_HISTORY as u64)
+            );
+            assert_eq!(v4.epoch_credits.len(), MAX_EPOCH_CREDITS_HISTORY);
+
+            // Authorize a new voter for the leader schedule epoch: 4 entries.
+            let new_voter = Pubkey::new_unique();
+            let vote_account = run(
+                &keys,
+                &vote_account,
+                &authorize(&keys.vote, &keys.voter, &new_voter, VoteAuthorize::Voter),
+            );
+            let v4 = check(&vote_account, "authorize voter");
+            assert_eq!(v4.authorized_voters.len(), 4);
+            assert_eq!(v4_len(&v4), 2_181 + 4 * 40);
+
+            // Authorize a new withdrawer.
+            let new_withdrawer = Pubkey::new_unique();
+            let vote_account = run(
+                &keys,
+                &vote_account,
+                &authorize(
+                    &keys.vote,
+                    &keys.withdrawer,
+                    &new_withdrawer,
+                    VoteAuthorize::Withdrawer,
+                ),
+            );
+            check(&vote_account, "authorize withdrawer");
+            let keys = Keys {
+                withdrawer: new_withdrawer,
+                ..keys
+            };
+
+            // Update commission.
+            let vote_account = run(
+                &keys,
+                &vote_account,
+                &update_commission(&keys.vote, &keys.withdrawer, 5),
+            );
+            assert_eq!(
+                check(&vote_account, "update commission").inflation_rewards_commission_bps,
+                500
+            );
+
+            // Withdraw, keeping the account (and rent).
+            let to = Pubkey::new_unique();
+            let vote_account = run(
+                &keys,
+                &vote_account,
+                &withdraw(&keys.vote, &keys.withdrawer, 1, &to),
+            );
+            check(&vote_account, "partial withdraw");
+            assert_eq!(vote_account.lamports(), 1_000_000_000 - 1);
+
+            // Change the node identity: the bytes stay, the record no longer
+            // counts for the new identity (it names the old one).
+            let new_node = Pubkey::new_unique();
+            let vote_account = run(
+                &keys,
+                &vote_account,
+                &update_validator_identity(&keys.vote, &keys.withdrawer, &new_node),
+            );
+            assert_eq!(record_bytes(&vote_account), expected);
+            assert_eq!(
+                AnchorRecord::from_vote_account_data(vote_account.data()),
+                Some(record)
+            );
+            assert_eq!(
+                AnchorRecord::for_identity(vote_account.data(), &new_node),
+                None
+            );
+            // (A full withdraw zero-fills and closes the account, SIMD-0185:
+            // the record goes with the account.)
+        }
+
+        #[test]
+        fn v3_to_v4_conversion_leaves_no_record() {
+            let keys = Keys {
+                vote: Pubkey::new_unique(),
+                node: Pubkey::new_unique(),
+                voter: Pubkey::new_unique(),
+                withdrawer: Pubkey::new_unique(),
+            };
+            let tower = TowerSync::new_from_slot(LAST_VOTE, Hash::new_unique());
+            let mut authorized_voters = AuthorizedVoters::new(EPOCH, keys.voter);
+            authorized_voters.insert(EPOCH + 1, Pubkey::new_unique());
+            // Every prior-voter slot filled with voter-chosen keys.
+            let mut prior_voters = CircBuf::default();
+            for i in 0..32 {
+                prior_voters.append((Pubkey::new_from_array([0xEE; 32]), i, i + 1));
+            }
+            let v3 = VoteStateV3 {
+                node_pubkey: keys.node,
+                authorized_withdrawer: keys.withdrawer,
+                commission: 10,
+                votes: landed(&tower.lockouts),
+                root_slot: tower.root,
+                authorized_voters,
+                prior_voters,
+                epoch_credits: epoch_credits(),
+                last_timestamp: BlockTimestamp {
+                    slot: LAST_VOTE,
+                    timestamp: i64::MAX / 2,
+                },
+            };
+            // Voter-chosen bytes (authorized and prior voter keys) all end
+            // well before the record: only epoch credits (program-computed),
+            // the last timestamp and padding can be at RECORD_OFFSET in a V3
+            // account.
+            let without_credits = VoteStateV3 {
+                epoch_credits: vec![],
+                ..v3.clone()
+            };
+            let credits_start = bincode::serialized_size(&VoteStateVersions::V3(Box::new(
+                without_credits,
+            )))
+            .unwrap() as usize
+                - 8
+                - 16;
+            assert!(credits_start < RECORD_OFFSET - 1_500, "{credits_start}");
+
+            let mut vote_account =
+                AccountSharedData::new(1_000_000_000, VoteStateV4::size_of(), &id());
+            vote_account
+                .set_state(&VoteStateVersions::V3(Box::new(v3)))
+                .unwrap();
+            let tail = record_bytes(&vote_account);
+            // Any instruction converts the account to V4.
+            let vote_account = run(
+                &keys,
+                &vote_account,
+                &update_commission(&keys.vote, &keys.withdrawer, 5),
+            );
+            assert_eq!(vote_account.data()[..4], 3u32.to_le_bytes());
+            let v4 = VoteStateV4::deserialize(vote_account.data(), &keys.vote).unwrap();
+            assert!(v4_len(&v4) <= RECORD_OFFSET);
+            // The stale V3 tail is left in place and is not a record (magic
+            // and check hash).
+            assert_eq!(record_bytes(&vote_account), tail);
+            assert_eq!(
+                AnchorRecord::from_vote_account_data(vote_account.data()),
+                None
+            );
+        }
+    }
 }

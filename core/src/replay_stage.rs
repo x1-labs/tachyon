@@ -5836,24 +5836,32 @@ pub(crate) mod tests {
                     &replay_vote_sender,
                 );
             }
-            assert_eq!(
-                replay_vote_receiver.try_recv(),
-                Ok(ReplayVoteMessage::InvalidBank {
-                    replay_bank_id: bank1.bank_id(),
-                    replay_slot: bank1.slot(),
-                })
-            );
-            assert!(dead_slots.lock().unwrap().contains(&bank1.slot()));
-            // Check that the erroring bank was marked as dead in the progress map
-            assert!(
-                progress
-                    .get(&bank1.slot())
-                    .map(|b| b.is_dead)
-                    .unwrap_or(false)
-            );
+            if res.is_ok() {
+                // X1: a slot accepted by replay (e.g. a held bank with
+                // `enable_mldsa_slot_signatures`) is not marked dead.
+                assert!(replay_vote_receiver.try_recv().is_err());
+                assert!(!dead_slots.lock().unwrap().contains(&bank1.slot()));
+                assert!(!blockstore.is_dead(bank1.slot()));
+            } else {
+                assert_eq!(
+                    replay_vote_receiver.try_recv(),
+                    Ok(ReplayVoteMessage::InvalidBank {
+                        replay_bank_id: bank1.bank_id(),
+                        replay_slot: bank1.slot(),
+                    })
+                );
+                assert!(dead_slots.lock().unwrap().contains(&bank1.slot()));
+                // Check that the erroring bank was marked as dead in the progress map
+                assert!(
+                    progress
+                        .get(&bank1.slot())
+                        .map(|b| b.is_dead)
+                        .unwrap_or(false)
+                );
 
-            // Check that the erroring bank was marked as dead in blockstore
-            assert!(blockstore.is_dead(bank1.slot()));
+                // Check that the erroring bank was marked as dead in blockstore
+                assert!(blockstore.is_dead(bank1.slot()));
+            }
             res.map(|_| ())
         };
         let _ignored = remove_dir_all(ledger_path);
