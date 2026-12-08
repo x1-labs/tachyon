@@ -37,6 +37,7 @@ solana-rpc-client-api = { workspace = true }
 solana-signature = { workspace = true, features = ["std"] }
 solana-signer = { workspace = true }
 solana-transaction = { workspace = true }
+solana-vote-interface = { workspace = true, features = ["bincode"] }
 x1-mldsa-identity = { workspace = true }
 x1-mldsa-program = { workspace = true }
 

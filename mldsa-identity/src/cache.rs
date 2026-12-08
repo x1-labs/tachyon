@@ -202,6 +202,21 @@ impl MlDsaIdentityCache {
     pub fn remove(&mut self, identity: &Pubkey) -> Option<BoundKey> {
         self.entries.remove(identity)
     }
+
+    /// Keep only the identities for which `keep` holds (the identity service
+    /// keeps the staked ones, so the cache never fills up with identities
+    /// that left); returns the dropped ones.
+    pub fn retain_identities(&mut self, mut keep: impl FnMut(&Pubkey) -> bool) -> Vec<Pubkey> {
+        let mut dropped = vec![];
+        self.entries.retain(|identity, _| {
+            let kept = keep(identity);
+            if !kept {
+                dropped.push(*identity);
+            }
+            kept
+        });
+        dropped
+    }
 }
 
 #[cfg(test)]
@@ -344,6 +359,13 @@ mod tests {
         let id = Pubkey::new_unique();
         let b = MlDsaIdentityBinding::new(id, &k, 1);
         assert_eq!(cache.insert(&id, &b), Err(IdentityError::CacheFull));
+        // Identities that left (e.g. lost their stake) are evicted: room
+        // again.
+        let first = *cache.iter().next().unwrap().0;
+        let dropped = cache.retain_identities(|identity| *identity != first);
+        assert_eq!(dropped, vec![first]);
+        assert_eq!(cache.len(), MAX_CACHED_IDENTITIES - 1);
+        assert_eq!(cache.insert(&id, &b), Ok(CacheUpdate::New));
     }
 
     fn anchor(k: &MlDsaIdentityKeypair, id: &Pubkey, vote: &Pubkey) -> AnchoredKey {

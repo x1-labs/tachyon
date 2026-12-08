@@ -17,6 +17,13 @@
 //! written with mode 0600 and the seed is never printed (`Debug` shows the
 //! level and the short key commitment only). An identity key must be level
 //! 87 (default) or 44.
+//!
+//! On load, a key file that group or others may read or write is refused
+//! (Unix; fix with `chmod 600`). The seed, the file text, the hex string and
+//! the decoded bytes are zeroized after use, and the signing key (ml-dsa's
+//! `zeroize` feature) and the seed are zeroized when the key is dropped.
+//! (The anchored key decides whether a validator's slots are accepted, so
+//! it gets at least the care of the Ed25519 identity file.)
 
 use {
     crate::{
@@ -26,6 +33,7 @@ use {
     ml_dsa::{KeyExport, MlDsa44, MlDsa87, SigningKey},
     serde_json::{Value, json},
     std::{fmt, fs, io::Write, path::Path},
+    zeroize::{Zeroize, Zeroizing},
 };
 
 /// Key file `kind` (shared with `mldsa-cli`).
@@ -44,6 +52,13 @@ pub struct MlDsaIdentityKeypair {
     seed: [u8; 32],
     inner: Inner,
     public_key: Vec<u8>,
+}
+
+impl Drop for MlDsaIdentityKeypair {
+    fn drop(&mut self) {
+        // (The signing key zeroizes itself: ml-dsa `zeroize` feature.)
+        self.seed.zeroize();
+    }
 }
 
 impl fmt::Debug for MlDsaIdentityKeypair {
@@ -108,8 +123,8 @@ impl MlDsaIdentityKeypair {
     /// Fresh key of `level` from the operating system RNG (`/dev/urandom`).
     pub fn generate(level: Level) -> Result<Self, KeyFileError> {
         use std::io::Read;
-        let mut seed = [0u8; 32];
-        fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut seed))?;
+        let mut seed = Zeroizing::new([0u8; 32]);
+        fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(seed.as_mut()))?;
         Self::from_seed(level, &seed).map_err(|e| KeyFileError::Invalid(e.to_string()))
     }
 
@@ -211,12 +226,19 @@ impl MlDsaIdentityKeypair {
                 "ML-DSA identity keys are level 87 or 44, not {param}"
             ))
         })?;
-        let seed: [u8; 32] = value
-            .get("seed")
-            .and_then(Value::as_str)
-            .and_then(|s| hex::decode(s).ok())
-            .and_then(|s| s.try_into().ok())
-            .ok_or_else(|| invalid("seed must be 32 bytes of hex"))?;
+        let decoded = Zeroizing::new(
+            value
+                .get("seed")
+                .and_then(Value::as_str)
+                .and_then(|s| hex::decode(s).ok())
+                .unwrap_or_default(),
+        );
+        let seed: Zeroizing<[u8; 32]> = Zeroizing::new(
+            decoded
+                .as_slice()
+                .try_into()
+                .map_err(|_| invalid("seed must be 32 bytes of hex"))?,
+        );
         let key =
             Self::from_seed(level, &seed).map_err(|e| KeyFileError::Invalid(e.to_string()))?;
         if let Some(pk) = value.get("public_key").and_then(Value::as_str) {
@@ -227,18 +249,36 @@ impl MlDsaIdentityKeypair {
         Ok(key)
     }
 
-    /// Read a key file.
+    /// Read a key file. Refused (Unix) if group or others have any access
+    /// to it.
     pub fn read_key_file(path: &Path) -> Result<Self, KeyFileError> {
-        let text = fs::read_to_string(path)?;
-        let value: Value = serde_json::from_str(&text).map_err(KeyFileError::Json)?;
-        Self::from_json(&value)
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(path)?.permissions().mode() & 0o777;
+            if mode & 0o077 != 0 {
+                return Err(KeyFileError::Invalid(format!(
+                    "{} has mode {mode:03o}: an ML-DSA identity key file must be accessible by \
+                     its owner only (chmod 600)",
+                    path.display()
+                )));
+            }
+        }
+        let text = Zeroizing::new(fs::read_to_string(path)?);
+        let mut value: Value = serde_json::from_str(&text).map_err(KeyFileError::Json)?;
+        let key = Self::from_json(&value);
+        zeroize_seed_string(&mut value);
+        key
     }
 
     /// Write a key file with mode 0600; refuses to overwrite unless `force`.
     /// With `force` the mode of an existing file is set to 0600 before it is
     /// emptied and written.
     pub fn write_key_file(&self, path: &Path, force: bool) -> Result<(), KeyFileError> {
-        let mut text = serde_json::to_string_pretty(&self.to_json()).map_err(KeyFileError::Json)?;
+        let mut value = self.to_json();
+        let text = serde_json::to_string_pretty(&value).map_err(KeyFileError::Json);
+        zeroize_seed_string(&mut value);
+        let mut text = Zeroizing::new(text?);
         text.push('\n');
         let mut opts = fs::OpenOptions::new();
         opts.write(true);
@@ -261,6 +301,13 @@ impl MlDsaIdentityKeypair {
         file.set_len(0)?;
         file.write_all(text.as_bytes())?;
         Ok(())
+    }
+}
+
+/// Overwrite the hex seed held in key file JSON.
+fn zeroize_seed_string(value: &mut Value) {
+    if let Some(Value::String(seed)) = value.get_mut("seed") {
+        seed.zeroize();
     }
 }
 
@@ -349,5 +396,37 @@ mod tests {
         // An Ed25519 keypair file (JSON byte array) is refused.
         fs::write(&path, format!("{:?}", vec![1u8; 64])).unwrap();
         assert!(MlDsaIdentityKeypair::read_key_file(&path).is_err());
+    }
+
+    /// A key file that group or others can access is refused on load.
+    #[cfg(unix)]
+    #[test]
+    fn key_file_readable_by_others_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("id.json");
+        let k = MlDsaIdentityKeypair::from_seed(Level::MlDsa44, &[5; 32]).unwrap();
+        k.write_key_file(&path, false).unwrap();
+        for mode in [0o640, 0o604, 0o620, 0o602, 0o644] {
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            let err = MlDsaIdentityKeypair::read_key_file(&path)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("chmod 600"), "{mode:o}: {err}");
+            assert!(!err.contains(&hex::encode([5u8; 32])), "{err}");
+        }
+        for mode in [0o600, 0o400] {
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(
+                MlDsaIdentityKeypair::read_key_file(&path)
+                    .unwrap()
+                    .public_key(),
+                k.public_key()
+            );
+        }
+        // The seed string of parsed JSON is overwritten after use.
+        let mut v = k.to_json();
+        zeroize_seed_string(&mut v);
+        assert_eq!(v["seed"], json!(""));
     }
 }

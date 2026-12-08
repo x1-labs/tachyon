@@ -1453,7 +1453,12 @@ impl Validator {
         let mldsa_identity_service = MlDsaIdentityService::new(
             cluster_info.clone(),
             bank_forks.clone(),
-            config.mldsa_identity.clone(),
+            config
+                .mldsa_identity
+                .iter()
+                .chain(config.mldsa_identity_next.iter())
+                .cloned()
+                .collect(),
             Arc::new(RwLock::new(MlDsaIdentityCache::new())),
             exit.clone(),
         );

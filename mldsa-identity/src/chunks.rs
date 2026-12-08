@@ -98,10 +98,12 @@ pub fn assemble<'a>(chunks: impl IntoIterator<Item = &'a BindingChunk>) -> Optio
         *newest = (*newest).max(c.wallclock);
         parts[usize::from(c.index)] = Some(&c.bytes);
     }
+    // The complete group with the newest wallclock; equal wallclocks: the
+    // larger binding hash (a total order, not `HashMap` iteration order).
     let ((hash, _), (_, parts)) = groups
         .into_iter()
         .filter(|(_, (_, parts))| parts.iter().all(Option::is_some))
-        .max_by_key(|(_, (newest, _))| *newest)?;
+        .max_by_key(|((hash, _), (newest, _))| (*newest, *hash))?;
     let encoded: Vec<u8> = parts.into_iter().flatten().flatten().copied().collect();
     (binding_hash(&encoded) == hash).then_some(encoded)
 }
@@ -141,6 +143,21 @@ mod tests {
         let mut partial = old;
         partial.extend(new[..2].iter().cloned());
         assert_eq!(assemble(&partial).unwrap(), a);
+        // Two complete sets with the same wallclock: the larger binding hash
+        // wins, in any input order.
+        let tie_a = split(&a, 30).unwrap();
+        let tie_b = split(&b, 30).unwrap();
+        let winner = if tie_a[0].binding_hash > tie_b[0].binding_hash {
+            &a
+        } else {
+            &b
+        };
+        let mut ab = tie_a.clone();
+        ab.extend(tie_b.iter().cloned());
+        let mut ba = tie_b;
+        ba.extend(tie_a);
+        assert_eq!(&assemble(&ab).unwrap(), winner);
+        assert_eq!(&assemble(&ba).unwrap(), winner);
     }
 
     #[test]

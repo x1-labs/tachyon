@@ -50,28 +50,39 @@ use {
     x1_mldsa_program::identity_anchor::{AnchorRecord, vote_account_node_identity},
 };
 
-/// The identity anchors in `vote_accounts`: node identity -> anchored keys.
-/// A record counts only if it was made for the vote account's current node
-/// identity.
+/// The identity anchors in `vote_accounts`: node identity -> its anchored
+/// key, from the vote account anchored first for it (the same pin replay
+/// uses: smallest anchored slot, then vote account address; see
+/// `solana_ledger::blockstore_processor::leader_identity_anchors`). A record
+/// counts only while it is active (made for the vote account's current node
+/// identity, not retired).
 pub fn onchain_anchors(vote_accounts: &VoteAccountsHashMap) -> HashMap<Pubkey, Vec<AnchoredKey>> {
-    let mut anchors: HashMap<Pubkey, Vec<AnchoredKey>> = HashMap::new();
+    let mut pinned: HashMap<Pubkey, ((u64, Pubkey), AnchoredKey)> = HashMap::new();
     for (vote_account, (_stake, account)) in vote_accounts {
         let data = account.account().data();
         let Some(node) = vote_account_node_identity(data) else {
             continue;
         };
-        if let Some(record) = AnchorRecord::for_identity(data, &node) {
-            anchors.entry(node).or_default().push(AnchoredKey {
-                vote_account: *vote_account,
-                level: record.level,
-                commitment: record.commitment,
-            });
+        let Some(record) = AnchorRecord::for_identity(data, &node) else {
+            continue;
+        };
+        let order = (record.anchored_slot, *vote_account);
+        let key = AnchoredKey {
+            vote_account: *vote_account,
+            level: record.level,
+            commitment: record.commitment,
+        };
+        match pinned.get(&node) {
+            Some((first, _)) if *first <= order => (),
+            _ => {
+                pinned.insert(node, (order, key));
+            }
         }
     }
-    for keys in anchors.values_mut() {
-        keys.sort_unstable_by_key(|k| k.vote_account);
-    }
-    anchors
+    pinned
+        .into_iter()
+        .map(|(node, (_, key))| (node, vec![key]))
+        .collect()
 }
 
 /// How often the gate is read and new chunks are processed.
@@ -96,13 +107,16 @@ pub fn load_identity_key(path: &Path) -> Result<Arc<MlDsaIdentityKeypair>, Strin
 
 struct Published {
     identity: Pubkey,
+    /// Commitment of the published key.
+    commitment: [u8; 32],
     encoded: Vec<u8>,
     pushed_at: Instant,
 }
 
 /// The service's state, separate from the thread so tests can drive it.
 pub(crate) struct State {
-    key: Option<Arc<MlDsaIdentityKeypair>>,
+    /// `--mldsa-identity`, then `--mldsa-identity-next` if configured.
+    keys: Vec<Arc<MlDsaIdentityKeypair>>,
     cache: Arc<RwLock<MlDsaIdentityCache>>,
     cursor: Cursor,
     published: Option<Published>,
@@ -112,11 +126,11 @@ pub(crate) struct State {
 
 impl State {
     pub(crate) fn new(
-        key: Option<Arc<MlDsaIdentityKeypair>>,
+        keys: Vec<Arc<MlDsaIdentityKeypair>>,
         cache: Arc<RwLock<MlDsaIdentityCache>>,
     ) -> Self {
         Self {
-            key,
+            keys,
             cache,
             cursor: Cursor::default(),
             published: None,
@@ -166,6 +180,35 @@ impl State {
         self.anchors = anchors;
     }
 
+    /// Drop cached bindings of identities that are no longer staked
+    /// (gossip binding values are staked-only), so the cache never fills
+    /// up with identities that left.
+    pub(crate) fn evict_unstaked(&mut self, is_staked: impl Fn(&Pubkey) -> bool) {
+        let dropped = self.cache.write().unwrap().retain_identities(is_staked);
+        if !dropped.is_empty() {
+            info!(
+                "ML-DSA identity bindings evicted: {} identities no longer staked",
+                dropped.len()
+            );
+        }
+    }
+
+    /// The configured key to publish for `identity`: the one anchored on
+    /// chain for it (so during a rotation with `--mldsa-identity-next`, the
+    /// next key once the rotation is on chain), else the first.
+    fn publish_index(&self, identity: &Pubkey) -> usize {
+        self.anchors
+            .get(identity)
+            .and_then(|anchors| {
+                self.keys.iter().position(|key| {
+                    anchors
+                        .iter()
+                        .any(|a| a.matches(identity, key.level(), key.public_key()))
+                })
+            })
+            .unwrap_or(0)
+    }
+
     pub(crate) fn run_once(&mut self, cluster_info: &ClusterInfo, active: bool, now: Instant) {
         if active != cluster_info.mldsa_identity_binding_active() {
             info!("enable_mldsa_identity_binding active: {active}");
@@ -179,12 +222,14 @@ impl State {
     }
 
     fn publish(&mut self, cluster_info: &ClusterInfo, now: Instant) {
-        let Some(key) = &self.key else {
+        let identity = cluster_info.id();
+        let index = self.publish_index(&identity);
+        let Some(key) = self.keys.get(index).cloned() else {
             return;
         };
-        let identity = cluster_info.id();
+        let commitment = key.commitment();
         let fresh = match &self.published {
-            Some(p) if p.identity == identity => {
+            Some(p) if p.identity == identity && p.commitment == commitment => {
                 if now.saturating_duration_since(p.pushed_at) < self.refresh_interval {
                     return;
                 }
@@ -193,7 +238,13 @@ impl State {
             _ => true,
         };
         let encoded = if fresh {
-            MlDsaIdentityBinding::new(identity, key, timestamp()).encode()
+            match index {
+                0 => MlDsaIdentityBinding::new(identity, &key, timestamp()),
+                // The next key, anchored now: a rotation binding endorsed by
+                // the previous key, which peers that pinned it accept.
+                _ => MlDsaIdentityBinding::new_rotation(identity, &key, &self.keys[0], timestamp()),
+            }
+            .encode()
         } else {
             self.published
                 .take()
@@ -215,6 +266,7 @@ impl State {
                 }
                 self.published = Some(Published {
                     identity,
+                    commitment,
                     encoded,
                     pushed_at: now,
                 });
@@ -275,11 +327,11 @@ impl MlDsaIdentityService {
     pub fn new(
         cluster_info: Arc<ClusterInfo>,
         bank_forks: Arc<RwLock<BankForks>>,
-        key: Option<Arc<MlDsaIdentityKeypair>>,
+        keys: Vec<Arc<MlDsaIdentityKeypair>>,
         cache: Arc<RwLock<MlDsaIdentityCache>>,
         exit: Arc<AtomicBool>,
     ) -> Self {
-        let mut state = State::new(key, cache);
+        let mut state = State::new(keys, cache);
         let mut anchors_slot = u64::MAX;
         let thread_hdl = Builder::new()
             .name("solMlDsaIdent".to_string())
@@ -301,6 +353,10 @@ impl MlDsaIdentityService {
                             HashMap::new()
                         };
                         state.update_anchors(&cluster_info, anchors);
+                        let staked = root_bank.current_epoch_staked_nodes();
+                        state.evict_unstaked(|identity| {
+                            staked.get(identity).is_some_and(|stake| *stake > 0)
+                        });
                     }
                     thread::sleep(POLL_INTERVAL);
                 }
@@ -389,7 +445,7 @@ mod tests {
         let node = Arc::new(Keypair::new());
         let cluster_info = new_cluster_info(node.clone());
         let cache = Arc::new(RwLock::new(MlDsaIdentityCache::new()));
-        let mut state = State::new(Some(key(Level::MlDsa87, 1)), cache.clone());
+        let mut state = State::new(vec![key(Level::MlDsa87, 1)], cache.clone());
         state.run_once(&cluster_info, false, Instant::now());
         assert!(!cluster_info.mldsa_identity_binding_active());
         cluster_info.flush_push_queue();
@@ -408,7 +464,7 @@ mod tests {
         let cluster_info = new_cluster_info(node.clone());
         let cache = Arc::new(RwLock::new(MlDsaIdentityCache::new()));
         let own = key(Level::MlDsa87, 1);
-        let mut state = State::new(Some(own.clone()), cache.clone());
+        let mut state = State::new(vec![own.clone()], cache.clone());
         let t0 = Instant::now();
         state.run_once(&cluster_info, true, t0);
         assert!(cluster_info.mldsa_identity_binding_active());
@@ -479,13 +535,90 @@ mod tests {
         );
     }
 
+    /// F-5: with `--mldsa-identity-next`, the service publishes the key
+    /// anchored on chain for its identity: the first key until the rotation
+    /// is on chain, then a rotation binding for the next key (endorsed by
+    /// the first), which a cache that pinned the first key accepts. Unstaked
+    /// identities are evicted from the cache.
+    #[test]
+    fn publishes_the_anchored_key_and_evicts_unstaked() {
+        let node = Arc::new(Keypair::new());
+        let cluster_info = new_cluster_info(node.clone());
+        let cache = Arc::new(RwLock::new(MlDsaIdentityCache::new()));
+        let (own, next) = (key(Level::MlDsa87, 1), key(Level::MlDsa44, 2));
+        let mut state = State::new(vec![own.clone(), next.clone()], cache.clone());
+        let vote = Pubkey::new_unique();
+        let anchor = |k: &MlDsaIdentityKeypair| {
+            HashMap::from([(
+                node.pubkey(),
+                vec![AnchoredKey {
+                    vote_account: vote,
+                    level: k.level().as_u8(),
+                    commitment: x1_mldsa_identity::anchor::anchor_commitment(
+                        k,
+                        &node.pubkey(),
+                        &vote,
+                    ),
+                }],
+            )])
+        };
+        let t0 = Instant::now();
+        // Unanchored: the first key.
+        state.run_once(&cluster_info, true, t0);
+        assert_eq!(
+            state.published.as_ref().unwrap().commitment,
+            own.commitment()
+        );
+        cluster_info.flush_push_queue();
+        state.run_once(&cluster_info, true, t0);
+        assert_eq!(
+            cache
+                .read()
+                .unwrap()
+                .get(&node.pubkey())
+                .unwrap()
+                .commitment,
+            own.commitment()
+        );
+        // Anchored to the first key: unchanged.
+        state.update_anchors(&cluster_info, anchor(&own));
+        state.run_once(&cluster_info, true, t0);
+        assert_eq!(
+            state.published.as_ref().unwrap().commitment,
+            own.commitment()
+        );
+        // Rotation on chain: the rotation binding for the next key.
+        state.update_anchors(&cluster_info, anchor(&next));
+        state.run_once(&cluster_info, true, t0 + Duration::from_secs(1));
+        let published = state.published.as_ref().unwrap();
+        assert_eq!(published.commitment, next.commitment());
+        let binding = MlDsaIdentityBinding::decode(&published.encoded).unwrap();
+        binding
+            .verify_rotation(own.level(), own.public_key())
+            .unwrap();
+        cluster_info.flush_push_queue();
+        state.run_once(&cluster_info, true, t0 + Duration::from_secs(1));
+        assert_eq!(
+            cache
+                .read()
+                .unwrap()
+                .get(&node.pubkey())
+                .unwrap()
+                .commitment,
+            next.commitment()
+        );
+        // The identity is no longer staked: evicted.
+        state.evict_unstaked(|identity| *identity != node.pubkey());
+        assert!(cache.read().unwrap().get(&node.pubkey()).is_none());
+    }
+
     #[test]
     fn refresh_and_identity_change() {
         let node = Arc::new(Keypair::new());
         let cluster_info = new_cluster_info(node.clone());
         let cache = Arc::new(RwLock::new(MlDsaIdentityCache::new()));
         let own = key(Level::MlDsa87, 1);
-        let mut state = State::new(Some(own.clone()), cache.clone());
+        let mut state = State::new(vec![own.clone()], cache.clone());
         state.refresh_interval = Duration::from_secs(60);
         let t0 = Instant::now();
         state.run_once(&cluster_info, true, t0);

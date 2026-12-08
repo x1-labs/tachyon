@@ -16,13 +16,14 @@ targets = ["x86_64-unknown-linux-gnu"]
 hex = { workspace = true }
 # Signing only (deterministic FIPS 204 signing on the validator's own key).
 # Every verification goes through x1-mldsa-verify (AWS-LC).
-ml-dsa = { workspace = true, features = ["alloc"] }
+ml-dsa = { workspace = true, features = ["alloc", "zeroize"] }
 serde_json = { workspace = true }
 solana-instruction = { workspace = true }
 solana-pubkey = { workspace = true }
 solana-sha256-hasher = { workspace = true, features = ["sha2"] }
 x1-mldsa-program = { workspace = true }
 x1-mldsa-verify = { workspace = true }
+zeroize = { workspace = true, features = ["alloc"] }
 
 [dev-dependencies]
 solana-pubkey = { workspace = true, features = ["std"] }
