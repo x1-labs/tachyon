@@ -175,7 +175,9 @@ switched on by `enable_x1_tx_v1_fees` (or either ML-DSA fee gate), not by
   ML-DSA signers is not supported (one ML-DSA signer per transaction);
   programs can use **registered keys** with `sol_mldsa_verify` instead.
   Signature aggregation is not available for lattice schemes.
-* **Validator identity and vote keys.** Out of scope here. Votes are
+* **Validator identity and vote keys.** Out of scope here; see
+  [`IDENTITY-KEYS.md`](IDENTITY-KEYS.md) for the ML-DSA identity keys
+  (binding built, enforcement and votes phased). Votes are
   Ed25519 (and BLS for Alpenglow). Moving them to ML-DSA multiplies vote
   bandwidth (~2.4 KB per signature) and verify cost; this needs its own
   design (hybrid identity, vote-signature aggregation alternatives).

@@ -195,8 +195,10 @@ budget alone would allow 2,237.
   logs with a CRQC. Cannot break ML-DSA (Module-LWE / Module-SIS) or SHA-256 preimages.
 * **Protected:** funds and authority held by native ML-DSA accounts, and any program logic that requires an
   ML-DSA verification (precompile or syscall).
-* **Not protected by this release:** Ed25519-only accounts (they must migrate, §8); validator identity,
-  vote and gossip signatures (consensus stays Ed25519 — a separate, larger design); the upgrade authority of
+* **Not protected by this release:** Ed25519-only accounts (they must migrate, §8); vote,
+  gossip and shred signatures, which are still verified as Ed25519. Validator identity keys are being moved
+  to ML-DSA in phases: each validator's ML-DSA key is bound to its identity in gossip now, while Ed25519 still
+  holds, and enforcement comes later ([`IDENTITY-KEYS.md`](IDENTITY-KEYS.md)); the upgrade authority of
   a program that verifies ML-DSA until it is made immutable or PQ-controlled; Ed25519 fee-payer keys in
   precompile or syscall transactions (they hold only fee balances).
 * **Implementation risks and mitigations:** a new consensus-critical parser and verifier (bounds-checked,
@@ -247,6 +249,7 @@ or the `sol_mldsa_verify` syscall.
 | `enable_mldsa_accounts` | `J8YeiSAMewRp3RNK6wZhct8TrXZZFaRdMTEDsjdSJBUh` | native ML-DSA-44 accounts, signing-payload status-cache key |
 | `enable_tx_v1_8k` | `AXdmPqqvmpXcrnNkeXChQR25v27ntCdPqb8Cr8HuHSXf` | v1 ≤ 8,192 B, per-byte surcharge |
 | `enable_mldsa_87` | `GzxqSKRLMNGVr9CL3ZezfJBoskgeQrmoQLEMx4Na8yVB` | level 87 in the precompile, the syscall and native accounts, at 38,400 CU |
+| `enable_mldsa_identity_binding` | `D1MQRyXT4hVcR5JVRU5cuGQMrY4t9XQ1TNySEH8QJpdz` | ML-DSA validator identity bindings in gossip (gossip only; [`IDENTITY-KEYS.md`](IDENTITY-KEYS.md)) |
 
 The feature keypairs are X1 dev-team keys kept off-repo; only public keys are committed, and the team
 rotates them before any public release.
@@ -277,7 +280,9 @@ are accepted only once both are active, so they are never priced from compute-bu
 * ML-DSA-65 is verify-only (precompile, syscall); there are no ML-DSA-65 native accounts.
 * ML-DSA-87 native accounts (the default level of the tooling) need 8 KB transactions.
 * Legacy and v0 transactions stay at 1,232 bytes; ML-DSA always uses v1.
-* Consensus (votes, identity, gossip, shreds) remains Ed25519.
+* Consensus signatures (votes, gossip, shreds) are still verified as Ed25519. ML-DSA validator identity keys are
+  bound in gossip, and a per-slot shred signature exists as a library; enforcement, gossip signing and votes are
+  phased ([`IDENTITY-KEYS.md`](IDENTITY-KEYS.md)).
 * Hardware wallets need ML-DSA signing and v1 display flows; none exists yet.
 * Only bytes above 4,096 are surcharged, so the 16 MiB per-block byte budget (from `enable_tx_v1`) is the
   cheapest block resource to fill: about 0.006 XNT of minimum fees (4,096 transactions of 4,096 bytes at

@@ -700,8 +700,10 @@ budget alone would allow 2,237.</p>
   logs with a CRQC. Cannot break ML-DSA (Module-LWE / Module-SIS) or SHA-256 preimages.</li>
 <li><strong>Protected:</strong> funds and authority held by native ML-DSA accounts, and any program logic that requires an
   ML-DSA verification (precompile or syscall).</li>
-<li><strong>Not protected by this release:</strong> Ed25519-only accounts (they must migrate, §8); validator identity,
-  vote and gossip signatures (consensus stays Ed25519 — a separate, larger design); the upgrade authority of
+<li><strong>Not protected by this release:</strong> Ed25519-only accounts (they must migrate, §8); vote,
+  gossip and shred signatures, which are still verified as Ed25519. Validator identity keys are being moved
+  to ML-DSA in phases: each validator's ML-DSA key is bound to its identity in gossip now, while Ed25519 still
+  holds, and enforcement comes later (<a href="#identity-keys"><code>IDENTITY-KEYS.md</code></a>); the upgrade authority of
   a program that verifies ML-DSA until it is made immutable or PQ-controlled; Ed25519 fee-payer keys in
   precompile or syscall transactions (they hold only fee balances).</li>
 <li><strong>Implementation risks and mitigations:</strong> a new consensus-critical parser and verifier (bounds-checked,
@@ -787,6 +789,11 @@ or the <code>sol_mldsa_verify</code> syscall.</p>
 <td><code>GzxqSKRLMNGVr9CL3ZezfJBoskgeQrmoQLEMx4Na8yVB</code></td>
 <td>level 87 in the precompile, the syscall and native accounts, at 38,400 CU</td>
 </tr>
+<tr>
+<td><code>enable_mldsa_identity_binding</code></td>
+<td><code>D1MQRyXT4hVcR5JVRU5cuGQMrY4t9XQ1TNySEH8QJpdz</code></td>
+<td>ML-DSA validator identity bindings in gossip (gossip only; <a href="#identity-keys"><code>IDENTITY-KEYS.md</code></a>)</td>
+</tr>
 </tbody>
 </table>
 <p>The feature keypairs are X1 dev-team keys kept off-repo; only public keys are committed, and the team
@@ -816,7 +823,9 @@ are accepted only once both are active, so they are never priced from compute-bu
 <li>ML-DSA-65 is verify-only (precompile, syscall); there are no ML-DSA-65 native accounts.</li>
 <li>ML-DSA-87 native accounts (the default level of the tooling) need 8 KB transactions.</li>
 <li>Legacy and v0 transactions stay at 1,232 bytes; ML-DSA always uses v1.</li>
-<li>Consensus (votes, identity, gossip, shreds) remains Ed25519.</li>
+<li>Consensus signatures (votes, gossip, shreds) are still verified as Ed25519. ML-DSA validator identity keys are
+  bound in gossip, and a per-slot shred signature exists as a library; enforcement, gossip signing and votes are
+  phased (<a href="#identity-keys"><code>IDENTITY-KEYS.md</code></a>).</li>
 <li>Hardware wallets need ML-DSA signing and v1 display flows; none exists yet.</li>
 <li>Only bytes above 4,096 are surcharged, so the 16 MiB per-block byte budget (from <code>enable_tx_v1</code>) is the
   cheapest block resource to fill: about 0.006 XNT of minimum fees (4,096 transactions of 4,096 bytes at
@@ -1039,6 +1048,12 @@ take on the current behaviour.</p>
 <td><code>GzxqSKRLMNGVr9CL3ZezfJBoskgeQrmoQLEMx4Na8yVB</code></td>
 <td>level 87 in the precompile, the syscall and native accounts (tag 3), priced at 38,400 CU per signature</td>
 <td><code>enable_tx_v1_8k</code> for every ML-DSA-87 transaction that carries a signature (4,627 bytes): native, precompile, syscall verify</td>
+</tr>
+<tr>
+<td><code>enable_mldsa_identity_binding</code></td>
+<td><code>D1MQRyXT4hVcR5JVRU5cuGQMrY4t9XQ1TNySEH8QJpdz</code></td>
+<td>ML-DSA validator identity bindings in gossip (<code>MlDsaIdentityBindingChunk</code>, <a href="#identity-keys"><code>IDENTITY-KEYS.md</code></a>); gossip only, no bank-hash effect</td>
+<td>–</td>
 </tr>
 </tbody>
 </table>
@@ -2125,7 +2140,9 @@ safe while all ML-DSA gates are inactive.</p>
 <li>Validators are x86_64 only (owner decision); the differential tests run on x86_64 in CI. aarch64 is not a
   supported validator architecture; an optional qemu-user run of the differential tests passed once.</li>
 <li>Legacy/v0 transactions stay at 1,232 bytes; there are no lookup tables in v1.</li>
-<li>Consensus signatures (votes, identity, gossip, shreds) are unchanged (Ed25519).</li>
+<li>Consensus signatures (votes, gossip, shreds) are still verified as Ed25519. ML-DSA validator identity keys
+  (<code>--mldsa-identity</code>, binding in gossip behind <code>enable_mldsa_identity_binding</code>, per-slot shred signature
+  library) are described in <a href="#identity-keys"><code>IDENTITY-KEYS.md</code></a>, with what is phased.</li>
 <li>Hardware-wallet support does not exist yet.</li>
 </ul>
 <h2 id="tech-design-guide-18-related-documents">18. Related documents</h2>
@@ -2728,7 +2745,9 @@ switched on by <code>enable_x1_tx_v1_fees</code> (or either ML-DSA fee gate), no
   ML-DSA signers is not supported (one ML-DSA signer per transaction);
   programs can use <strong>registered keys</strong> with <code>sol_mldsa_verify</code> instead.
   Signature aggregation is not available for lattice schemes.</li>
-<li><strong>Validator identity and vote keys.</strong> Out of scope here. Votes are
+<li><strong>Validator identity and vote keys.</strong> Out of scope here; see
+  <a href="#identity-keys"><code>IDENTITY-KEYS.md</code></a> for the ML-DSA identity keys
+  (binding built, enforcement and votes phased). Votes are
   Ed25519 (and BLS for Alpenglow). Moving them to ML-DSA multiplies vote
   bandwidth (~2.4 KB per signature) and verify cost; this needs its own
   design (hybrid identity, vote-signature aggregation alternatives).</li>

@@ -84,6 +84,7 @@ take on the current behaviour.
 | `enable_mldsa_accounts` | `J8YeiSAMewRp3RNK6wZhct8TrXZZFaRdMTEDsjdSJBUh` | native ML-DSA-44 signers, `MLDSAAccountAuth111…`, their fee and block cost; signing-payload status-cache key | `enable_tx_v1` |
 | `enable_tx_v1_8k` | `AXdmPqqvmpXcrnNkeXChQR25v27ntCdPqb8Cr8HuHSXf` | v1 ≤ 8,192 B, 10 lamports/byte above 4,096 (the block byte budget also applies) | `enable_tx_v1` |
 | `enable_mldsa_87` | `GzxqSKRLMNGVr9CL3ZezfJBoskgeQrmoQLEMx4Na8yVB` | level 87 in the precompile, the syscall and native accounts (tag 3), priced at 38,400 CU per signature | `enable_tx_v1_8k` for every ML-DSA-87 transaction that carries a signature (4,627 bytes): native, precompile, syscall verify |
+| `enable_mldsa_identity_binding` | `D1MQRyXT4hVcR5JVRU5cuGQMrY4t9XQ1TNySEH8QJpdz` | ML-DSA validator identity bindings in gossip (`MlDsaIdentityBindingChunk`, [`IDENTITY-KEYS.md`](IDENTITY-KEYS.md)); gossip only, no bank-hash effect | – |
 
 **Gate-off behaviour that matters.** With `enable_mldsa_87` inactive, a precompile record with
 parameter set 87 fails the instruction with `InvalidDataOffsets`, and `sol_mldsa_verify` with level 87 returns
@@ -962,7 +963,9 @@ safe while all ML-DSA gates are inactive.
 * Validators are x86_64 only (owner decision); the differential tests run on x86_64 in CI. aarch64 is not a
   supported validator architecture; an optional qemu-user run of the differential tests passed once.
 * Legacy/v0 transactions stay at 1,232 bytes; there are no lookup tables in v1.
-* Consensus signatures (votes, identity, gossip, shreds) are unchanged (Ed25519).
+* Consensus signatures (votes, gossip, shreds) are still verified as Ed25519. ML-DSA validator identity keys
+  (`--mldsa-identity`, binding in gossip behind `enable_mldsa_identity_binding`, per-slot shred signature
+  library) are described in [`IDENTITY-KEYS.md`](IDENTITY-KEYS.md), with what is phased.
 * Hardware-wallet support does not exist yet.
 
 ## 18. Related documents

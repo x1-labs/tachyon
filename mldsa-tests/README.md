@@ -44,7 +44,7 @@ mldsa-tests/run.sh clippy    # clippy -D warnings: workspace crates (--lib --bin
 mldsa-tests/run.sh js        # tools/mldsa-js: npm test
 mldsa-tests/run.sh fmt       # rustfmt check
 mldsa-tests/run.sh build     # release builds for the e2e
-mldsa-tests/run.sh e2e       # all ten validator runs, then analyze
+mldsa-tests/run.sh e2e       # all twelve validator runs, then analyze
 mldsa-tests/run.sh e2e on tx8k-off   # selected runs only
 mldsa-tests/run.sh selfcheck # the result judges report failures (no cargo, no validator)
 mldsa-tests/run.sh all
@@ -106,10 +106,12 @@ SBPF v3 upgradeable at `7cj8…uBi3`) loaded at genesis.
 | `tx-v1-only` | every gate except `enable_tx_v1` | `enable_tx_v1` alone does not accept v1 (needs `enable_x1_tx_v1_fees` too): same rows and outcomes as `none` (small v1 refused as an unsupported version, large v1 by the RPC size guard) |
 | `register-on` | – | verify-example Register + syscall verify for -44/-87 on v0 and v3 programs |
 | `register-mldsa87-off` | `enable_mldsa_87` | Register of a level-87 key rejected (level gate on Register); -44 unaffected |
+| `identity-on` | – (started with `--mldsa-identity`, key from `mldsa-cli identity-keygen`) | an Ed25519 keypair file as `--mldsa-identity` stops the validator at start-up; the ML-DSA-87 identity key is loaded, its binding is published in gossip, read back, verified and cached (validator log); native-account rows as in `on` |
+| `identity-off` | `enable_mldsa_identity_binding` (started with `--mldsa-identity`) | key loaded and checked, nothing published or accepted; native-account rows as in `on` |
 
 Each driver marks every step with the expected outcome for the run's gates
 (`pass` = outcome as expected, including expected rejections). Expected counts
-(all passing, at the PR head; 336 in total over ten runs):
+(all passing, at the PR head; 529 in total over twelve runs):
 
 | run | accounts | localnet tool | checked rows |
 |---|---|---|---|
@@ -123,6 +125,8 @@ Each driver marks every step with the expected outcome for the run's gates
 | `tx-v1-only` | 8 | 3 | – |
 | `register-on` | – | 8 | – |
 | `register-mldsa87-off` | – | 4 | – |
+| `identity-on` | 93 | – | 4 (start-up refusal, key loaded, binding published, binding verified) |
+| `identity-off` | 93 | – | 3 (start-up refusal, key loaded, nothing published) |
 
 See `out/e2e-summary.txt` for the exact numbers of a run.
 
