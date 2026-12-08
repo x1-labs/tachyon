@@ -589,9 +589,18 @@ impl ValidatorTpuConfig {
     /// A convenient function to build a ValidatorTpuConfig for testing with good
     /// default.
     pub fn new_for_tests() -> Self {
+        // X1: TPU and TPU-forward streams sized for 8,192-byte v1
+        // transactions, as the validator binary configures them
+        // (`validator/src/commands/run/execute.rs`); sigverify and the bank
+        // enforce the active limit. Without this a local cluster silently
+        // drops every transaction over 1,232 bytes.
         let tpu_quic_server_config = SwQosQuicStreamerConfig {
             quic_streamer_config: QuicStreamerConfig {
                 max_connections_per_ipaddr_per_min: 32,
+                stream_receive_window_size: agave_feature_set::enable_tx_v1_8k::MAX_TRANSACTION_SIZE
+                    as u32,
+                max_stream_data_bytes: agave_feature_set::enable_tx_v1_8k::MAX_TRANSACTION_SIZE
+                    as u32,
                 ..Default::default()
             },
             qos_config: SwQosConfig::default(),
@@ -600,6 +609,10 @@ impl ValidatorTpuConfig {
         let tpu_fwd_quic_server_config = SwQosQuicStreamerConfig {
             quic_streamer_config: QuicStreamerConfig {
                 max_connections_per_ipaddr_per_min: 32,
+                stream_receive_window_size: agave_feature_set::enable_tx_v1_8k::MAX_TRANSACTION_SIZE
+                    as u32,
+                max_stream_data_bytes: agave_feature_set::enable_tx_v1_8k::MAX_TRANSACTION_SIZE
+                    as u32,
                 ..Default::default()
             },
             qos_config: SwQosConfig {

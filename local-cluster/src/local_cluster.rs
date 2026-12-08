@@ -106,6 +106,8 @@ pub struct ClusterConfig {
     pub additional_accounts: Vec<(Pubkey, AccountSharedData)>,
     pub tpu_connection_pool_size: usize,
     pub vote_use_quic: bool,
+    /// X1: features left inactive in genesis (every other feature is active).
+    pub deactivated_features: Vec<Pubkey>,
 }
 
 impl ClusterConfig {
@@ -143,6 +145,7 @@ impl Default for ClusterConfig {
             additional_accounts: vec![],
             tpu_connection_pool_size: DEFAULT_TPU_CONNECTION_POOL_SIZE,
             vote_use_quic: DEFAULT_VOTE_USE_QUIC,
+            deactivated_features: vec![],
         }
     }
 }
@@ -310,7 +313,10 @@ impl LocalCluster {
         let leader_pubkey = leader_keypair.pubkey();
         let leader_node = Node::new_localhost_with_pubkey(&leader_pubkey);
 
-        let feature_set = FeatureSet::all_enabled();
+        let mut feature_set = FeatureSet::all_enabled();
+        for feature_id in &config.deactivated_features {
+            feature_set.deactivate(feature_id);
+        }
 
         let stakes_in_genesis_for_funding = stakes_in_genesis.clone();
         let GenesisConfigInfo {
