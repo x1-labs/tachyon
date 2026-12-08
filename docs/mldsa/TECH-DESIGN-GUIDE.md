@@ -415,8 +415,9 @@ two result judges (`parse_unit.py`, `summarize_e2e.py`) against synthetic passin
 
 ## 14. Test results
 
-Per-run and per-crate pass counts are in [`mldsa-tests/README.md`](../../mldsa-tests/README.md) (e2e matrix,
-unit tests, clippy, JS, rustfmt). "pass" means the step's outcome matched what the run's gate combination
+The results of this head (e2e 336/336 over ten runs, 3,056 unit tests, JS 29/29, differential, clippy, CI-local
+checks) are recorded in [`TESTING.md`](TESTING.md); expected per-run counts are in
+[`mldsa-tests/README.md`](../../mldsa-tests/README.md). "pass" means the step's outcome matched what the run's gate combination
 should produce, including expected rejections. Every landed transaction is captured (json, jsonParsed, base64)
 and no validator is left running. The `all-off` run also checks that the validator refuses to start with
 genesis programs that call `sol_mldsa_verify` while that syscall does not exist.
@@ -889,8 +890,9 @@ Run `on`, `on-v0-87:syscall-only`, slot 710, v1, 4,875 bytes, fee 1,007,710, CU 
 
 ## 16. Upgrade and activation plan
 
-1. **Release.** Ship this combined release (it contains #62, #63, #64, #65, #66, #67, #68, #69 and #70 together;
-   no release may contain the precompile or the syscall without the #66 fee/cost rules and the #70 level gate).
+1. **Release.** Ship this combined release (PR #71 carries the work of #62, #63, #64, #66, #67, #68, #69 and #70
+   together, see [`PR-MAP.md`](PR-MAP.md); the #65 vault was removed; no release may contain the precompile or the
+   syscall without the #66 fee/cost rules and the #70 level gate).
 2. **Wait** until every validator on the cluster runs it. All gates stay inactive until then, on mainnet,
    testnet and every long-lived devnet (release rule, [`rollout.md`](rollout.md)).
 3. **Activate**, one epoch or more apart, checking metrics in between:
@@ -954,7 +956,7 @@ safe while all ML-DSA gates are inactive.
   unchanged in this release; a follow-up should either price every v1 byte (a small per-byte term below 4,096)
   or include bytes in the scheduler's priority, and add a byte-full metric.
 * Not every gate combination has a localnet run: the matrix covers the setups in §13 (including every gate off
-  and `enable_tx_v1` alone). Single-gate-off runs for `enable_mldsa_verify_syscall` and `enable_x1_tx_v1_fees`,
+  and `enable_tx_v1` alone). Single-gate-off runs for `enable_mldsa_precompile`, `enable_mldsa_verify_syscall` and `enable_x1_tx_v1_fees`,
   and a mixed-binary run (base v4.1 binary next to this one, gates off), are covered only by unit and bank tests
   (left for later).
 * Validators are x86_64 only (owner decision); the differential tests run on x86_64 in CI. aarch64 is not a
@@ -965,10 +967,15 @@ safe while all ML-DSA gates are inactive.
 
 ## 18. Related documents
 
+* [`README.md`](README.md) — index of the ML-DSA documentation; gates, fees and tools at a glance.
 * [`WHITEPAPER.md`](WHITEPAPER.md) — rationale, threat model, migration.
 * [`native-accounts.md`](native-accounts.md) — native-account design notes and risks.
 * [`mldsa-87.md`](mldsa-87.md) — ML-DSA-87 decisions, price method, sizes, block byte cap.
 * [`rollout.md`](rollout.md) — gates, v1 fee rules, release rule.
 * [`DESIGN.md`](DESIGN.md) — precompile specification.
 * [`WALLET_API.md`](WALLET_API.md) — wallet integration notes.
+* [`WALLET-EXTENSION-GUIDE.md`](WALLET-EXTENSION-GUIDE.md) — building ML-DSA support into a wallet extension.
+* [`TESTING.md`](TESTING.md) — test matrix and results; [`REVIEWS.md`](REVIEWS.md) — review history;
+  [`DECISIONS.md`](DECISIONS.md) — decisions log; [`KNOWN-LIMITS.md`](KNOWN-LIMITS.md) — known limits and
+  follow-ups; [`PR-MAP.md`](PR-MAP.md) — old PRs #62-#70 mapped to PR #71.
 * `tools/mldsa-cli/README.md`, `tools/mldsa-js/README.md`, `mldsa-tests/README.md`.

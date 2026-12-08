@@ -3,7 +3,7 @@
 ### ML-DSA (FIPS 204) in the X1 validator: precompile, syscall, native accounts
 
 *Version 1.0 (2026-12-07). Describes the combined implementation in PR x1-labs/tachyon#71 (branch `feat/mldsa-v41-combined`,
-targeting `v4.1`), which folds in PRs #62 #63 #64 #65 #66 #67 #68 #69 #70. Every number
+targeting `v4.1`), which folds in PRs #62 #63 #64 #66 #67 #68 #69 #70 (the #65 vault was removed; map: [`PR-MAP.md`](PR-MAP.md)). Every number
 below was checked against the code and the localnet test run listed in §11. Statements about other
 blockchains summarize public proposals at the time of writing and may be out of date. The engineering
 reference is [`TECH-DESIGN-GUIDE.md`](TECH-DESIGN-GUIDE.md).*
