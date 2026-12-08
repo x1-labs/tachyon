@@ -21,11 +21,12 @@
 //! | bytes    | field |
 //! |----------|-------|
 //! | 0..8     | magic `X1MLDSAI` |
-//! | 8        | record version (1) |
+//! | 8        | record version (2) |
 //! | 9        | level (44 or 87) |
-//! | 10..16   | zero |
+//! | 10       | state: 0 active, 1 retired (the node identity was changed) |
+//! | 11..16   | zero |
 //! | 16..24   | sequence (u64 LE): 1 for the first set, +1 for every change |
-//! | 24..32   | slot of the last change (u64 LE) |
+//! | 24..32   | anchored slot (u64 LE): slot of the set for this node identity; a rotation keeps it |
 //! | 32..64   | node identity the commitment was made for |
 //! | 64..96   | commitment |
 //! | 96..128  | check = SHA-256(`RECORD_DOMAIN` \|\| bytes 0..96) |
@@ -34,17 +35,26 @@
 //! lockouts, 64 epoch credits, at most 6 authorized voters), so the vote
 //! program never writes these bytes when it updates the vote state. A record
 //! is only read from an account whose state is V4 (tag 3), and only if the
-//! magic, version, level, zero bytes and check hash are all right: leftover
-//! bytes of an older (V3) serialization in the same place are ignored.
+//! magic, version, level, state, zero bytes and check hash are all right:
+//! leftover bytes of an older (V3) serialization in the same place are
+//! ignored.
+//!
+//! A record is *active* for a node identity if it is not retired, was made
+//! for that identity, and the vote account's node identity is that identity
+//! ([`AnchorRecord::for_identity`]). When the vote account's node identity
+//! is changed (which then needs the anchored key, see below) the record is
+//! retired: it keeps only its sequence, so an old message cannot be replayed,
+//! and it can never become active again, even if the account is pointed back
+//! to the old identity.
 //!
 //! # Instruction (vote program, instruction data, 38 bytes)
 //!
 //! `tag (u32 LE, `[`INSTRUCTION_TAG`]`) || op (u8) || level (u8) || commitment (32)`;
 //! accounts: `[0] vote account (writable)`, `[1] node identity (signer)`.
 //!
-//! * `op = 0` ([`OP_SET`]): first set, or a set over a record made for a
-//!   previous node identity. The ML-DSA signature must be by the new key:
-//!   the precompile's public key must give `commitment`.
+//! * `op = 0` ([`OP_SET`]): first set, or a set over a retired record. The
+//!   ML-DSA signature must be by the new key: the precompile's public key
+//!   must give `commitment`.
 //! * `op = 1` ([`OP_ROTATE`]): replace the commitment. The ML-DSA signature
 //!   must be by the anchored key (the precompile's public key must give the
 //!   stored commitment); `level` and `commitment` describe the new key.
@@ -53,12 +63,34 @@
 //! `enable_mldsa_identity_anchor` the vote program rejects it exactly like
 //! any unknown instruction (`InvalidInstructionData`).
 //!
-//! # Signed message (ML-DSA precompile, context [`ANCHOR_CONTEXT`], 107 bytes)
+//! # Node identity change and close of an anchored vote account
 //!
-//! `version (1) || op || vote account (32) || node identity (32) || level ||
-//! commitment (32) || sequence (u64 LE)`, where `sequence` is the record's
-//! current sequence (0 if there is none). A signed message is therefore
-//! valid for exactly one change of one vote account and cannot be replayed.
+//! While the vote account has an active record, the two vote-program
+//! instructions that end it also need the anchored key's ML-DSA signature
+//! (a precompile instruction in the same transaction, as above):
+//!
+//! * `UpdateValidatorIdentity` to another node identity: op
+//!   [`OP_CHANGE_IDENTITY`], subject = the new node identity. The record is
+//!   then retired.
+//! * `Withdraw` of the whole balance (which zero-fills and closes the
+//!   account, record included): op [`OP_CLOSE`], subject = the recipient.
+//!
+//! These ops exist only in the signed message, never in anchor instruction
+//! data.
+//!
+//! # Signed message (ML-DSA precompile, context [`ANCHOR_CONTEXT`], 139 bytes)
+//!
+//! `version (2) || op || genesis hash (32) || vote account (32) ||
+//! node identity (32) || level || subject (32) || sequence (u64 LE)`:
+//!
+//! * the genesis hash binds the message to one cluster;
+//! * `level` and `subject` are the new key's level and commitment for
+//!   [`OP_SET`] and [`OP_ROTATE`], the anchored key's level and the new node
+//!   identity or the recipient for [`OP_CHANGE_IDENTITY`] and [`OP_CLOSE`];
+//! * `sequence` is the record's current sequence (0 if there is none).
+//!
+//! A signed message is therefore valid for exactly one change of one vote
+//! account on one cluster and cannot be replayed.
 
 use {
     crate::{
@@ -90,7 +122,11 @@ pub const RECORD_OFFSET: usize = VOTE_ACCOUNT_SIZE - RECORD_SIZE;
 /// Record magic.
 pub const RECORD_MAGIC: [u8; 8] = *b"X1MLDSAI";
 /// Record version.
-pub const RECORD_VERSION: u8 = 1;
+pub const RECORD_VERSION: u8 = 2;
+/// Record state byte: active.
+pub const RECORD_ACTIVE: u8 = 0;
+/// Record state byte: retired (the vote account's node identity changed).
+pub const RECORD_RETIRED: u8 = 1;
 /// `VoteStateVersions` tag of VoteStateV4 (u32 LE at offset 0).
 pub const VOTE_STATE_V4_TAG: u32 = 3;
 
@@ -103,11 +139,39 @@ pub const INSTRUCTION_DATA_SIZE: usize = 4 + 1 + 1 + 32;
 pub const OP_SET: u8 = 0;
 /// Rotation (signed by the anchored key).
 pub const OP_ROTATE: u8 = 1;
+/// Signed-message op (not an instruction op): `UpdateValidatorIdentity` of
+/// an anchored vote account, signed by the anchored key.
+pub const OP_CHANGE_IDENTITY: u8 = 2;
+/// Signed-message op (not an instruction op): `Withdraw` of the whole
+/// balance of an anchored vote account, signed by the anchored key.
+pub const OP_CLOSE: u8 = 3;
 
-/// Signed message version.
-pub const MESSAGE_VERSION: u8 = 1;
+/// Signed message version (2: with the genesis hash).
+pub const MESSAGE_VERSION: u8 = 2;
 /// Signed message size.
-pub const MESSAGE_SIZE: usize = 1 + 1 + 32 + 32 + 1 + 32 + 8;
+pub const MESSAGE_SIZE: usize = 1 + 1 + 32 + 32 + 32 + 1 + 32 + 8;
+
+/// The message the ML-DSA key signs (see the module docs).
+pub fn anchor_message(
+    op: u8,
+    genesis_hash: &[u8; 32],
+    vote_account: &Pubkey,
+    node_identity: &Pubkey,
+    level: u8,
+    subject: &[u8; 32],
+    sequence: u64,
+) -> [u8; MESSAGE_SIZE] {
+    let mut out = [0u8; MESSAGE_SIZE];
+    out[0] = MESSAGE_VERSION;
+    out[1] = op;
+    out[2..34].copy_from_slice(genesis_hash);
+    out[34..66].copy_from_slice(vote_account.as_ref());
+    out[66..98].copy_from_slice(node_identity.as_ref());
+    out[98] = level;
+    out[99..131].copy_from_slice(subject);
+    out[131..139].copy_from_slice(&sequence.to_le_bytes());
+    out
+}
 
 /// Levels an identity key can have (FIPS 204 ML-DSA-44 and ML-DSA-87).
 pub const fn is_identity_level(level: u8) -> bool {
@@ -135,8 +199,14 @@ pub fn commitment(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AnchorRecord {
     pub level: u8,
+    /// Retired: the vote account's node identity was changed; only the
+    /// sequence still counts.
+    pub retired: bool,
     pub sequence: u64,
-    pub slot: u64,
+    /// Slot of the set for this node identity (kept by rotations): with the
+    /// vote account address, it orders the vote accounts anchored for one
+    /// node identity (the earliest is the leader's primary vote account).
+    pub anchored_slot: u64,
     pub node_identity: Pubkey,
     pub commitment: [u8; 32],
 }
@@ -148,8 +218,13 @@ impl AnchorRecord {
         out[0..8].copy_from_slice(&RECORD_MAGIC);
         out[8] = RECORD_VERSION;
         out[9] = self.level;
+        out[10] = if self.retired {
+            RECORD_RETIRED
+        } else {
+            RECORD_ACTIVE
+        };
         out[16..24].copy_from_slice(&self.sequence.to_le_bytes());
-        out[24..32].copy_from_slice(&self.slot.to_le_bytes());
+        out[24..32].copy_from_slice(&self.anchored_slot.to_le_bytes());
         out[32..64].copy_from_slice(self.node_identity.as_ref());
         out[64..96].copy_from_slice(&self.commitment);
         let check = hashv(&[RECORD_DOMAIN, &out[0..96]]);
@@ -164,7 +239,8 @@ impl AnchorRecord {
         if bytes[0..8] != RECORD_MAGIC
             || bytes[8] != RECORD_VERSION
             || !is_identity_level(bytes[9])
-            || bytes[10..16].iter().any(|b| *b != 0)
+            || !matches!(bytes[10], RECORD_ACTIVE | RECORD_RETIRED)
+            || bytes[11..16].iter().any(|b| *b != 0)
             || hashv(&[RECORD_DOMAIN, &bytes[0..96]]).as_ref() != &bytes[96..128]
         {
             return None;
@@ -178,8 +254,9 @@ impl AnchorRecord {
         commitment.copy_from_slice(&bytes[64..96]);
         Some(Self {
             level: bytes[9],
+            retired: bytes[10] == RECORD_RETIRED,
             sequence: u64_at(16),
-            slot: u64_at(24),
+            anchored_slot: u64_at(24),
             node_identity: Pubkey::try_from(&bytes[32..64]).ok()?,
             commitment,
         })
@@ -194,10 +271,25 @@ impl AnchorRecord {
         Self::decode(data.get(RECORD_OFFSET..)?)
     }
 
-    /// The record if it was made for `node_identity` (a record made for a
-    /// previous node identity of the vote account is stale and ignored).
+    /// The record if it is active for `node_identity`: not retired, made for
+    /// `node_identity`, and the vote account's node identity is
+    /// `node_identity`.
     pub fn for_identity(data: &[u8], node_identity: &Pubkey) -> Option<Self> {
-        Self::from_vote_account_data(data).filter(|r| r.node_identity == *node_identity)
+        if vote_account_node_identity(data).as_ref() != Some(node_identity) {
+            return None;
+        }
+        Self::from_vote_account_data(data)
+            .filter(|r| !r.retired && r.node_identity == *node_identity)
+    }
+
+    /// The record after the vote account's node identity was changed:
+    /// retired, sequence + 1.
+    pub fn retire(self) -> Self {
+        Self {
+            retired: true,
+            sequence: self.sequence.saturating_add(1),
+            ..self
+        }
     }
 }
 
@@ -253,30 +345,90 @@ impl AnchorInstruction {
     /// The message the ML-DSA key signs for this change.
     pub fn message(
         &self,
+        genesis_hash: &[u8; 32],
         vote_account: &Pubkey,
         node_identity: &Pubkey,
         sequence: u64,
     ) -> [u8; MESSAGE_SIZE] {
-        let mut out = [0u8; MESSAGE_SIZE];
-        out[0] = MESSAGE_VERSION;
-        out[1] = self.op;
-        out[2..34].copy_from_slice(vote_account.as_ref());
-        out[34..66].copy_from_slice(node_identity.as_ref());
-        out[66] = self.level;
-        out[67..99].copy_from_slice(&self.commitment);
-        out[99..107].copy_from_slice(&sequence.to_le_bytes());
-        out
+        anchor_message(
+            self.op,
+            genesis_hash,
+            vote_account,
+            node_identity,
+            self.level,
+            &self.commitment,
+            sequence,
+        )
     }
+}
+
+/// The message the anchored key signs to change the node identity of the
+/// vote account holding `record` to `new_node_identity`.
+pub fn identity_change_message(
+    genesis_hash: &[u8; 32],
+    vote_account: &Pubkey,
+    record: &AnchorRecord,
+    new_node_identity: &Pubkey,
+) -> [u8; MESSAGE_SIZE] {
+    anchor_message(
+        OP_CHANGE_IDENTITY,
+        genesis_hash,
+        vote_account,
+        &record.node_identity,
+        record.level,
+        &new_node_identity.to_bytes(),
+        record.sequence,
+    )
+}
+
+/// The message the anchored key signs to withdraw the whole balance of the
+/// vote account holding `record` (closing it) to `recipient`.
+pub fn close_message(
+    genesis_hash: &[u8; 32],
+    vote_account: &Pubkey,
+    record: &AnchorRecord,
+    recipient: &Pubkey,
+) -> [u8; MESSAGE_SIZE] {
+    anchor_message(
+        OP_CLOSE,
+        genesis_hash,
+        vote_account,
+        &record.node_identity,
+        record.level,
+        &recipient.to_bytes(),
+        record.sequence,
+    )
+}
+
+/// The ML-DSA precompile instruction carrying an anchor authorization:
+/// `signature` by `signer_public_key` over `message`, context
+/// [`ANCHOR_CONTEXT`].
+pub fn authorization_instruction(
+    signer_level: MlDsaParameterSet,
+    signer_public_key: &[u8],
+    signature: &[u8],
+    message: &[u8],
+) -> Result<Instruction, crate::MlDsaInstructionError> {
+    crate::new_mldsa_instruction_with_signature(
+        signer_level,
+        message,
+        signature,
+        signer_public_key,
+        ANCHOR_CONTEXT,
+    )
 }
 
 /// The two instructions of an anchor change, in order: the ML-DSA
 /// precompile instruction (signature by `signer_public_key` at
-/// `signer_level` over `ix.message(vote_account, node_identity, sequence)`,
+/// `signer_level` over
+/// `ix.message(genesis_hash, vote_account, node_identity, sequence)`,
 /// context [`ANCHOR_CONTEXT`]) and the vote-program instruction (vote
 /// account writable, node identity signer). `sequence` is the record's
 /// current sequence (0 if none). The transaction must be signed by
 /// `node_identity`; with ML-DSA-87 it needs a v1 (8 KB) transaction.
+#[allow(clippy::too_many_arguments)]
 pub fn anchor_instructions(
+    genesis_hash: &[u8; 32],
     vote_account: &Pubkey,
     node_identity: &Pubkey,
     ix: &AnchorInstruction,
@@ -285,14 +437,9 @@ pub fn anchor_instructions(
     signature: &[u8],
     sequence: u64,
 ) -> Result<[Instruction; 2], crate::MlDsaInstructionError> {
-    let message = ix.message(vote_account, node_identity, sequence);
-    let precompile = crate::new_mldsa_instruction_with_signature(
-        signer_level,
-        &message,
-        signature,
-        signer_public_key,
-        ANCHOR_CONTEXT,
-    )?;
+    let message = ix.message(genesis_hash, vote_account, node_identity, sequence);
+    let precompile =
+        authorization_instruction(signer_level, signer_public_key, signature, &message)?;
     let vote = Instruction::new_with_bytes(
         VOTE_PROGRAM_ID,
         &ix.encode(),
@@ -386,8 +533,9 @@ mod tests {
     fn record() -> AnchorRecord {
         AnchorRecord {
             level: 87,
+            retired: false,
             sequence: 3,
-            slot: 42,
+            anchored_slot: 42,
             node_identity: Pubkey::new_from_array([7; 32]),
             commitment: [9; 32],
         }
@@ -397,7 +545,7 @@ mod tests {
     fn layout_constants() {
         assert_eq!(RECORD_OFFSET, 3634);
         assert_eq!(INSTRUCTION_DATA_SIZE, 38);
-        assert_eq!(MESSAGE_SIZE, 107);
+        assert_eq!(MESSAGE_SIZE, 139);
         assert_eq!(INSTRUCTION_TAG.to_le_bytes(), *b"AI1X");
         // Not a VoteInstruction tag (0..=19).
         const { assert!(INSTRUCTION_TAG > 19) };
@@ -408,12 +556,25 @@ mod tests {
         let r = record();
         let bytes = r.encode();
         assert_eq!(AnchorRecord::decode(&bytes), Some(r));
-        // Any changed byte is refused (check hash, magic, version, zeros).
+        // Any changed byte is refused (check hash, magic, version, state,
+        // zeros).
         for i in 0..RECORD_SIZE {
             let mut b = bytes;
-            b[i] ^= 1;
+            b[i] ^= 2;
             assert_eq!(AnchorRecord::decode(&b), None, "byte {i}");
         }
+        // A retired record keeps its sequence (+1) and decodes as retired.
+        let retired = r.retire();
+        assert!(retired.retired);
+        assert_eq!(retired.sequence, 4);
+        assert_eq!(AnchorRecord::decode(&retired.encode()), Some(retired));
+        assert_eq!(retired.encode()[10], RECORD_RETIRED);
+        // Version 1 records (the R6 layout) are not read.
+        let mut v1 = bytes;
+        v1[8] = 1;
+        let check = hashv(&[RECORD_DOMAIN, &v1[0..96]]);
+        v1[96..128].copy_from_slice(check.as_ref());
+        assert_eq!(AnchorRecord::decode(&v1), None);
         assert_eq!(AnchorRecord::decode(&bytes[1..]), None);
         assert_eq!(AnchorRecord::decode(&[0u8; RECORD_SIZE]), None);
     }
@@ -432,6 +593,22 @@ mod tests {
             AnchorRecord::for_identity(&data, &Pubkey::new_from_array([8; 32])),
             None
         );
+        // Retired: never active again, even for the same node identity.
+        data[RECORD_OFFSET..].copy_from_slice(&r.retire().encode());
+        assert_eq!(AnchorRecord::for_identity(&data, &r.node_identity), None);
+        assert_eq!(
+            AnchorRecord::from_vote_account_data(&data),
+            Some(r.retire())
+        );
+        // Made for this identity, but the account now names another one.
+        data[RECORD_OFFSET..].copy_from_slice(&r.encode());
+        data[4..36].copy_from_slice(&[8; 32]);
+        assert_eq!(AnchorRecord::for_identity(&data, &r.node_identity), None);
+        assert_eq!(
+            AnchorRecord::for_identity(&data, &Pubkey::new_from_array([8; 32])),
+            None
+        );
+        data[4..36].copy_from_slice(r.node_identity.as_ref());
         // Not a V4 state (e.g. V3, tag 2): the bytes are not a record.
         data[0..4].copy_from_slice(&2u32.to_le_bytes());
         assert_eq!(AnchorRecord::from_vote_account_data(&data), None);
@@ -460,10 +637,36 @@ mod tests {
         assert_eq!(AnchorInstruction::decode(&bad), None);
         let vote = Pubkey::new_from_array([1; 32]);
         let node = Pubkey::new_from_array([2; 32]);
-        let m = ix.message(&vote, &node, 7);
+        let genesis = [3; 32];
+        let m = ix.message(&genesis, &vote, &node, 7);
         assert_eq!(m.len(), MESSAGE_SIZE);
-        assert_ne!(m, ix.message(&vote, &node, 8));
-        assert_ne!(m, ix.message(&node, &vote, 7));
+        assert_eq!(m[0], MESSAGE_VERSION);
+        assert_eq!(&m[2..34], &genesis);
+        assert_ne!(m, ix.message(&genesis, &vote, &node, 8));
+        assert_ne!(m, ix.message(&genesis, &node, &vote, 7));
+        // Another cluster: another message.
+        assert_ne!(m, ix.message(&[4; 32], &vote, &node, 7));
+        // Identity change and close: anchored level, subject, own ops.
+        let record = AnchorRecord {
+            level: 44,
+            retired: false,
+            sequence: 7,
+            anchored_slot: 1,
+            node_identity: node,
+            commitment: [5; 32],
+        };
+        let new_node = Pubkey::new_from_array([6; 32]);
+        let change = identity_change_message(&genesis, &vote, &record, &new_node);
+        assert_eq!(change[1], OP_CHANGE_IDENTITY);
+        assert_eq!(&change[99..131], new_node.as_ref());
+        let close = close_message(&genesis, &vote, &record, &new_node);
+        assert_eq!(close[1], OP_CLOSE);
+        assert_ne!(change, close);
+        assert_ne!(change, m);
+        // Not instruction ops.
+        let mut bad = data;
+        bad[4] = OP_CHANGE_IDENTITY;
+        assert_eq!(AnchorInstruction::decode(&bad), None);
     }
 
     #[test]
@@ -478,7 +681,7 @@ mod tests {
             level: 87,
             commitment: c,
         };
-        let message = ix.message(&vote, &node, 0);
+        let message = ix.message(&[0; 32], &vote, &node, 0);
         let pre = new_mldsa_instruction_with_signature(
             MlDsaParameterSet::MlDsa87,
             &message,
@@ -519,7 +722,7 @@ mod tests {
         assert!(!find_anchor_signature(
             [pre.data.as_slice()],
             87,
-            &ix.message(&vote, &node, 1),
+            &ix.message(&[0; 32], &vote, &node, 1),
             &node,
             &vote,
             &c

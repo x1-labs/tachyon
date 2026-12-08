@@ -16,6 +16,12 @@ pub trait InvokeContextCallback {
         0
     }
 
+    /// X1: the cluster's genesis hash (all zero where there is no bank, e.g.
+    /// in tests). Read by the vote program's ML-DSA identity anchor rules.
+    fn get_genesis_hash(&self) -> [u8; 32] {
+        [0; 32]
+    }
+
     /// Returns true if the program_id corresponds to a precompiled program
     fn is_precompile(&self, _program_id: &Pubkey) -> bool {
         false

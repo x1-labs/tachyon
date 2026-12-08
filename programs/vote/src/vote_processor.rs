@@ -206,13 +206,25 @@ declare_process_instruction!(Entrypoint, DEFAULT_COMPUTE_UNITS, |invoke_context|
             let node_pubkey = instruction_context.get_key_of_instruction_account(1)?;
             let custom_collector_enabled =
                 invoke_context.get_feature_set().custom_commission_collector;
+            // X1 (`enable_mldsa_identity_anchor`): an anchored vote account
+            // changes its node identity only with the anchored ML-DSA key,
+            // and its record is retired.
+            let anchor = crate::mldsa_identity_anchor::authorize_end_of_anchor(
+                invoke_context,
+                &me,
+                crate::mldsa_identity_anchor::EndOfAnchor::ChangeIdentity(*node_pubkey),
+            )?;
             vote_state::update_validator_identity(
                 &mut me,
                 target_version,
                 node_pubkey,
                 &signers,
                 custom_collector_enabled,
-            )
+            )?;
+            if let Some(record) = anchor {
+                crate::mldsa_identity_anchor::retire(&mut me, record)?;
+            }
+            Ok(())
         }
         VoteInstruction::UpdateCommission(commission) => {
             let sysvar_cache = invoke_context.environment_config.sysvar_cache();
@@ -314,6 +326,18 @@ declare_process_instruction!(Entrypoint, DEFAULT_COMPUTE_UNITS, |invoke_context|
                 .environment_config
                 .sysvar_cache()
                 .get_clock()?;
+
+            // X1 (`enable_mldsa_identity_anchor`): withdrawing the whole
+            // balance closes the account (zero-fill, record included), so an
+            // anchored vote account needs the anchored ML-DSA key for it.
+            if me.get_lamports() == lamports {
+                let recipient = *instruction_context.get_key_of_instruction_account(1)?;
+                crate::mldsa_identity_anchor::authorize_end_of_anchor(
+                    invoke_context,
+                    &me,
+                    crate::mldsa_identity_anchor::EndOfAnchor::Close(recipient),
+                )?;
+            }
 
             drop(me);
             vote_state::withdraw(
@@ -5459,6 +5483,15 @@ mod tests {
             vote_account: &AccountSharedData,
             instruction: &Instruction,
         ) -> AccountSharedData {
+            run_with(keys, vote_account, instruction, Ok(()))
+        }
+
+        fn run_with(
+            keys: &Keys,
+            vote_account: &AccountSharedData,
+            instruction: &Instruction,
+            expected: Result<(), InstructionError>,
+        ) -> AccountSharedData {
             let mut transaction_accounts = sysvars();
             for meta in &instruction.accounts {
                 if transaction_accounts
@@ -5483,7 +5516,7 @@ mod tests {
                 &instruction.data,
                 transaction_accounts,
                 instruction.accounts.clone(),
-                Ok(()),
+                expected,
             )
             .swap_remove(index)
         }
@@ -5534,8 +5567,9 @@ mod tests {
                 .unwrap();
             let record = AnchorRecord {
                 level: 87,
+                retired: false,
                 sequence: 1,
-                slot: 42,
+                anchored_slot: 42,
                 node_identity: keys.node,
                 commitment: [0xAB; 32],
             };
@@ -5629,25 +5663,35 @@ mod tests {
             check(&vote_account, "partial withdraw");
             assert_eq!(vote_account.lamports(), 1_000_000_000 - 1);
 
-            // Change the node identity: the bytes stay, the record no longer
-            // counts for the new identity (it names the old one).
+            // With `enable_mldsa_identity_anchor` (on here), the two
+            // instructions that would end the record need the anchored
+            // ML-DSA key: a node identity change and a full withdraw (which
+            // zero-fills and closes the account, SIMD-0185). Without it they
+            // fail and the record stays. (The signed paths and the gate-off
+            // behaviour are tested with real transactions in the runtime's
+            // bank tests.)
             let new_node = Pubkey::new_unique();
-            let vote_account = run(
+            let after = run_with(
                 &keys,
                 &vote_account,
                 &update_validator_identity(&keys.vote, &keys.withdrawer, &new_node),
+                Err(InstructionError::MissingRequiredSignature),
             );
-            assert_eq!(record_bytes(&vote_account), expected);
-            assert_eq!(
-                AnchorRecord::from_vote_account_data(vote_account.data()),
-                Some(record)
+            check(&after, "identity change without the ML-DSA key");
+            let after = run_with(
+                &keys,
+                &vote_account,
+                &withdraw(&keys.vote, &keys.withdrawer, vote_account.lamports(), &to),
+                Err(InstructionError::MissingRequiredSignature),
             );
-            assert_eq!(
-                AnchorRecord::for_identity(vote_account.data(), &new_node),
-                None
+            check(&after, "full withdraw without the ML-DSA key");
+            // The same identity again is no change: allowed, record kept.
+            let vote_account = run(
+                &keys,
+                &vote_account,
+                &update_validator_identity(&keys.vote, &keys.withdrawer, &keys.node),
             );
-            // (A full withdraw zero-fills and closes the account, SIMD-0185:
-            // the record goes with the account.)
+            check(&vote_account, "identity update to the same identity");
         }
 
         #[test]

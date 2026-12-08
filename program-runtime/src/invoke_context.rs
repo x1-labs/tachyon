@@ -721,6 +721,13 @@ impl<'a, 'ix_data> InvokeContext<'a, 'ix_data> {
             .get_epoch_stake_for_vote_account(pubkey)
     }
 
+    /// X1: the cluster's genesis hash (see `InvokeContextCallback`).
+    pub fn get_genesis_hash(&self) -> [u8; 32] {
+        self.environment_config
+            .epoch_stake_callback
+            .get_genesis_hash()
+    }
+
     pub fn is_precompile(&self, pubkey: &Pubkey) -> bool {
         self.environment_config
             .epoch_stake_callback

@@ -14388,7 +14388,10 @@ fn process_one(bank: &Bank, tx: VersionedTransaction) -> Result<()> {
 fn test_mldsa_identity_anchor_set_rotate_and_rejections() {
     use x1_mldsa_identity::{
         Level, MlDsaIdentityKeypair,
-        anchor::{anchor_commitment, rotate_anchor_instructions, set_anchor_instructions},
+        anchor::{
+            anchor_commitment, close_authorization, identity_change_authorization,
+            rotate_anchor_instructions, set_anchor_instructions,
+        },
     };
     let AnchorSetup {
         genesis_config,
@@ -14397,18 +14400,21 @@ fn test_mldsa_identity_anchor_set_rotate_and_rejections() {
         withdrawer,
         vote,
     } = anchor_setup(true);
-    let (bank, _bank_forks) = anchor_bank(&genesis_config);
+    let (bank, bank_forks) = anchor_bank(&genesis_config);
     let key = MlDsaIdentityKeypair::from_seed(Level::MlDsa87, &[1; 32]).unwrap();
     let key2 = MlDsaIdentityKeypair::from_seed(Level::MlDsa44, &[2; 32]).unwrap();
     let wrong = MlDsaIdentityKeypair::from_seed(Level::MlDsa87, &[3; 32]).unwrap();
     let vote_before = bank.get_account(&vote).unwrap();
     assert_eq!(anchor_record(&bank, &vote), None);
+    // The signed messages carry the cluster's genesis hash.
+    let genesis = bank.genesis_hash().to_bytes();
+    assert_eq!(bank.genesis_hash(), genesis_config.hash());
 
-    let set = set_anchor_instructions(&key, &vote, &node.pubkey(), 0).unwrap();
+    let set = set_anchor_instructions(&key, &genesis, &vote, &node.pubkey(), 0).unwrap();
     let tx = anchor_tx(&bank, &payer, &[&payer, &node], &set);
     let size = wincode::serialized_size(&tx).unwrap();
     println!("ML-DSA-87 anchor set transaction: {size} bytes");
-    let set44 = set_anchor_instructions(&key2, &vote, &node.pubkey(), 0).unwrap();
+    let set44 = set_anchor_instructions(&key2, &genesis, &vote, &node.pubkey(), 0).unwrap();
     let size44 =
         wincode::serialized_size(&anchor_tx(&bank, &payer, &[&payer, &node], &set44)).unwrap();
     println!("ML-DSA-44 anchor set transaction: {size44} bytes");
@@ -14427,7 +14433,8 @@ fn test_mldsa_identity_anchor_set_rotate_and_rejections() {
     );
     // Wrong identity: another signer in the node identity's place.
     let impostor = Keypair::new_from_array([36; 32]);
-    let wrong_identity = set_anchor_instructions(&key, &vote, &impostor.pubkey(), 0).unwrap();
+    let wrong_identity =
+        set_anchor_instructions(&key, &genesis, &vote, &impostor.pubkey(), 0).unwrap();
     assert_eq!(
         process_one(
             &bank,
@@ -14450,7 +14457,20 @@ fn test_mldsa_identity_anchor_set_rotate_and_rejections() {
         Err(TransactionError::InstructionError(0, _))
     );
     // A valid ML-DSA signature by another key than the one committed to.
-    let mut other_key = set_anchor_instructions(&wrong, &vote, &node.pubkey(), 0).unwrap();
+    // Signed for another cluster (another genesis hash).
+    let other_cluster = set_anchor_instructions(&key, &[9; 32], &vote, &node.pubkey(), 0).unwrap();
+    assert_eq!(
+        process_one(
+            &bank,
+            anchor_tx(&bank, &payer, &[&payer, &node], &other_cluster)
+        ),
+        Err(TransactionError::InstructionError(
+            1,
+            InstructionError::MissingRequiredSignature
+        ))
+    );
+    let mut other_key =
+        set_anchor_instructions(&wrong, &genesis, &vote, &node.pubkey(), 0).unwrap();
     other_key[1] = set[1].clone();
     assert_eq!(
         process_one(
@@ -14477,6 +14497,8 @@ fn test_mldsa_identity_anchor_set_rotate_and_rejections() {
     assert_eq!(process_one(&bank, tx), Ok(()));
     let record = anchor_record(&bank, &vote).unwrap();
     assert_eq!(record.sequence, 1);
+    assert_eq!(record.anchored_slot, bank.slot());
+    assert!(!record.retired);
     assert_eq!(record.level, 87);
     assert_eq!(record.node_identity, node.pubkey());
     assert_eq!(
@@ -14502,7 +14524,8 @@ fn test_mldsa_identity_anchor_set_rotate_and_rejections() {
     drop(replay);
 
     // Rotation signed by the new key itself (not the anchored one).
-    let self_signed = rotate_anchor_instructions(&key2, &key2, &vote, &node.pubkey(), 1).unwrap();
+    let self_signed =
+        rotate_anchor_instructions(&key2, &key2, &genesis, &vote, &node.pubkey(), 1).unwrap();
     assert_eq!(
         process_one(
             &bank,
@@ -14514,7 +14537,8 @@ fn test_mldsa_identity_anchor_set_rotate_and_rejections() {
         ))
     );
     // Rotation with a stale sequence.
-    let stale = rotate_anchor_instructions(&key, &key2, &vote, &node.pubkey(), 0).unwrap();
+    let stale =
+        rotate_anchor_instructions(&key, &key2, &genesis, &vote, &node.pubkey(), 0).unwrap();
     assert_eq!(
         process_one(&bank, anchor_tx(&bank, &payer, &[&payer, &node], &stale)),
         Err(TransactionError::InstructionError(
@@ -14523,12 +14547,18 @@ fn test_mldsa_identity_anchor_set_rotate_and_rejections() {
         ))
     );
     // Rotate: the anchored key signs the successor's commitment.
-    let rotate = rotate_anchor_instructions(&key, &key2, &vote, &node.pubkey(), 1).unwrap();
+    let rotate =
+        rotate_anchor_instructions(&key, &key2, &genesis, &vote, &node.pubkey(), 1).unwrap();
+    // (In a later slot: the rotation keeps the anchored slot of the set.)
+    let anchored_slot = record.anchored_slot;
+    let bank = new_from_parent_with_fork_next_slot(bank, bank_forks.as_ref());
     assert_eq!(
         process_one(&bank, anchor_tx(&bank, &payer, &[&payer, &node], &rotate)),
         Ok(())
     );
     let record = anchor_record(&bank, &vote).unwrap();
+    assert_eq!(record.anchored_slot, anchored_slot);
+    assert_ne!(bank.slot(), anchored_slot);
     assert_eq!(record.sequence, 2);
     assert_eq!(record.level, 44);
     assert_eq!(
@@ -14544,34 +14574,167 @@ fn test_mldsa_identity_anchor_set_rotate_and_rejections() {
         ))
     );
 
-    // The vote program's own writes keep the record (prefix only).
+    // R7 owner decision: while the record is active, a node identity change
+    // needs the anchored key's ML-DSA signature (op 2, subject = the new
+    // identity), and the record is then retired.
     let new_node = Keypair::new_from_array([37; 32]);
     let update = vote_instruction::update_validator_identity(
         &vote,
         &withdrawer.pubkey(),
         &new_node.pubkey(),
     );
+    let identity_change = |signer: &MlDsaIdentityKeypair, to: &Pubkey, cluster: &[u8; 32]| {
+        let record = anchor_record(&bank, &vote).unwrap();
+        vec![
+            identity_change_authorization(signer, cluster, &vote, &record, to).unwrap(),
+            update.clone(),
+        ]
+    };
+    let change_tx =
+        |ixs: &[Instruction]| anchor_tx(&bank, &payer, &[&payer, &withdrawer, &new_node], ixs);
+    let vote_before = bank.get_account(&vote).unwrap();
+    // Without the ML-DSA signature (the withdrawer and the new identity sign).
+    assert_eq!(
+        process_one(&bank, change_tx(std::slice::from_ref(&update))),
+        Err(TransactionError::InstructionError(
+            0,
+            InstructionError::MissingRequiredSignature
+        ))
+    );
+    // Signed by the key rotated away from, by an unrelated key, for another
+    // identity, or for another cluster.
+    for (signer, to, cluster) in [
+        (&key, new_node.pubkey(), genesis),
+        (&wrong, new_node.pubkey(), genesis),
+        (&key2, Pubkey::new_unique(), genesis),
+        (&key2, new_node.pubkey(), [9; 32]),
+    ] {
+        assert_eq!(
+            process_one(&bank, change_tx(&identity_change(signer, &to, &cluster))),
+            Err(TransactionError::InstructionError(
+                1,
+                InstructionError::MissingRequiredSignature
+            ))
+        );
+    }
+    // A full withdraw closes the account (zero-fill, record included): it
+    // needs the anchored key too (op 3, subject = the recipient). That also
+    // blocks the withdrawer's reset path (withdraw all, transfer back,
+    // InitializeAccount, set) in one transaction.
+    let balance = bank.get_balance(&vote);
+    let withdraw_all =
+        vote_instruction::withdraw(&vote, &withdrawer.pubkey(), balance, &payer.pubkey());
+    let refund = system_instruction::transfer(&payer.pubkey(), &vote, balance);
     assert_eq!(
         process_one(
             &bank,
-            anchor_tx(&bank, &payer, &[&payer, &withdrawer, &new_node], &[update])
+            anchor_tx(
+                &bank,
+                &payer,
+                &[&payer, &withdrawer],
+                &[withdraw_all.clone(), refund.clone()]
+            )
+        ),
+        Err(TransactionError::InstructionError(
+            0,
+            InstructionError::MissingRequiredSignature
+        ))
+    );
+    let close_by = |signer: &MlDsaIdentityKeypair, recipient: &Pubkey| {
+        close_authorization(
+            signer,
+            &genesis,
+            &vote,
+            &anchor_record(&bank, &vote).unwrap(),
+            recipient,
+        )
+        .unwrap()
+    };
+    for (signer, recipient) in [(&key, payer.pubkey()), (&key2, Pubkey::new_unique())] {
+        assert_eq!(
+            process_one(
+                &bank,
+                anchor_tx(
+                    &bank,
+                    &payer,
+                    &[&payer, &withdrawer],
+                    &[close_by(signer, &recipient), withdraw_all.clone()]
+                )
+            ),
+            Err(TransactionError::InstructionError(
+                1,
+                InstructionError::MissingRequiredSignature
+            ))
+        );
+    }
+    // A partial withdraw keeps the record and needs no ML-DSA signature.
+    assert_eq!(
+        process_one(
+            &bank,
+            anchor_tx(
+                &bank,
+                &payer,
+                &[&payer, &withdrawer],
+                &[vote_instruction::withdraw(
+                    &vote,
+                    &withdrawer.pubkey(),
+                    1,
+                    &payer.pubkey()
+                )]
+            )
         ),
         Ok(())
     );
-    assert_eq!(anchor_record(&bank, &vote), Some(record));
-    // ... but a record made for the previous node identity no longer
-    // counts; the new identity sets its own, continuing the sequence (so the
-    // old identity's signed messages cannot be replayed).
-    let data = bank.get_account(&vote).unwrap().data().to_vec();
+    assert_eq!(bank.get_account(&vote).unwrap().data(), vote_before.data());
+    // With the anchored key: the identity changes, the record is retired
+    // (sequence + 1) and no longer active for either identity.
     assert_eq!(
-        x1_mldsa_identity::anchor::AnchorRecord::for_identity(&data, &node.pubkey()),
-        Some(record)
+        process_one(
+            &bank,
+            change_tx(&identity_change(&key2, &new_node.pubkey(), &genesis))
+        ),
+        Ok(())
     );
+    let retired = anchor_record(&bank, &vote).unwrap();
+    assert!(retired.retired);
+    assert_eq!(retired.sequence, 3);
+    assert_eq!(retired.node_identity, node.pubkey());
+    let active = |bank: &Bank, identity: &Pubkey| {
+        x1_mldsa_identity::anchor::AnchorRecord::for_identity(
+            bank.get_account(&vote).unwrap().data(),
+            identity,
+        )
+    };
+    assert_eq!(active(&bank, &node.pubkey()), None);
+    assert_eq!(active(&bank, &new_node.pubkey()), None);
+    // Pointing the account back to the old identity (no active record: no
+    // ML-DSA signature needed) does not revive the old key.
+    let back =
+        vote_instruction::update_validator_identity(&vote, &withdrawer.pubkey(), &node.pubkey());
     assert_eq!(
-        x1_mldsa_identity::anchor::AnchorRecord::for_identity(&data, &new_node.pubkey()),
-        None
+        process_one(
+            &bank,
+            anchor_tx(&bank, &payer, &[&payer, &withdrawer, &node], &[back])
+        ),
+        Ok(())
     );
-    let reset = set_anchor_instructions(&key, &vote, &new_node.pubkey(), 2).unwrap();
+    assert_eq!(active(&bank, &node.pubkey()), None);
+    assert_eq!(anchor_record(&bank, &vote), Some(retired));
+    // (Another message than the rejected attempt above: a 1-lamport
+    // transfer makes it a new transaction.)
+    assert_eq!(
+        process_one(
+            &bank,
+            change_tx(&[
+                update.clone(),
+                system_instruction::transfer(&payer.pubkey(), &withdrawer.pubkey(), 1)
+            ])
+        ),
+        Ok(())
+    );
+    // The new identity sets its own key over the retired record, continuing
+    // the sequence (so no earlier signed message can be replayed).
+    let reset = set_anchor_instructions(&key, &genesis, &vote, &new_node.pubkey(), 3).unwrap();
     bank.transfer(1_000_000_000, &payer, &new_node.pubkey())
         .unwrap();
     assert_eq!(
@@ -14582,8 +14745,117 @@ fn test_mldsa_identity_anchor_set_rotate_and_rejections() {
         Ok(())
     );
     let record = anchor_record(&bank, &vote).unwrap();
-    assert_eq!(record.sequence, 3);
+    assert_eq!(record.sequence, 4);
+    assert!(!record.retired);
     assert_eq!(record.node_identity, new_node.pubkey());
+    assert_eq!(record.anchored_slot, bank.slot());
+    // Close with the anchored key: the account is gone, record included.
+    let balance = bank.get_balance(&vote);
+    let withdraw_all =
+        vote_instruction::withdraw(&vote, &withdrawer.pubkey(), balance, &payer.pubkey());
+    let close = close_authorization(
+        &key,
+        &genesis,
+        &vote,
+        &anchor_record(&bank, &vote).unwrap(),
+        &payer.pubkey(),
+    )
+    .unwrap();
+    assert_eq!(
+        process_one(
+            &bank,
+            anchor_tx(
+                &bank,
+                &payer,
+                &[&payer, &withdrawer],
+                &[withdraw_all, close]
+            )
+        ),
+        Ok(())
+    );
+    assert_eq!(bank.get_account(&vote), None);
+}
+
+/// With `enable_mldsa_identity_anchor` inactive, a node identity change and
+/// a full withdraw of a vote account holding a record (placed in genesis)
+/// behave exactly as upstream: no ML-DSA signature needed, the record bytes
+/// are left alone (not retired). With the gate active both need the
+/// anchored key.
+#[test]
+fn test_mldsa_identity_change_gate_off_unchanged() {
+    use x1_mldsa_identity::{Level, MlDsaIdentityKeypair, anchor::anchor_commitment};
+    let key = MlDsaIdentityKeypair::from_seed(Level::MlDsa87, &[1; 32]).unwrap();
+    let run = |anchor_gate: bool| {
+        let AnchorSetup {
+            mut genesis_config,
+            payer,
+            node,
+            withdrawer,
+            vote,
+        } = anchor_setup(anchor_gate);
+        let record = x1_mldsa_identity::anchor::AnchorRecord {
+            level: 87,
+            retired: false,
+            sequence: 1,
+            anchored_slot: 0,
+            node_identity: node.pubkey(),
+            commitment: anchor_commitment(&key, &node.pubkey(), &vote),
+        };
+        let account = genesis_config.accounts.get_mut(&vote).unwrap();
+        account.data[x1_mldsa_program::identity_anchor::RECORD_OFFSET..]
+            .copy_from_slice(&record.encode());
+        let (bank, _bank_forks) = anchor_bank(&genesis_config);
+        let new_node = Keypair::new_from_array([37; 32]);
+        let update = vote_instruction::update_validator_identity(
+            &vote,
+            &withdrawer.pubkey(),
+            &new_node.pubkey(),
+        );
+        let changed = process_one(
+            &bank,
+            anchor_tx(&bank, &payer, &[&payer, &withdrawer, &new_node], &[update]),
+        );
+        let after = anchor_record(&bank, &vote);
+        let balance = bank.get_balance(&vote);
+        let closed = process_one(
+            &bank,
+            anchor_tx(
+                &bank,
+                &payer,
+                &[&payer, &withdrawer],
+                &[vote_instruction::withdraw(
+                    &vote,
+                    &withdrawer.pubkey(),
+                    balance,
+                    &payer.pubkey(),
+                )],
+            ),
+        );
+        (changed, after, record, closed)
+    };
+    // Gate off: both succeed without ML-DSA; the record bytes stay as they
+    // were (not retired) until the close removes the account.
+    let (changed, after, record, closed) = run(false);
+    assert_eq!(changed, Ok(()));
+    assert_eq!(after, Some(record));
+    assert_eq!(closed, Ok(()));
+    // Gate on: both need the anchored key.
+    let (changed, after, record, closed) = run(true);
+    assert_eq!(
+        changed,
+        Err(TransactionError::InstructionError(
+            0,
+            InstructionError::MissingRequiredSignature
+        ))
+    );
+    assert_eq!(after, Some(record));
+    assert_eq!(
+        closed,
+        Err(TransactionError::InstructionError(
+            0,
+            InstructionError::MissingRequiredSignature
+        ))
+    );
 }
 
 /// With `enable_mldsa_identity_anchor` inactive the anchor instruction is an
@@ -14614,7 +14886,8 @@ fn test_mldsa_identity_anchor_gate_off_bank_hash_unchanged() {
             anchor_gate
         );
         let vote_before = bank.get_account(&vote).unwrap();
-        let mut ixs = set_anchor_instructions(&key, &vote, &node.pubkey(), 0).unwrap();
+        let genesis = bank.genesis_hash().to_bytes();
+        let mut ixs = set_anchor_instructions(&key, &genesis, &vote, &node.pubkey(), 0).unwrap();
         if garbage {
             // Same length, accounts and precompile instruction; the data is
             // not a vote instruction.

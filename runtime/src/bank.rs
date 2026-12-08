@@ -608,6 +608,7 @@ impl PartialEq for Bank {
             compute_budget: _,
             transaction_account_lock_limit: _,
             fee_structure: _,
+            genesis_hash: _,
             cache_for_accounts_lt_hash: _,
             stats_for_accounts_lt_hash: _,
             block_id,
@@ -933,6 +934,11 @@ pub struct Bank {
     /// Fee structure to use for assessing transaction fees.
     fee_structure: FeeStructure,
 
+    /// X1: the cluster's genesis hash (not serialized: set from the genesis
+    /// config at genesis and on snapshot load, copied to child banks). Read
+    /// by the vote program's ML-DSA identity anchor rules.
+    genesis_hash: Hash,
+
     /// blockhash and bank_hash overrides keyed by slot for simulated block production.
     /// This _field_ was needed to be DCOU-ed to avoid 2 locks per bank freezing...
     #[cfg(feature = "dev-context-only-utils")]
@@ -1159,6 +1165,7 @@ impl Bank {
             compute_budget: None,
             transaction_account_lock_limit: None,
             fee_structure: FeeStructure::default(),
+            genesis_hash: Hash::default(),
             #[cfg(feature = "dev-context-only-utils")]
             hash_overrides: Arc::new(Mutex::new(HashOverrides::default())),
             accounts_lt_hash: Mutex::new(AccountsLtHash(LtHash::identity())),
@@ -1414,6 +1421,7 @@ impl Bank {
             compute_budget: parent.compute_budget,
             transaction_account_lock_limit: parent.transaction_account_lock_limit,
             fee_structure: parent.fee_structure.clone(),
+            genesis_hash: parent.genesis_hash,
             #[cfg(feature = "dev-context-only-utils")]
             hash_overrides: parent.hash_overrides.clone(),
             accounts_lt_hash: Mutex::new(parent.accounts_lt_hash.lock().unwrap().clone()),
@@ -2027,6 +2035,7 @@ impl Bank {
             compute_budget: runtime_config.compute_budget,
             transaction_account_lock_limit: runtime_config.transaction_account_lock_limit,
             fee_structure: FeeStructure::default(),
+            genesis_hash: genesis_config.hash(),
             #[cfg(feature = "dev-context-only-utils")]
             hash_overrides: Arc::new(Mutex::new(HashOverrides::default())),
             accounts_lt_hash: Mutex::new(fields.accounts_lt_hash),
@@ -2836,6 +2845,7 @@ impl Bank {
             &genesis_hash,
             genesis_config.fee_rate_governor.lamports_per_signature,
         );
+        self.genesis_hash = genesis_hash;
 
         self.hashes_per_tick = genesis_config.hashes_per_tick();
         self.ticks_per_slot = genesis_config.ticks_per_slot();
@@ -6134,6 +6144,11 @@ impl Bank {
         self.check_program_deployment_slot = check;
     }
 
+    /// X1: the cluster's genesis hash.
+    pub fn genesis_hash(&self) -> Hash {
+        self.genesis_hash
+    }
+
     pub fn fee_structure(&self) -> &FeeStructure {
         &self.fee_structure
     }
@@ -6325,6 +6340,10 @@ impl InvokeContextCallback for Bank {
             .get(vote_address)
             .map(|(stake, _)| *stake)
             .unwrap_or(0)
+    }
+
+    fn get_genesis_hash(&self) -> [u8; 32] {
+        self.genesis_hash.to_bytes()
     }
 
     fn is_precompile(&self, program_id: &Pubkey) -> bool {

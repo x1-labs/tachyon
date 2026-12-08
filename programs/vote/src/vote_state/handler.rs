@@ -314,7 +314,18 @@ impl VoteStateHandler {
                     return Err(InstructionError::AccountNotRentExempt);
                 }
                 // Vote account is large enough to store the newest version of vote state
-                vote_account.set_state(&VoteStateVersions::V4(Box::new(v4)))
+                let versions = VoteStateVersions::V4(Box::new(v4));
+                // X1: the vote state never reaches the ML-DSA identity anchor
+                // record in the account's last 128 bytes (largest V4 state
+                // today: 2,341 bytes); fail loudly in tests if an upstream
+                // layout change ever makes it.
+                debug_assert!(
+                    bincode::serialized_size(&versions).is_ok_and(
+                        |size| size <= x1_mldsa_program::identity_anchor::RECORD_OFFSET as u64
+                    ),
+                    "vote state serialization reaches the ML-DSA identity anchor record"
+                );
+                vote_account.set_state(&versions)
             }
         }
     }
