@@ -1476,6 +1476,15 @@ pub struct ConfirmationProgress {
     /// (`enable_mldsa_slot_signatures`); replay freezes such a bank only
     /// after this is set.
     pub mldsa_slot_signature_checked: bool,
+    /// X1: replay may compute the ML-DSA signed root with one merkle proof
+    /// per FEC set (`shred::mldsa_slot_root::signed_slot_root_of_stored`)
+    /// instead of one per data shred. Only sound when every data shred of the
+    /// slot went through the blockstore's untrusted insert path, which stores
+    /// one merkle root per FEC set: set by the replay stage for slots this
+    /// node did not create as leader (their shreds come from turbine, repair
+    /// and erasure recovery only). Default `false`: start-up replay, ledger
+    /// tool and every other caller check every shred (fail closed).
+    pub mldsa_slot_root_per_fec_set: bool,
     async_verification: Option<AsyncVerificationProgress>,
 }
 
@@ -1771,7 +1780,12 @@ fn confirm_slot_with_entries(
     )?;
 
     if slot_signatures && slot_full && !progress.mldsa_slot_signature_checked {
-        check_mldsa_slot_signature(blockstore, bank, slot_signature.as_deref())?;
+        check_mldsa_slot_signature(
+            blockstore,
+            bank,
+            slot_signature.as_deref(),
+            progress.mldsa_slot_root_per_fec_set,
+        )?;
         progress.mldsa_slot_signature_checked = true;
     }
     Ok(())
@@ -1848,18 +1862,27 @@ pub fn leader_identity_anchors(
 
 /// X1: replay's ML-DSA slot signature check for a full slot (see
 /// `shred::mldsa_slot_root::check_slot_signature`). The root the signature
-/// must cover is computed from the slot's own data shreds
-/// (`shred::mldsa_slot_root::signed_slot_root_of_stored`: the FEC sets must form one
-/// chain ending with a trailing set that holds only the record), never
-/// taken from the trailing set's claim; a slot whose chain does not hold is
-/// invalid (dead), on every node, in live and start-up replay alike.
+/// must cover is computed from the slot's own data shreds (the FEC sets must
+/// form one chain ending with a trailing set that holds only the record),
+/// never taken from the trailing set's claim; a slot whose chain does not
+/// hold is invalid (dead), on every node, in live and start-up replay alike.
+///
+/// `per_fec_set` (live replay of a slot this node did not lead,
+/// [`ConfirmationProgress::mldsa_slot_root_per_fec_set`]): one merkle proof
+/// per FEC set (`signed_slot_root_of_stored`), relying on the blockstore
+/// keeping one merkle root per FEC set for untrusted inserts. Otherwise one
+/// proof per data shred (`signed_slot_root`), which also refuses a set with
+/// mixed roots that a trusted insert (the leader's own broadcast) could have
+/// stored. On a blockstore that holds one root per set both give the same
+/// result.
 fn check_mldsa_slot_signature(
     blockstore: &Blockstore,
     bank: &Bank,
     slot_signature: Option<&[u8]>,
+    per_fec_set: bool,
 ) -> result::Result<(), BlockstoreProcessorError> {
     use crate::shred::mldsa_slot_root::{
-        SlotSignatureError, check_slot_signature, signed_slot_root_of_stored,
+        SlotSignatureError, check_slot_signature, signed_slot_root, signed_slot_root_of_stored,
     };
     let slot = bank.slot();
     // The genesis block (slot 0) is made by genesis, not by a leader.
@@ -1876,7 +1899,12 @@ fn check_mldsa_slot_signature(
             let shreds = blockstore
                 .get_data_shreds_for_slot(slot, 0)
                 .map_err(BlockstoreProcessorError::FailedToLoadEntries)?;
-            match signed_slot_root_of_stored(&shreds) {
+            let signed_root = if per_fec_set {
+                signed_slot_root_of_stored(&shreds)
+            } else {
+                signed_slot_root(&shreds)
+            };
+            match signed_root {
                 Ok((shred_slot, root)) if shred_slot == slot => Some(root),
                 Ok((shred_slot, _)) => {
                     return Err(invalid(&format!("shreds of slot {shred_slot}")));
@@ -3337,6 +3365,13 @@ pub mod tests {
         /// that is not the first one's; the signature (anchored key) is over
         /// the real last entry root and the trailing set chains to it.
         BrokenMiddleLink,
+        /// R9 (independent review id3 F-1): signed by the anchored key over
+        /// the right root, but data shred 1 is the one of another version
+        /// of the block (same entry bytes in that shred, another merkle
+        /// root), stored by a trusted insert, which skips the blockstore's
+        /// one-root-per-FEC-set check. The per-FEC-set walk would accept
+        /// the slot; start-up replay walks every shred and refuses it.
+        TrustedMixedSet,
     }
 
     /// X1: replay (startup path: `confirm_full_slot`) of slot 1 led by a
@@ -3475,7 +3510,50 @@ pub mod tests {
             .map(|s| s.index() + 1)
             .max()
             .unwrap();
-        blockstore.insert_shreds(shreds, None, false).unwrap();
+        if end == X1SlotEnd::TrustedMixedSet {
+            use crate::shred::{
+                mldsa_slot_root::{SlotRootError, signed_slot_root, signed_slot_root_of_stored},
+                wire,
+            };
+            // Another version: only the last tick differs, so its data
+            // shred 1 holds the same entry bytes under another root.
+            let mut other_entries = entries.clone();
+            other_entries.last_mut().unwrap().hash = Hash::new_unique();
+            let (other_data, _) = shredder.entries_to_merkle_shreds_for_tests(
+                &leader,
+                &other_entries,
+                false,
+                chained,
+                0,
+                0,
+                &cache,
+                &mut ProcessShredsStats::default(),
+            );
+            let other1 = other_data.into_iter().find(|s| s.index() == 1).unwrap();
+            let x1 = shreds
+                .iter()
+                .find(|s| s.is_data() && s.index() == 1)
+                .unwrap();
+            assert_ne!(other1.merkle_root().unwrap(), x1.merkle_root().unwrap());
+            assert_eq!(
+                wire::get_data(other1.payload().as_ref()).unwrap(),
+                wire::get_data(x1.payload().as_ref()).unwrap()
+            );
+            let without_x1: Vec<_> = shreds
+                .into_iter()
+                .filter(|s| !(s.is_data() && s.index() == 1))
+                .collect();
+            blockstore.insert_shreds(without_x1, None, false).unwrap();
+            blockstore.insert_shreds(vec![other1], None, true).unwrap();
+            let stored = blockstore.get_data_shreds_for_slot(slot, 0).unwrap();
+            assert_eq!(signed_slot_root_of_stored(&stored), Ok((slot, root)));
+            assert_eq!(
+                signed_slot_root(&stored),
+                Err(SlotRootError::InconsistentFecSet(0))
+            );
+        } else {
+            blockstore.insert_shreds(shreds, None, false).unwrap();
+        }
         assert!(blockstore.is_full(slot));
         if signed {
             // Per-range readers (CompletedDataSetsService) get no entries
@@ -3517,6 +3595,8 @@ pub mod tests {
     #[test_case(true, true, X1SlotEnd::BrokenMiddleLink, false; "on_anchored_broken_middle_link")]
     #[test_case(true, false, X1SlotEnd::ReusedRecordOtherBlock, false; "on_unanchored_reused_record")]
     #[test_case(true, false, X1SlotEnd::BrokenMiddleLink, false; "on_unanchored_broken_middle_link")]
+    #[test_case(true, true, X1SlotEnd::TrustedMixedSet, false; "on_anchored_trusted_mixed_set")]
+    #[test_case(true, false, X1SlotEnd::TrustedMixedSet, false; "on_unanchored_trusted_mixed_set")]
     #[test_case(false, true, X1SlotEnd::Unsigned, true; "off_anchored_unsigned")]
     #[test_case(false, true, X1SlotEnd::Signed, false; "off_anchored_signed")]
     #[test_case(false, false, X1SlotEnd::Signed, false; "off_unanchored_signed")]

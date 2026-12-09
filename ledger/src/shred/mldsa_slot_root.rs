@@ -100,9 +100,10 @@ type FecSets = BTreeMap<u32, (Hash, Hash)>;
 enum SetRoots {
     /// From every shred's merkle proof; the shreds of a set must agree.
     EveryShred,
-    /// From the merkle proof of the first shred of each set, for shreds read
-    /// back from the blockstore, which already holds only one merkle root per
-    /// FEC set (see [`signed_slot_root_of_stored`]).
+    /// From the merkle proof of the first shred of each set, for shreds that
+    /// all reached the blockstore through its untrusted insert path, which
+    /// holds only one merkle root per FEC set (see
+    /// [`signed_slot_root_of_stored`]).
     FirstShredPerSet,
 }
 
@@ -191,15 +192,21 @@ pub fn signed_slot_root(shreds: &[Shred]) -> Result<(Slot, Hash), SlotRootError>
 }
 
 /// [`signed_slot_root`] for a slot's data shreds as read back from the
-/// blockstore (replay): one merkle proof per FEC set instead of one per
-/// shred. Same result, because the blockstore stores a data shred only if
-/// its merkle root (recomputed from its own proof at insertion) is the root
-/// already recorded for its FEC set (`check_merkle_root_consistency`;
-/// conflicting shreds are refused and reported as a duplicate block). Every
-/// stored data shred of a set therefore carries the same, proven root, and
-/// one proof per set gives it. The chained roots and flags are still read
-/// from every shred. Measured on a full-size block (32,096 data shreds):
-/// the per-shred walk took 43-48 ms in a release build, this one 4-7 ms.
+/// blockstore by live replay: one merkle proof per FEC set instead of one
+/// per shred. Same result **only if every data shred of the slot was
+/// inserted through the untrusted path** (turbine, repair, erasure
+/// recovery), which stores a data shred only if its merkle root
+/// (recomputed from its own proof at insertion) is the root already
+/// recorded for its FEC set (`check_merkle_root_consistency`; conflicting
+/// shreds are refused and reported as a duplicate block). Every stored data
+/// shred of a set then carries the same, proven root, and one proof per set
+/// gives it. Trusted inserts (the leader's own broadcast) skip that check,
+/// and this walk does not see a set with mixed roots: callers use it only
+/// for slots the node did not lead (`ConfirmationProgress::
+/// mldsa_slot_root_per_fec_set`) and [`signed_slot_root`] otherwise. The
+/// chained roots and flags are still read from every shred. Measured on a
+/// full-size block (32,096 data shreds): the per-shred walk took 43-48 ms in
+/// a release build, this one 4-7 ms.
 pub fn signed_slot_root_of_stored(shreds: &[Shred]) -> Result<(Slot, Hash), SlotRootError> {
     signed_root(shreds, SetRoots::FirstShredPerSet)
 }
@@ -1193,6 +1200,196 @@ mod tests {
         let stored = blockstore.get_data_shreds_for_slot(slot, 0).unwrap();
         assert_eq!(stored, x);
         assert_eq!(signed_slot_root_of_stored(&stored), Ok((slot, root)));
+    }
+
+    /// The other ways a data shred of another version of the block could
+    /// reach a FEC set the blockstore already holds, on the untrusted path
+    /// (turbine, repair, erasure recovery): the set's first shred is a
+    /// coding shred, both versions in one batch, the other version first,
+    /// and coding shreds of the other version arriving to recover from. In
+    /// every case the stored data shreds of a set carry one root. The
+    /// trusted path (the leader's own broadcast) does not check, so a mixed
+    /// set is possible there; the per-shred walk refuses it and the per-set
+    /// walk does not see it, which is why replay uses the per-set walk only
+    /// for slots the node did not lead (`ConfirmationProgress::
+    /// mldsa_slot_root_per_fec_set`).
+    #[test]
+    fn blockstore_one_merkle_root_per_fec_set_every_untrusted_path() {
+        use {
+            crate::{blockstore::Blockstore, shred::filter::ShredRecoveryContext},
+            solana_runtime::bank::Bank,
+            solana_streamer::evicting_sender::EvictingSender,
+            std::{borrow::Cow, sync::Arc},
+        };
+        let (leader, key, _) = setup(Level::MlDsa44);
+        let slot = 11;
+        let (x, root) = make_chain(&leader, &key, slot, &[ticks(4, 7)], None);
+        let (y, _) = make_chain(&leader, &key, slot, &[ticks(4, 8)], None);
+        let data = |shreds: &[Shred]| -> Vec<Shred> {
+            shreds.iter().filter(|s| s.is_data()).cloned().collect()
+        };
+        let code_of_set_0 = |shreds: &[Shred]| -> Vec<Shred> {
+            shreds
+                .iter()
+                .filter(|s| s.is_code() && s.fec_set_index() == 0)
+                .cloned()
+                .collect()
+        };
+        let x_data = data(&x);
+        let x_shred = |index: u32| x_data.iter().find(|s| s.index() == index).unwrap().clone();
+        let y1 = data(&y).into_iter().find(|s| s.index() == 1).unwrap();
+        assert_eq!(y1.fec_set_index(), 0);
+        assert_ne!(y1.merkle_root().unwrap(), root_of_set_0(&x));
+        let open = || {
+            let ledger_path = crate::get_tmp_ledger_path_auto_delete!();
+            let blockstore = Blockstore::open(ledger_path.path()).unwrap();
+            (ledger_path, blockstore)
+        };
+        // The stored data shreds of each set carry one root.
+        let one_root_per_set = |blockstore: &Blockstore| {
+            let stored = blockstore.get_data_shreds_for_slot(slot, 0).unwrap();
+            let mut roots = BTreeMap::new();
+            for shred in &stored {
+                let root = shred.merkle_root().unwrap();
+                assert_eq!(*roots.entry(shred.fec_set_index()).or_insert(root), root);
+            }
+            stored
+        };
+        let recovery_context = || {
+            let genesis_config = crate::genesis_utils::create_genesis_config(2).genesis_config;
+            let (sender, _) = EvictingSender::new_bounded(1_000);
+            ShredRecoveryContext::new(
+                ReedSolomonCache::default(),
+                sender,
+                Arc::new(Bank::new_for_tests(&genesis_config)),
+                42, // the shred version of `make_chain`
+            )
+        };
+        let insert_with_recovery = |blockstore: &Blockstore, shreds: Vec<Shred>| {
+            blockstore
+                .insert_shreds_handle_duplicate(
+                    shreds
+                        .into_iter()
+                        .map(|shred| (Cow::Owned(shred), false))
+                        .collect::<Vec<_>>(),
+                    None,
+                    false, // is_trusted
+                    &mut recovery_context(),
+                    &|_| {},
+                    &mut Default::default(),
+                )
+                .unwrap();
+        };
+
+        // (a) The first shred received of set 0 is a coding shred of X.
+        {
+            let (_path, blockstore) = open();
+            let c0 = code_of_set_0(&x).swap_remove(0);
+            blockstore.insert_shreds(vec![c0], None, false).unwrap();
+            blockstore
+                .insert_shreds(vec![y1.clone()], None, false)
+                .unwrap();
+            assert!(blockstore.get_data_shred(slot, 1).unwrap().is_none());
+        }
+        // (b) One batch: X's shred 0, then Y's shred 1.
+        {
+            let (_path, blockstore) = open();
+            blockstore
+                .insert_shreds(vec![x_shred(0), y1.clone()], None, false)
+                .unwrap();
+            assert!(blockstore.get_data_shred(slot, 0).unwrap().is_some());
+            assert!(blockstore.get_data_shred(slot, 1).unwrap().is_none());
+        }
+        // (c) Y's shred first: X's shreds of that set are the ones refused;
+        // the slot is not full and the per-set walk does not give X's root.
+        {
+            let (_path, blockstore) = open();
+            blockstore
+                .insert_shreds(vec![y1.clone()], None, false)
+                .unwrap();
+            blockstore
+                .insert_shreds(x_data.clone(), None, false)
+                .unwrap();
+            let stored = one_root_per_set(&blockstore);
+            assert!(!blockstore.is_full(slot));
+            assert_ne!(signed_slot_root_of_stored(&stored), Ok((slot, root)));
+        }
+        // (d) Erasure recovery: X's data shreds 1..=4 are missing. Y's
+        // coding shreds of set 0 are refused, so nothing of Y is recovered;
+        // X's coding shreds then recover X's missing shreds, which pass the
+        // same check, and the full slot has X's root by both walks.
+        {
+            let (_path, blockstore) = open();
+            let partial: Vec<_> = x_data
+                .iter()
+                .filter(|s| !(1..=4).contains(&s.index()))
+                .cloned()
+                .collect();
+            blockstore.insert_shreds(partial, None, false).unwrap();
+            insert_with_recovery(&blockstore, code_of_set_0(&y));
+            for index in 1..=4 {
+                assert!(blockstore.get_data_shred(slot, index).unwrap().is_none());
+            }
+            assert!(
+                blockstore
+                    .get_coding_shreds_for_slot(slot, 0)
+                    .unwrap()
+                    .is_empty()
+            );
+            insert_with_recovery(&blockstore, code_of_set_0(&x));
+            assert!(blockstore.is_full(slot));
+            let stored = one_root_per_set(&blockstore);
+            assert_eq!(stored, x_data);
+            assert_eq!(signed_slot_root(&stored), Ok((slot, root)));
+            assert_eq!(signed_slot_root_of_stored(&stored), Ok((slot, root)));
+        }
+        // (d') Y's data shred first, then X's coding shreds: refused, X's
+        // missing shreds are not recovered into Y's set.
+        {
+            let (_path, blockstore) = open();
+            blockstore
+                .insert_shreds(vec![y1.clone()], None, false)
+                .unwrap();
+            insert_with_recovery(&blockstore, code_of_set_0(&x));
+            one_root_per_set(&blockstore);
+            assert!(blockstore.get_data_shred(slot, 0).unwrap().is_none());
+        }
+        // (e) Trusted insert (the leader's own broadcast) does not check: a
+        // mixed set is stored. The per-shred walk refuses it; the per-set
+        // walk returns X's root (the first stored shred is X's).
+        {
+            let (_path, blockstore) = open();
+            blockstore
+                .insert_shreds(
+                    x_data
+                        .iter()
+                        .filter(|s| s.index() != 1)
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                    None,
+                    false,
+                )
+                .unwrap();
+            blockstore
+                .insert_shreds(vec![y1.clone()], None, true)
+                .unwrap();
+            assert!(blockstore.is_full(slot));
+            let stored = blockstore.get_data_shreds_for_slot(slot, 0).unwrap();
+            assert_eq!(
+                signed_slot_root(&stored),
+                Err(SlotRootError::InconsistentFecSet(0))
+            );
+            assert_eq!(signed_slot_root_of_stored(&stored), Ok((slot, root)));
+        }
+    }
+
+    fn root_of_set_0(shreds: &[Shred]) -> Hash {
+        shreds
+            .iter()
+            .find(|s| s.fec_set_index() == 0)
+            .unwrap()
+            .merkle_root()
+            .unwrap()
     }
 
     /// Entries of about `data_shreds` merkle data shreds (64 copies of a

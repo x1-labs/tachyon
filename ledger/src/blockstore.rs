@@ -2641,6 +2641,15 @@ impl Blockstore {
             }
         }
 
+        // X1: replay's ML-DSA slot signature check relies on the merkle root
+        // consistency check below: for untrusted inserts (turbine, repair,
+        // erasure recovery) the stored data shreds of a FEC set all carry
+        // one merkle root, so live replay recomputes one proof per FEC set
+        // (`shred::mldsa_slot_root::signed_slot_root_of_stored`). Trusted
+        // inserts (the leader's own broadcast) skip it; replay walks every
+        // shred for those slots and at start-up. Keep both in step if this
+        // check changes (test `blockstore_one_merkle_root_per_fec_set_every_
+        // untrusted_path`).
         if !is_trusted {
             if Self::is_data_shred_present(&shred, slot_meta, index_meta.data()) {
                 duplicate_shreds.push(PossibleDuplicateShred::Exists(shred.into_owned()));
@@ -2848,6 +2857,12 @@ impl Blockstore {
                 .get_shred_from_just_inserted_or_db(just_inserted_shreds, shred_id, location)
                 .map(Cow::into_owned)
             else {
+                // X1: this lets a shred with another root into the FEC set.
+                // Replay's ML-DSA slot signature check takes one merkle proof
+                // per FEC set in live replay and depends on this not
+                // happening for a slot it replays: cleanup only reaches
+                // slots at or below the root, which live replay never
+                // replays; start-up replay walks every shred.
                 error!(
                     "Shred {shred_id:?} indicated by merkle root meta {merkle_root_meta:?} is \
                      missing from blockstore. This should only happen in extreme cases where \
