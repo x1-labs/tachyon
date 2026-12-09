@@ -130,13 +130,24 @@ impl ForkProgress {
             })
             .unwrap_or((false, 0, HashSet::new(), false, 0));
 
+        let mut replay_progress =
+            ConfirmationProgress::new_with_async_verification(last_entry, async_verification);
+        // X1: a slot this node leads holds shreds of its own broadcast, which
+        // the blockstore inserts as trusted (no one-root-per-FEC-set check);
+        // if it is ever replayed from the blockstore, the ML-DSA slot
+        // signature check walks every shred. Other slots' shreds arrive
+        // through the untrusted insert path, except a slot this node led
+        // under another identity before a restart, or a copied ledger. Those
+        // stay sound by two more blockstore / PoH rules: a trusted insert also
+        // records the FEC set's merkle root meta, so later untrusted shreds
+        // of the set are checked against it, and a leader never starts a slot
+        // that already has shreds (`PohRecorder`, `has_existing_shreds_for_slot`).
+        replay_progress.mldsa_slot_root_per_fec_set = !is_leader_slot;
         Self {
             is_dead: false,
             fork_stats: ForkStats::default(),
             replay_stats: Arc::new(RwLock::new(ReplaySlotStats::default())),
-            replay_progress: Arc::new(RwLock::new(
-                ConfirmationProgress::new_with_async_verification(last_entry, async_verification),
-            )),
+            replay_progress: Arc::new(RwLock::new(replay_progress)),
             num_blocks_on_fork,
             num_dropped_blocks_on_fork,
             propagated_stats: PropagatedStats {
@@ -515,6 +526,35 @@ mod test {
         assert_eq!(
             stats.propagated_validators_stake,
             2 * staked_vote_accounts as u64
+        );
+    }
+
+    /// X1 (third independent review, F-1): replay's ML-DSA check takes one
+    /// merkle proof per FEC set only for slots this node did not lead; its
+    /// own leader slots hold trusted inserts and walk every shred.
+    #[test]
+    fn test_mldsa_slot_root_per_fec_set_only_for_other_leaders() {
+        let other_leader = ForkProgress::new(Hash::default(), None, None, 0, 0, None);
+        assert!(
+            other_leader
+                .replay_progress
+                .read()
+                .unwrap()
+                .mldsa_slot_root_per_fec_set
+        );
+        let own = ForkProgress::new(
+            Hash::default(),
+            None,
+            Some(ValidatorStakeInfo::new(Pubkey::default(), 1, 1)),
+            0,
+            0,
+            None,
+        );
+        assert!(
+            !own.replay_progress
+                .read()
+                .unwrap()
+                .mldsa_slot_root_per_fec_set
         );
     }
 

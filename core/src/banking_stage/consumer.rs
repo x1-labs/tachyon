@@ -514,7 +514,7 @@ impl Consumer {
     /// Reject a transaction that is riding the vote fee exemption while not being a
     /// genuine vote submission (Vote, VoteSwitch, TowerSync, ...).
     ///
-    /// A transaction is only rejected when it would be charged a zero fee *because*
+    /// A transaction is only rejected when its compute-unit fee is waived *because*
     /// it qualifies for the vote exemption (`is_vote_fee_exempt`) yet contains a
     /// non-submission vote-program instruction (Withdraw, Authorize,
     /// UpdateCommission, InitializeAccount, ...). If the transaction instead pays a
@@ -605,8 +605,11 @@ impl Consumer {
     /// on votes reaching this lane.
     ///
     /// The predicate is [`solana_fee::is_vote_fee_exempt`] — the same check the
-    /// fee calculator uses to zero a vote's fee, so this matches exactly the
-    /// transactions that pay no fee, and nothing else. Vote-program
+    /// fee calculator uses to waive a vote's compute-unit and prioritization
+    /// fee, so this matches exactly the transactions riding the vote fee
+    /// exemption, and nothing else. (Such a transaction pays no fee unless it is
+    /// a v1 transaction over 4096 bytes, which pays the `enable_tx_v1_8k` size
+    /// surcharge; it is still exempt and still filtered here.) Vote-program
     /// administration (`Withdraw`, `Authorize`, `UpdateCommission`, …) pays a
     /// normal fee and is unaffected.
     ///
@@ -640,10 +643,11 @@ impl Consumer {
     ) -> Result<(), TransactionError> {
         let fee_payer = transaction.fee_payer();
         let transaction_configuration = transaction.transaction_configuration(&bank.feature_set)?;
-        let fee = solana_fee::calculate_fee(
+        let fee = solana_fee::calculate_fee_with_compute_unit_limit(
             transaction,
             bank.fee_structure().lamports_per_signature,
             transaction_configuration.priority_fee_lamports,
+            Some(transaction_configuration.compute_unit_limit),
             FeeFeatures::from(bank.feature_set.as_ref()),
         );
         let (mut fee_payer_account, _slot) = bank
@@ -768,6 +772,12 @@ mod tests {
             validate_fee_vote_transaction_instructions: true,
             enforce_minimum_transaction_fee: false,
             require_vote_submission_for_fee_exemption: false,
+            enable_mldsa_accounts: false,
+            enable_mldsa_fee_model: false,
+            enable_mldsa_precompile: false,
+            enable_mldsa_87: false,
+            enable_tx_v1_8k: false,
+            enable_x1_tx_v1_fees: false,
         };
         // Opcode gate active: only genuine submissions are fee-exempt; everything
         // else pays a normal fee.
@@ -923,7 +933,7 @@ mod tests {
     fn test_reject_vote_fee_exempt() {
         // The non-vote-lane filter drops EVERY fee-exempt vote — even a genuine,
         // fully-staked submission — because genuine votes belong on the
-        // vote-buffer lane. It rejects exactly the set that pays no fee, and
+        // vote-buffer lane. It rejects exactly the vote-fee-exempt set, and
         // leaves fee-paying vote-program administration alone.
         use {
             solana_vote::vote_transaction,
@@ -936,6 +946,12 @@ mod tests {
             validate_fee_vote_transaction_instructions: true,
             enforce_minimum_transaction_fee: true,
             require_vote_submission_for_fee_exemption: true,
+            enable_mldsa_accounts: false,
+            enable_mldsa_fee_model: false,
+            enable_mldsa_precompile: false,
+            enable_mldsa_87: false,
+            enable_tx_v1_8k: false,
+            enable_x1_tx_v1_fees: false,
         };
         // Legacy: submission-opcode gate inactive, so any single vote-program
         // instruction (including Withdraw) rides the exemption.
@@ -1865,6 +1881,105 @@ mod tests {
                 vec![RetryableIndex::new(1, true)]
             );
         }
+    }
+
+    /// X1 native ML-DSA accounts: an original and a re-signed copy (same
+    /// signing payload, new randomized ML-DSA signature, different message
+    /// hash) in ONE banking batch. Only the first executes and is recorded;
+    /// the copy is `AlreadyProcessed` (not retryable), the same outcome replay
+    /// computes when it runs the two one at a time. Otherwise the leader would
+    /// record both and every replaying validator would mark its block dead.
+    #[test_case(44; "mldsa_44")]
+    #[test_case(87; "mldsa_87")]
+    fn test_bank_process_and_record_transactions_mldsa_resigned_copy(level: u8) {
+        use {
+            agave_feature_set as feature_set,
+            solana_account::ReadableAccount,
+            solana_runtime::genesis_utils::activate_feature,
+            solana_transaction::TransactionVerificationMode,
+            x1_mldsa_account::builder::{MlDsaAccountKeypair, resign_hedged, transfer},
+        };
+        agave_logger::setup();
+        let key = MlDsaAccountKeypair::from_seed_with_parameter_set(level, &[33u8; 32]).unwrap();
+        let destination = Pubkey::new_unique();
+        let GenesisConfigInfo {
+            mut genesis_config, ..
+        } = create_genesis_config_with_leader(
+            10_000,
+            &Pubkey::new_unique(),
+            bootstrap_validator_stake_lamports(),
+        );
+        for gate in [
+            feature_set::enable_tx_v1::id(),
+            feature_set::enable_tx_v1_8k::id(),
+            feature_set::enable_x1_tx_v1_fees::id(),
+            feature_set::enable_mldsa_accounts::id(),
+            feature_set::enable_mldsa_87::id(),
+        ] {
+            activate_feature(&mut genesis_config, gate);
+        }
+        genesis_config.accounts.insert(
+            key.address(),
+            solana_account::Account::new(10_000_000, 0, &system_program::id()),
+        );
+        let bank = Bank::new_for_tests(&genesis_config);
+        assert!(bank.mldsa_account_features().enable_mldsa_accounts);
+        let (bank, _bank_forks) = bank.wrap_with_bank_forks_for_tests();
+        let (record_sender, mut record_receiver) = record_channels(false);
+        let recorder = TransactionRecorder::new(record_sender);
+        record_receiver.restart(bank.bank_id());
+        let (replay_vote_sender, _replay_vote_receiver) = unbounded();
+        let consumer = Consumer::new(
+            Committer::new(None, replay_vote_sender, None),
+            recorder,
+            None,
+        );
+
+        let tx = transfer(&key, &destination, 1_000, bank.last_blockhash()).unwrap();
+        let resigned = resign_hedged(&tx, &key, [9u8; 32]);
+        assert_ne!(resigned.message.hash(), tx.message.hash());
+        let transactions: Vec<_> = [tx, resigned]
+            .into_iter()
+            .map(|t| {
+                bank.verify_transaction(t, TransactionVerificationMode::FullVerification)
+                    .unwrap()
+            })
+            .collect();
+
+        let output = consumer.process_and_record_transactions(&bank, &transactions);
+        let ExecuteAndCommitTransactionsOutput {
+            transaction_counts,
+            retryable_transaction_indexes,
+            commit_transactions_result,
+            ..
+        } = output.execute_and_commit_transactions_output;
+        assert_eq!(
+            transaction_counts,
+            LeaderProcessedTransactionCounts {
+                attempted_processing_count: 2,
+                processed_count: 1,
+                processed_with_successful_result_count: 1,
+            }
+        );
+        assert_eq!(retryable_transaction_indexes, Vec::<RetryableIndex>::new());
+        assert_eq!(
+            commit_transactions_result.unwrap()[1],
+            CommitTransactionDetails::NotCommitted(TransactionError::AlreadyProcessed)
+        );
+        assert_eq!(
+            bank.get_account(&destination).map(|a| a.lamports()),
+            Some(1_000)
+        );
+
+        // Only the first copy is in the recorded entry.
+        record_receiver.shutdown();
+        let record = record_receiver.drain().next().unwrap();
+        assert_eq!(record.transaction_batches.len(), 1);
+        assert_eq!(record.transaction_batches[0].len(), 1);
+        assert_eq!(
+            record.transaction_batches[0][0].signatures[0],
+            *transactions[0].signature()
+        );
     }
 
     #[test]

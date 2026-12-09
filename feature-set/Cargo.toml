@@ -29,5 +29,9 @@ solana-pubkey = { workspace = true, default-features = false }
 solana-sha256-hasher = { workspace = true, features = ["sha2"] }
 solana-svm-feature-set = { workspace = true }
 
+[dev-dependencies]
+solana-message = { workspace = true }
+solana-packet = { workspace = true }
+
 [lints]
 workspace = true

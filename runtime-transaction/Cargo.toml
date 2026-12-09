@@ -36,12 +36,15 @@ solana-message = { workspace = true, features = ["blake3", "wincode"] }
 solana-program-entrypoint = { workspace = true }
 solana-pubkey = { workspace = true }
 solana-sdk-ids = { workspace = true }
+solana-sha256-hasher = { workspace = true, features = ["sha2"] }
 solana-signature = { workspace = true }
 solana-svm-transaction = { workspace = true }
 solana-transaction = { workspace = true, features = ["wincode"] }
 solana-transaction-context = { workspace = true }
 solana-transaction-error = { workspace = true }
 wincode = { workspace = true }
+x1-mldsa-account = { workspace = true }
+x1-mldsa-program = { workspace = true }
 
 [dev-dependencies]
 agave-feature-set = { workspace = true }
@@ -59,6 +62,7 @@ solana-system-interface = { workspace = true, features = ["wincode"] }
 solana-system-transaction = { workspace = true }
 solana-transaction = { workspace = true, features = ["blake3"] }
 test-case = { workspace = true }
+x1-mldsa-account = { workspace = true, features = ["builder"] }
 
 [[bench]]
 name = "get_signature_details"

@@ -87,9 +87,28 @@ pub struct FeatureSnapshot {
     pub enable_sha512_syscall: bool,
     pub relax_post_exec_min_balance_check: bool,
     pub enable_tx_v1: bool,
+    pub enable_tx_v1_8k: bool,
     pub define_ltds_fee_only_semantics: bool,
     pub validate_chained_block_id_2: bool,
     pub loaderv3_programdata_size_floor: bool,
+    pub enable_x1_tx_v1_fees: bool,
+    pub enable_mldsa_verify_syscall: bool,
+    pub enable_mldsa_87: bool,
+    pub enable_mldsa_identity_anchor: bool,
+}
+
+impl FeatureSnapshot {
+    /// X1: whether v1 (SIMD-0385) transactions are accepted at all: only with
+    /// both `enable_tx_v1` and `enable_x1_tx_v1_fees` active. Without the X1
+    /// v1 fee rules a v1 message would be priced from its compute-budget
+    /// instructions while it executes with its `TransactionConfig` limit
+    /// (underpriced), so the fee-gate ordering is enforced here rather than
+    /// only in the activation docs. Every v1 acceptance check (bank
+    /// `verify_transaction`, `check_transactions`, sigverify, RPC) uses this;
+    /// the v1 block byte budget follows `enable_tx_v1` alone.
+    pub fn accepts_tx_v1(&self) -> bool {
+        self.enable_tx_v1 && self.enable_x1_tx_v1_fees
+    }
 }
 
 impl From<&AHashMap<Pubkey, u64>> for FeatureSnapshot {
@@ -205,9 +224,14 @@ impl From<&AHashMap<Pubkey, u64>> for FeatureSnapshot {
             enable_sha512_syscall: is_active(&enable_sha512_syscall::ID),
             relax_post_exec_min_balance_check: is_active(&relax_post_exec_min_balance_check::ID),
             enable_tx_v1: is_active(&enable_tx_v1::ID),
+            enable_tx_v1_8k: is_active(&enable_tx_v1_8k::ID),
             define_ltds_fee_only_semantics: is_active(&define_ltds_fee_only_semantics::ID),
             validate_chained_block_id_2: is_active(&validate_chained_block_id_2::ID),
             loaderv3_programdata_size_floor: is_active(&loaderv3_programdata_size_floor::ID),
+            enable_x1_tx_v1_fees: is_active(&enable_x1_tx_v1_fees::ID),
+            enable_mldsa_verify_syscall: is_active(&enable_mldsa_verify_syscall::ID),
+            enable_mldsa_87: is_active(&enable_mldsa_87::ID),
+            enable_mldsa_identity_anchor: is_active(&enable_mldsa_identity_anchor::ID),
         }
     }
 }
@@ -375,6 +399,9 @@ impl FeatureSet {
             relax_post_exec_min_balance_check: snapshot.relax_post_exec_min_balance_check,
             define_ltds_fee_only_semantics: snapshot.define_ltds_fee_only_semantics,
             loaderv3_programdata_size_floor: snapshot.loaderv3_programdata_size_floor,
+            enable_mldsa_verify_syscall: snapshot.enable_mldsa_verify_syscall,
+            enable_mldsa_87: snapshot.enable_mldsa_87,
+            enable_mldsa_identity_anchor: snapshot.enable_mldsa_identity_anchor,
         }
     }
 }
@@ -1697,10 +1724,65 @@ pub mod relax_post_exec_min_balance_check {
     // solana DEJmsCntuYqbXtL5z5TxbaxJXFUJAFjf7TqWSF7YWjQg
 }
 
+/// SIMD-0385 transaction v1. X1: v1 transactions are accepted only while
+/// `enable_x1_tx_v1_fees` is active as well ([`FeatureSnapshot::accepts_tx_v1`]),
+/// and this gate also turns on the v1 block byte budget
+/// (`MAX_BLOCK_TX_BYTES`, see `solana_cost_model::block_cost_limits`).
 pub mod enable_tx_v1 {
     solana_pubkey::declare_id!("4uvXM3get2DpA9KpNCXuLWvE5GAu87YYdR12mwQMQYHv");
     // solana txv1hPU76QFBVeq3942jJ65e9Em2xbdbCJrzX8sM4U4
 }
+
+/// X1: raise the maximum serialized size of a v1 (SIMD-0385) transaction from
+/// `solana_message::v1::MAX_TRANSACTION_SIZE` (4096 bytes) to
+/// [`enable_tx_v1_8k::MAX_TRANSACTION_SIZE`] (8192 bytes). Legacy and v0
+/// transactions keep `PACKET_DATA_SIZE` (1232 bytes). Only meaningful while
+/// `enable_tx_v1` is active as well.
+///
+/// Feature key held by the X1 dev team (keypair kept off-repo). This is dev
+/// code: the team may rotate the key before a public release.
+pub mod enable_tx_v1_8k {
+    solana_pubkey::declare_id!("AXdmPqqvmpXcrnNkeXChQR25v27ntCdPqb8Cr8HuHSXf");
+
+    /// Maximum serialized size of a v1 transaction once this feature is active.
+    ///
+    /// This is also the size every network-facing buffer on the transaction
+    /// path (TPU QUIC streams, RPC decode) is sized for unconditionally, since
+    /// those layers cannot see the feature set; acceptance of anything above
+    /// `solana_message::v1::MAX_TRANSACTION_SIZE` is gated by this feature in
+    /// sigverify, banking, the bank and RPC (see [`super::max_transaction_size`]).
+    pub const MAX_TRANSACTION_SIZE: usize = 8192;
+}
+
+/// Maximum serialized size of a transaction of the given kind.
+///
+/// * legacy / v0: `PACKET_DATA_SIZE` (1232 bytes)
+/// * v1 with `enable_tx_v1_8k` inactive: 4096 bytes
+///   (`solana_message::v1::MAX_TRANSACTION_SIZE`)
+/// * v1 with `enable_tx_v1_8k` active: [`enable_tx_v1_8k::MAX_TRANSACTION_SIZE`]
+///   (8192 bytes)
+///
+/// Whether v1 is accepted at all ([`FeatureSnapshot::accepts_tx_v1`]) is
+/// checked separately by the callers; this only answers the size question.
+pub const fn max_transaction_size(is_v1: bool, enable_tx_v1_8k: bool) -> usize {
+    if !is_v1 {
+        LEGACY_MAX_TRANSACTION_SIZE
+    } else if enable_tx_v1_8k {
+        enable_tx_v1_8k::MAX_TRANSACTION_SIZE
+    } else {
+        V1_DEFAULT_MAX_TRANSACTION_SIZE
+    }
+}
+
+/// `solana_packet::PACKET_DATA_SIZE`: the size cap of legacy and v0
+/// transactions (checked against the SDK constant in the tests below).
+pub const LEGACY_MAX_TRANSACTION_SIZE: usize = 1232;
+
+/// `solana_message::v1::MAX_TRANSACTION_SIZE`: the v1 size cap while
+/// `enable_tx_v1_8k` is inactive (checked against the SDK constant in the
+/// tests below). v1 bytes above this size are subject to the size fee
+/// surcharge in `solana_fee` once `enable_tx_v1_8k` is active.
+pub const V1_DEFAULT_MAX_TRANSACTION_SIZE: usize = 4096;
 
 pub mod define_ltds_fee_only_semantics {
     solana_pubkey::declare_id!("4SXsTS1DG3tLHjvNnXeyFBaHmczku6yHT1HD5R9Gc5r8");
@@ -1731,6 +1813,145 @@ pub mod committed_update {
     pub mod reveal {
         solana_pubkey::declare_id!("mJMyHF1UK5vwi2oXq5Ag8VMDMnJgoFDP4KcYvURpHMy");
     }
+}
+
+pub mod enable_x1_tx_v1_fees {
+    //! X1: price v1 (SIMD-0385) messages under the X1 v1 fee rules
+    //! (`solana_fee::FeeFeatures::v1_fee_rules`): the configured
+    //! `TransactionConfig` compute-unit limit replaces the assumed 200,000 CU
+    //! per non-builtin instruction, compute-budget instructions inside a v1
+    //! message are ignored, and the minimum base fee applies. v1
+    //! transactions are rejected (`UnsupportedVersion`) unless this gate is
+    //! active together with `enable_tx_v1` (`FeatureSnapshot::accepts_tx_v1`),
+    //! so the order of the two activations cannot leave v1 underpriced; see
+    //! `docs/mldsa/rollout.md`.
+    //!
+    //! Feature key held by the X1 dev team (keypair kept off-repo).
+    solana_pubkey::declare_id!("8oRe69f7enbEmxG4ZsKE2gSPTAK88sH7QryPARjSQQLZ");
+}
+
+pub mod enable_mldsa_precompile {
+    //! X1: enable the ML-DSA (FIPS 204) signature verification precompile
+    //! (`MLDSASigVerify11111111111111111111111111111`, see `x1-mldsa-program`).
+    //!
+    //! The precompile is v1-only: a legacy or v0 transaction with an
+    //! instruction to it is rejected (`UnsupportedVersion`, no fee). The cost
+    //! model charges `MLDSA_VERIFY_COST` per ML-DSA signature (at most 8 per
+    //! instruction) once this is active, v1 messages are priced under the v1
+    //! fee rules (`solana_fee`, `FeeFeatures::v1_fee_rules`), and the
+    //! precompile refuses the reserved `x1-mldsa-account-v1` context. See
+    //! `docs/mldsa/rollout.md`.
+    //!
+    //! Feature key held by the X1 dev team (keypair kept off-repo).
+    solana_pubkey::declare_id!("5TBRDATkPMEhjpmD3RLsbnCwkKtFmg5Z4rFzktoZNXSP");
+}
+
+pub mod enable_mldsa_accounts {
+    //! X1 (prototype): native ML-DSA accounts (ML-DSA-44; ML-DSA-87 with
+    //! `enable_mldsa_87`). A v1 transaction signer may be an ML-DSA address
+    //! (off the Ed25519 curve: first
+    //! `sha256("x1-mldsa-account-v2" || level || pubkey || [bump])`, bump
+    //! 255..0, that is not a curve point) authorized by an ML-DSA signature
+    //! carried in an auth instruction (exactly one ML-DSA signer per
+    //! transaction) to `MLDSAAccountAuth111111111111111111111111111` (see
+    //! `x1-mldsa-account`). A processed transaction is also keyed on its
+    //! signing payload in the status cache, so a re-signed copy is
+    //! `AlreadyProcessed`.
+    //!
+    //! Feature key held by the X1 dev team (keypair kept off-repo).
+    solana_pubkey::declare_id!("J8YeiSAMewRp3RNK6wZhct8TrXZZFaRdMTEDsjdSJBUh");
+}
+
+pub mod enable_mldsa_fee_model {
+    //! X1: price ML-DSA precompile transactions by what they consume. The
+    //! ML-DSA precompile (once `enable_mldsa_precompile` is active) is charged
+    //! as a builtin at `MLDSA_VERIFY_COST` CU per signature (at most 8 per
+    //! instruction) instead of the 200,000-CU non-builtin default, every
+    //! non-vote transaction pays at least the minimum base fee, and v1
+    //! messages follow the v1 fee rules (which `enable_x1_tx_v1_fees` also
+    //! switches on; see `solana_fee::FeeFeatures::v1_fee_rules`).
+    //!
+    //! Feature key held by the X1 dev team (keypair kept off-repo).
+    solana_pubkey::declare_id!("DPuiwamJ446r1iJWQ9nwnhwVWtRYnHLyLv5kuz8NBec8");
+}
+
+pub mod enable_mldsa_verify_syscall {
+    //! X1: register the `sol_mldsa_verify` syscall, which lets an on-chain
+    //! program verify an ML-DSA (FIPS 204) signature against a public key it
+    //! reads from account data (see `x1-mldsa-program::syscall`). The
+    //! reserved `x1-mldsa-account-v1` context is refused, and level 87 is
+    //! refused before any length check while `enable_mldsa_87` is inactive.
+    //!
+    //! Feature key held by the X1 dev team (keypair kept off-repo).
+    solana_pubkey::declare_id!("AHanGrTupWzUi8wgUgbWUQiwuBViBcRedgMqCsCMUiE9");
+}
+
+pub mod enable_mldsa_87 {
+    //! X1: accept ML-DSA-87 (FIPS 204, NIST category 5) everywhere ML-DSA-44
+    //! is accepted: the ML-DSA precompile (parameter set 87), the
+    //! `sol_mldsa_verify` syscall (level 87) and native ML-DSA-87 accounts
+    //! (`enable_mldsa_accounts`, scheme tag 3, address
+    //! `sha256("x1-mldsa-account-v2" || 87 || pubkey || [bump])`). An
+    //! ML-DSA-87 signature costs `x1_mldsa_program::MLDSA_87_VERIFY_COMPUTE_UNITS`
+    //! (38,400 CU) in the fee and cost models instead of 14,400. Before
+    //! activation every ML-DSA-87 object is rejected and priced as before.
+    //! ML-DSA-87 transactions are larger than 4096 bytes, so they also need
+    //! `enable_tx_v1_8k`. See `docs/mldsa/mldsa-87.md`.
+    //!
+    //! Feature key held by the X1 dev team (keypair kept off-repo). This is dev
+    //! code: the team may rotate the key before a public release.
+    solana_pubkey::declare_id!("GzxqSKRLMNGVr9CL3ZezfJBoskgeQrmoQLEMx4Na8yVB");
+}
+
+pub mod enable_mldsa_identity_binding {
+    //! X1: validators publish and accept ML-DSA identity bindings in gossip.
+    //! A validator started with `--mldsa-identity <KEYFILE>` pushes the
+    //! binding of its ML-DSA identity key (ML-DSA-87 by default, -44 as an
+    //! option) to its Ed25519 node identity as `MlDsaIdentityBindingChunk`
+    //! gossip values (the binding signed by the ML-DSA key, every chunk
+    //! signed by the node identity), and every node assembles, verifies
+    //! (AWS-LC) and caches the bindings it receives (`x1-mldsa-identity`).
+    //! Before activation nothing is produced, accepted or forwarded and
+    //! gossip is byte-identical to a node without this code. Nothing in
+    //! consensus depends on the bindings yet. See
+    //! `docs/mldsa/IDENTITY-KEYS.md`.
+    //!
+    //! Feature key held by the X1 dev team (keypair kept off-repo).
+    solana_pubkey::declare_id!("D1MQRyXT4hVcR5JVRU5cuGQMrY4t9XQ1TNySEH8QJpdz");
+}
+
+pub mod enable_mldsa_identity_anchor {
+    //! X1: the durable anchor of a validator's ML-DSA identity key in its
+    //! vote account. A new vote-program instruction
+    //! (`x1_mldsa_program::identity_anchor`) stores a commitment to the
+    //! ML-DSA identity key (SHA-256 of a domain tag, the level, the public
+    //! key, the node identity and the vote account) in the last 128 bytes of
+    //! the vote account, which VoteStateV4 serialization never reaches. It
+    //! needs the node identity as a transaction signer and an ML-DSA
+    //! signature (an ML-DSA precompile instruction in the same transaction)
+    //! by the new key (first set) or by the anchored key (rotation). Before
+    //! activation the instruction fails exactly like an unknown vote
+    //! instruction (`InvalidInstructionData`) and nothing reads or writes the
+    //! record. See `docs/mldsa/IDENTITY-KEYS.md`.
+    //!
+    //! Feature key held by the X1 dev team (keypair kept off-repo).
+    solana_pubkey::declare_id!("HpAdT1iXhao5v6XRhDAbFbTcAETmNzw7Mx64552rFpZj");
+}
+
+pub mod enable_mldsa_slot_signatures {
+    //! X1: per-slot ML-DSA signatures carried in a trailing signature FEC
+    //! set. Once active, a leader started with `--mldsa-identity` ends every
+    //! slot with one extra FEC set (after the FEC set holding the final tick)
+    //! that carries its ML-DSA signature over the merkle root of the
+    //! preceding FEC set, and replay marks a slot dead if the leader has an
+    //! identity anchor (`enable_mldsa_identity_anchor`) and the slot lacks a
+    //! valid signature by the anchored key, or if a signature is present and
+    //! invalid. Before activation no such FEC set is produced and a slot
+    //! carrying one is rejected as before (empty entry batch). See
+    //! `docs/mldsa/IDENTITY-KEYS.md`.
+    //!
+    //! Feature key held by the X1 dev team (keypair kept off-repo).
+    solana_pubkey::declare_id!("36uSbzAU1zyGFgWkkUSeoKo1QcDsfLJfyDmgSZmCBm5u");
 }
 
 pub static FEATURE_NAMES: LazyLock<AHashMap<Pubkey, &'static str>> = LazyLock::new(|| {
@@ -2788,6 +3009,10 @@ pub static FEATURE_NAMES: LazyLock<AHashMap<Pubkey, &'static str>> = LazyLock::n
         ),
         (enable_tx_v1::id(), "SIMD-0385: Transaction V1"),
         (
+            enable_tx_v1_8k::id(),
+            "X1: raise the v1 transaction size cap to 8192 bytes",
+        ),
+        (
             define_ltds_fee_only_semantics::id(),
             "SIMD-0186 Amendment: Define fee-only semantics",
         ),
@@ -2830,6 +3055,43 @@ pub static FEATURE_NAMES: LazyLock<AHashMap<Pubkey, &'static str>> = LazyLock::n
             "Apply a minimum loaded data size to loader-v3 ProgramData accounts",
         ),
         (committed_update::id(), "X1: apply a committed update"),
+        (
+            enable_x1_tx_v1_fees::id(),
+            "X1: v1 fee rules (configured CU limit, compute-budget instructions ignored, minimum \
+             fee)",
+        ),
+        (
+            enable_mldsa_precompile::id(),
+            "X1: ML-DSA (FIPS 204) signature verification precompile (v1 transactions only)",
+        ),
+        (
+            enable_mldsa_accounts::id(),
+            "X1: native ML-DSA accounts (ML-DSA signers and fee payers in v1 transactions)",
+        ),
+        (
+            enable_mldsa_fee_model::id(),
+            "X1: ML-DSA fee model (per-signature precompile cost, honor v1 CU limit)",
+        ),
+        (
+            enable_mldsa_verify_syscall::id(),
+            "X1: sol_mldsa_verify syscall (ML-DSA verify against account-held public key)",
+        ),
+        (
+            enable_mldsa_87::id(),
+            "X1: ML-DSA-87 (precompile, sol_mldsa_verify, native accounts) with per-level price",
+        ),
+        (
+            enable_mldsa_identity_binding::id(),
+            "X1: ML-DSA validator identity bindings in gossip",
+        ),
+        (
+            enable_mldsa_identity_anchor::id(),
+            "X1: ML-DSA identity key commitment in the vote account (identity anchor)",
+        ),
+        (
+            enable_mldsa_slot_signatures::id(),
+            "X1: per-slot ML-DSA leader signatures in a trailing FEC set, checked in replay",
+        ),
     ]
     .iter()
     .cloned()
@@ -2868,6 +3130,48 @@ pub static FULL_INFLATION_FEATURE_PAIRS: LazyLock<AHashSet<FullInflationFeatureP
 #[cfg(test)]
 mod test {
     use super::*;
+
+    /// X1: v1 is accepted only with `enable_tx_v1` and `enable_x1_tx_v1_fees`.
+    #[test]
+    fn test_accepts_tx_v1() {
+        for (tx_v1, x1_fees) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut feature_set = FeatureSet::default();
+            if tx_v1 {
+                feature_set.activate(&enable_tx_v1::id(), 0);
+            }
+            if x1_fees {
+                feature_set.activate(&enable_x1_tx_v1_fees::id(), 0);
+            }
+            assert_eq!(feature_set.snapshot().enable_tx_v1, tx_v1);
+            assert_eq!(feature_set.snapshot().enable_x1_tx_v1_fees, x1_fees);
+            assert_eq!(feature_set.snapshot().accepts_tx_v1(), tx_v1 && x1_fees);
+        }
+    }
+
+    #[test]
+    fn test_max_transaction_size() {
+        assert_eq!(LEGACY_MAX_TRANSACTION_SIZE, solana_packet::PACKET_DATA_SIZE);
+        assert_eq!(
+            V1_DEFAULT_MAX_TRANSACTION_SIZE,
+            solana_message::v1::MAX_TRANSACTION_SIZE
+        );
+        assert_eq!(enable_tx_v1_8k::MAX_TRANSACTION_SIZE, 8192);
+        // legacy / v0 are unaffected by the gate
+        assert_eq!(max_transaction_size(false, false), 1232);
+        assert_eq!(max_transaction_size(false, true), 1232);
+        // v1: 4096 with the gate off, 8192 with it on
+        assert_eq!(max_transaction_size(true, false), 4096);
+        assert_eq!(max_transaction_size(true, true), 8192);
+    }
+
+    #[test]
+    fn test_enable_tx_v1_8k_snapshot() {
+        let mut feature_set = FeatureSet::default();
+        assert!(!feature_set.snapshot().enable_tx_v1_8k);
+        feature_set.activate(&enable_tx_v1_8k::id(), 0);
+        assert!(feature_set.snapshot().enable_tx_v1_8k);
+        assert!(FEATURE_NAMES.contains_key(&enable_tx_v1_8k::id()));
+    }
 
     #[test]
     fn test_full_inflation_features_enabled_devnet_and_testnet() {

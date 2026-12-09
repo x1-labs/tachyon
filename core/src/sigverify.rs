@@ -283,11 +283,23 @@ impl SigVerifyWorkerPool {
         sharable_banks: &SharableBanks,
         stats: &SigVerifyWorkerStats,
     ) -> bool {
-        let enable_tx_v1 = sharable_banks.working().feature_set.snapshot().enable_tx_v1;
+        let features = {
+            let working_bank = sharable_banks.working();
+            let snapshot = working_bank.feature_set.snapshot();
+            sigverify::SigverifyFeatures {
+                // X1: v1 needs `enable_tx_v1` and `enable_x1_tx_v1_fees`.
+                enable_tx_v1: snapshot.accepts_tx_v1(),
+                enable_tx_v1_8k: snapshot.enable_tx_v1_8k,
+                enable_mldsa_accounts: working_bank
+                    .feature_set
+                    .is_active(&agave_feature_set::enable_mldsa_accounts::id()),
+                enable_mldsa_87: snapshot.enable_mldsa_87,
+            }
+        };
         let (_, verify_time_us) = measure_us!(sigverify::ed25519_verify_serial(
             &mut work.batch,
             reject_non_vote,
-            enable_tx_v1,
+            features,
         ));
         let num_valid_packets = sigverify::count_valid_packets(std::iter::once(&work.batch));
         stats
@@ -314,7 +326,11 @@ impl SigVerifyWorkerPool {
         verified_vote_sender: &Sender<GossipVerifiedVoteBatch>,
     ) -> bool {
         // Gossip votes are legacy Transaction values, not tx-v1 packets.
-        sigverify::ed25519_verify_serial(&mut work.batch, true, false);
+        sigverify::ed25519_verify_serial(
+            &mut work.batch,
+            true,
+            sigverify::SigverifyFeatures::default(),
+        );
 
         if let Err(err) = verified_vote_sender.send(GossipVerifiedVoteBatch {
             transaction: work.transaction,
@@ -336,5 +352,34 @@ impl SigVerifyWorkerPool {
         {
             warn!("forwarding stage channel is full, dropping packets.");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use {super::*, test_case::test_case};
+
+    /// The v1 size limit sigverify derives from `SigverifyFeatures` matches
+    /// the feature-set's `max_transaction_size` (perf cannot depend on the
+    /// feature-set crate, so it keeps its own copy of the 8192 constant).
+    #[test_case(false, false; "v1_off")]
+    #[test_case(false, true; "v1_off_8k_on")]
+    #[test_case(true, false; "v1_4k")]
+    #[test_case(true, true; "v1_8k")]
+    fn test_sigverify_features_max_v1_size(enable_tx_v1: bool, enable_tx_v1_8k: bool) {
+        let features = sigverify::SigverifyFeatures {
+            enable_tx_v1,
+            enable_tx_v1_8k,
+            enable_mldsa_accounts: false,
+            enable_mldsa_87: false,
+        };
+        assert_eq!(
+            features.max_v1_transaction_size(),
+            enable_tx_v1.then(|| agave_feature_set::max_transaction_size(true, enable_tx_v1_8k)),
+        );
+        assert_eq!(
+            sigverify::TX_V1_8K_MAX_TRANSACTION_SIZE,
+            agave_feature_set::enable_tx_v1_8k::MAX_TRANSACTION_SIZE
+        );
     }
 }

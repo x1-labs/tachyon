@@ -199,6 +199,7 @@ pub async fn generate_pull_request_pipeline(pr_number: u64) -> Result<buildkite:
         pipeline.add_step(default_feature_check_step(5));
         pipeline.add_step(default_miri_step());
         pipeline.add_step(default_frozen_abi_step());
+        pipeline.add_step(default_mldsa_differential_step());
 
         pipeline.add_step(buildkite::Step::Wait(buildkite::WaitStep {}));
 
@@ -231,6 +232,7 @@ fn generate_full_pipeline() -> Result<buildkite::Pipeline> {
     pipeline.add_step(default_feature_check_step(5));
     pipeline.add_step(default_miri_step());
     pipeline.add_step(default_frozen_abi_step());
+    pipeline.add_step(default_mldsa_differential_step());
 
     pipeline.add_step(buildkite::Step::Wait(buildkite::WaitStep {}));
 
@@ -343,6 +345,21 @@ fn default_miri_step() -> buildkite::Step {
             String::from("default"),
         )])),
         timeout_in_minutes: Some(5),
+        ..Default::default()
+    })
+}
+
+/// ML-DSA: the consensus verify backend (AWS-LC) differential-tested against
+/// RustCrypto, on AWS-LC's dispatched and portable code paths.
+fn default_mldsa_differential_step() -> buildkite::Step {
+    buildkite::Step::Command(buildkite::CommandStep {
+        name: String::from("mldsa-differential"),
+        command: String::from("ci/docker-run-default-image.sh ci/test-mldsa-differential.sh"),
+        agents: Some(HashMap::from([(
+            String::from("queue"),
+            String::from("default"),
+        )])),
+        timeout_in_minutes: Some(20),
         ..Default::default()
     })
 }

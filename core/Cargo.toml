@@ -172,6 +172,9 @@ tokio = { workspace = true, features = ["full"] }
 tokio-util = { workspace = true }
 trees = { workspace = true }
 wincode = { workspace = true }
+x1-mldsa-identity = { workspace = true }
+x1-mldsa-program = { workspace = true }
+x1-mldsa-verify = { workspace = true }
 
 [target."cfg(unix)".dependencies]
 sysctl = { workspace = true }
@@ -210,6 +213,7 @@ solana-vote-program = { path = "../programs/vote", features = ["agave-unstable-a
 spl-memo-interface = { workspace = true }
 static_assertions = { workspace = true }
 test-case = { workspace = true }
+x1-mldsa-account = { workspace = true, features = ["builder", "dev-context-only-utils"] }
 
 [target.'cfg(not(any(target_env = "msvc", target_os = "freebsd")))'.dev-dependencies]
 jemallocator = { workspace = true }

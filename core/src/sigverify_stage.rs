@@ -73,6 +73,14 @@ struct SigVerifierStats {
     total_dropped_on_capacity: usize,
 }
 
+/// Unexpected AWS-LC failures since start-up (`x1_mldsa_verify`), for the
+/// stage datapoint: cumulative, not reset, so operators see every failure
+/// although the log line is rate-limited. Metrics only; the failures
+/// themselves are rejected verifications.
+fn mldsa_unexpected_failures_total() -> i64 {
+    i64::try_from(x1_mldsa_verify::unexpected_failure_count()).unwrap_or(i64::MAX)
+}
+
 impl SigVerifierStats {
     const REPORT_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -174,6 +182,11 @@ impl SigVerifierStats {
             (
                 "total_verify_time_us",
                 self.total_verify_time_us.swap(0, Ordering::Relaxed) as i64,
+                i64
+            ),
+            (
+                "mldsa_unexpected_failures_total",
+                mldsa_unexpected_failures_total(),
                 i64
             ),
         );
@@ -398,6 +411,24 @@ mod tests {
         test_case::test_case,
     };
 
+    /// The datapoint field reads the AWS-LC counter (cumulative, never reset
+    /// by reporting).
+    #[test]
+    fn test_mldsa_unexpected_failures_total() {
+        let before = mldsa_unexpected_failures_total();
+        assert!(before >= 0);
+        assert_eq!(
+            u64::try_from(before).unwrap(),
+            x1_mldsa_verify::unexpected_failure_count()
+        );
+        let mut stats = SigVerifierStats {
+            total_batches: 1,
+            ..SigVerifierStats::default()
+        };
+        stats.maybe_report_and_reset("test-sigverify-stage");
+        assert_eq!(mldsa_unexpected_failures_total(), before);
+    }
+
     fn test_tx_v1() -> VersionedTransaction {
         let payer = Keypair::new();
         let recipient = Pubkey::new_unique();
@@ -500,15 +531,34 @@ mod tests {
         stage.join().unwrap();
     }
 
-    #[test_case(false, false; "tx_v1_disabled")]
-    #[test_case(true, true; "tx_v1_enabled")]
-    fn test_sigverify_stage_tx_v1_feature_gate(enable_tx_v1: bool, expected_valid: bool) {
+    /// Run one serialized transaction through a SigVerifyStage whose working
+    /// bank has the given v1 features; returns whether it was marked valid.
+    fn sigverify_stage_verdict(enable_tx_v1: bool, enable_tx_v1_8k: bool, tx: Vec<u8>) -> bool {
+        sigverify_stage_verdict_with_fee_gate(enable_tx_v1, enable_tx_v1_8k, true, tx)
+    }
+
+    /// [`sigverify_stage_verdict`] with `enable_x1_tx_v1_fees` set explicitly.
+    fn sigverify_stage_verdict_with_fee_gate(
+        enable_tx_v1: bool,
+        enable_tx_v1_8k: bool,
+        enable_x1_tx_v1_fees: bool,
+        tx: Vec<u8>,
+    ) -> bool {
         let genesis_config = create_genesis_config(1).genesis_config;
         let mut bank = Bank::new_for_tests(&genesis_config);
-        if enable_tx_v1 {
-            bank.activate_feature(&agave_feature_set::enable_tx_v1::id());
-        } else {
-            bank.deactivate_feature(&agave_feature_set::enable_tx_v1::id());
+        for (enabled, id) in [
+            (enable_tx_v1, agave_feature_set::enable_tx_v1::id()),
+            (enable_tx_v1_8k, agave_feature_set::enable_tx_v1_8k::id()),
+            (
+                enable_x1_tx_v1_fees,
+                agave_feature_set::enable_x1_tx_v1_fees::id(),
+            ),
+        ] {
+            if enabled {
+                bank.activate_feature(&id);
+            } else {
+                bank.deactivate_feature(&id);
+            }
         }
         let (_bank, bank_forks) = bank.wrap_with_bank_forks_for_tests();
         let sharable_banks = bank_forks.read().unwrap().sharable_banks();
@@ -529,10 +579,7 @@ mod tests {
         );
 
         let mut bytes_batch = BytesPacketBatch::with_capacity(1);
-        bytes_batch.push(BytesPacket::from_bytes(
-            None,
-            wincode::serialize(&test_tx_v1()).unwrap(),
-        ));
+        bytes_batch.push(BytesPacket::from_bytes(None, tx));
         packet_s.send(PacketBatch::from(bytes_batch)).unwrap();
         drop(packet_s);
         drop(vote_packet_s);
@@ -540,12 +587,86 @@ mod tests {
         let verified_batch = verified_r.recv_timeout(Duration::from_secs(30)).unwrap();
         assert_eq!(verified_batch.len(), 1);
         assert_eq!(verified_batch[0].len(), 1);
-        assert_eq!(
-            !verified_batch[0].get(0).unwrap().meta().discard(),
-            expected_valid
-        );
+        let valid = !verified_batch[0].get(0).unwrap().meta().discard();
 
         drop(gossip_sigverify_handle);
         stage.join().unwrap();
+        valid
+    }
+
+    #[test_case(false, false; "tx_v1_disabled")]
+    #[test_case(true, true; "tx_v1_enabled")]
+    fn test_sigverify_stage_tx_v1_feature_gate(enable_tx_v1: bool, expected_valid: bool) {
+        assert_eq!(
+            sigverify_stage_verdict(
+                enable_tx_v1,
+                false,
+                wincode::serialize(&test_tx_v1()).unwrap()
+            ),
+            expected_valid
+        );
+    }
+
+    /// X1: with `enable_tx_v1` active but `enable_x1_tx_v1_fees` not (yet),
+    /// sigverify discards v1 packets (`FeatureSnapshot::accepts_tx_v1`).
+    #[test_case(true, false, false; "enable_tx_v1_only")]
+    #[test_case(true, true, true; "both_on")]
+    #[test_case(false, true, false; "x1_tx_v1_fees_only")]
+    fn test_sigverify_stage_tx_v1_needs_fee_gate(
+        enable_tx_v1: bool,
+        enable_x1_tx_v1_fees: bool,
+        expected_valid: bool,
+    ) {
+        assert_eq!(
+            sigverify_stage_verdict_with_fee_gate(
+                enable_tx_v1,
+                false,
+                enable_x1_tx_v1_fees,
+                wincode::serialize(&test_tx_v1()).unwrap()
+            ),
+            expected_valid
+        );
+    }
+
+    /// A signed v1 transaction of exactly `size` serialized bytes.
+    fn test_tx_v1_of_size(size: usize) -> Vec<u8> {
+        let payer = Keypair::new();
+        let program_id = Pubkey::new_unique();
+        let build = |data_len: usize| {
+            let ix = solana_instruction::Instruction::new_with_bytes(
+                program_id,
+                &vec![3u8; data_len],
+                vec![],
+            );
+            let message =
+                v1::Message::try_compile(&payer.pubkey(), &[ix], Hash::new_unique()).unwrap();
+            let tx =
+                VersionedTransaction::try_new(VersionedMessage::V1(message), &[&payer]).unwrap();
+            wincode::serialize(&tx).unwrap()
+        };
+        let overhead = build(512).len() - 512;
+        let tx = build(size - overhead);
+        assert_eq!(tx.len(), size);
+        tx
+    }
+
+    // (enable_tx_v1, enable_tx_v1_8k, size, expected_valid)
+    #[test_case(true, false, 4096, true; "gate_off_4096")]
+    #[test_case(true, false, 4097, false; "gate_off_4097")]
+    #[test_case(true, false, 8192, false; "gate_off_8192")]
+    #[test_case(true, true, 4097, true; "gate_on_4097")]
+    #[test_case(true, true, 8192, true; "gate_on_8192")]
+    #[test_case(true, true, 8193, false; "gate_on_8193")]
+    #[test_case(false, true, 8192, false; "tx_v1_disabled_8192")]
+    fn test_sigverify_stage_tx_v1_8k_feature_gate(
+        enable_tx_v1: bool,
+        enable_tx_v1_8k: bool,
+        size: usize,
+        expected_valid: bool,
+    ) {
+        assert_eq!(
+            sigverify_stage_verdict(enable_tx_v1, enable_tx_v1_8k, test_tx_v1_of_size(size)),
+            expected_valid
+        );
     }
 }

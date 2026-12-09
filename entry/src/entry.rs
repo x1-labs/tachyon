@@ -187,6 +187,11 @@ struct TxVerificationData {
     signer_pubkeys: SmallVec<[Address; 2]>,
     message_hash: Hash,
     serialized_message: Vec<u8>,
+    /// X1: at least one signature slot is a native ML-DSA signer marker
+    /// (`enable_mldsa_accounts`). The feature gate is passed to
+    /// [`UnverifiedSignatures::verify`] by the caller (and also enforced by
+    /// the bank when the transaction is validated and executed).
+    has_mldsa_signers: bool,
 }
 
 /// TODO: we will move this API into solana-sdk.
@@ -211,15 +216,38 @@ impl UnverifiedSignatures {
         }
     }
 
-    pub fn verify(&self) -> Result<()> {
-        let verification_items = self.signatures.par_iter().flat_map_iter(|tx| {
-            let message = tx.serialized_message.as_slice();
-            let len = tx.signatures.len();
+    /// Verify all collected signatures. `mldsa_features` are the states of
+    /// `enable_mldsa_accounts` / `enable_mldsa_87` in the bank being replayed:
+    /// with the first off, any transaction with a native ML-DSA signer slot
+    /// fails, with the second off any with an ML-DSA-87 signer slot.
+    pub fn verify(&self, mldsa_features: x1_mldsa_account::AccountFeatures) -> Result<()> {
+        let verification_items = self
+            .signatures
+            .par_iter()
+            .filter(|tx| !tx.has_mldsa_signers)
+            .flat_map_iter(|tx| {
+                let message = tx.serialized_message.as_slice();
+                let len = tx.signatures.len();
 
-            (0..len).map(move |i| (&tx.signatures[i], &tx.signer_pubkeys[i], message))
-        });
+                (0..len).map(move |i| (&tx.signatures[i], &tx.signer_pubkeys[i], message))
+            });
 
-        if batch_verify(verification_items) {
+        // X1 native ML-DSA signers: verified per transaction on the CPU.
+        let mldsa_verified = || {
+            self.signatures
+                .par_iter()
+                .filter(|tx| tx.has_mldsa_signers)
+                .all(|tx| {
+                    x1_mldsa_account::verify_transaction_signatures(
+                        &tx.serialized_message,
+                        &tx.signatures,
+                        &tx.signer_pubkeys,
+                        mldsa_features,
+                    )
+                })
+        };
+
+        if batch_verify(verification_items) && mldsa_verified() {
             Ok(())
         } else {
             Err(TransactionError::SignatureFailure)
@@ -402,6 +430,7 @@ where
             if static_account_keys.len() < num_signers {
                 return Err(TransactionError::SanitizeFailure);
             }
+            let has_mldsa_signers = x1_mldsa_account::has_mldsa_slots(&versioned_tx.signatures);
             let signatures = versioned_tx.signatures.iter().copied().collect();
             let signer_pubkeys = static_account_keys[..num_signers].iter().copied().collect();
             let serialized_message = versioned_tx.message.serialize();
@@ -413,6 +442,7 @@ where
                 message_hash,
                 serialized_message,
                 signer_pubkeys,
+                has_mldsa_signers,
             });
 
             Ok(verified_transaction)
@@ -424,7 +454,7 @@ where
 /// Validates and hashes the transactions included in the given entries.
 ///
 /// The function does NOT verify transaction signatures. The caller is expected to call
-/// `UnverifiedSignatures::verify()` on the returned `unverified_signatures`.
+/// `UnverifiedSignatures::verify(mldsa_accounts_enabled)` on the returned `unverified_signatures`.
 pub fn validate_and_hash_transactions<Tx: TransactionWithMeta + Send + Sync, F>(
     entries: Vec<Entry>,
     num_txs: usize,
@@ -809,7 +839,11 @@ mod tests {
         let Ok(txs) = txs else {
             return false;
         };
-        skip_verification || txs.unverified_signatures.verify().is_ok()
+        skip_verification
+            || txs
+                .unverified_signatures
+                .verify(x1_mldsa_account::AccountFeatures::all())
+                .is_ok()
     }
 
     #[test]
@@ -857,6 +891,85 @@ mod tests {
     }
 
     #[test]
+    fn test_validate_and_hash_mldsa_signer_transactions() {
+        let thread_pool = ThreadPoolBuilder::new().build().unwrap();
+        let zero = Hash::default();
+        let key = x1_mldsa_account::builder::MlDsaAccountKeypair::from_seed_44(&[3u8; 32]);
+        let tx = x1_mldsa_account::builder::transfer(
+            &key,
+            &solana_pubkey::Pubkey::new_unique(),
+            7,
+            zero,
+        )
+        .unwrap();
+        let validate = move |versioned_tx: VersionedTransaction,
+                             message_bytes: &[u8]|
+              -> Result<RuntimeTransaction<SanitizedTransaction>> {
+            RuntimeTransaction::try_create(
+                versioned_tx,
+                MessageHash::Precomputed(solana_message::VersionedMessage::hash_raw_message(
+                    message_bytes,
+                )),
+                None,
+                SimpleAddressLoader::Disabled,
+                &ReservedAccountKeys::empty_key_set(),
+                true,
+            )
+        };
+        let entry_with = |tx: VersionedTransaction| Entry {
+            num_hashes: 1,
+            hash: next_hash(&zero, 1, std::slice::from_ref(&tx)),
+            transactions: vec![tx],
+        };
+
+        // mixed with an Ed25519 transaction in the same entry list
+        let keypair = Keypair::new();
+        let ed_tx = system_transaction::transfer(&keypair, &keypair.pubkey(), 1, zero);
+        let entries = vec![entry_with(tx.clone()), Entry::new(&zero, 0, vec![ed_tx])];
+        let txs = validate_and_hash_transactions(entries, 2, &thread_pool, validate).unwrap();
+        assert!(
+            txs.unverified_signatures
+                .verify(x1_mldsa_account::AccountFeatures::all())
+                .is_ok()
+        );
+        // gate off: the same (valid) entries fail verification
+        assert_eq!(
+            txs.unverified_signatures
+                .verify(x1_mldsa_account::AccountFeatures::default()),
+            Err(TransactionError::SignatureFailure)
+        );
+        // Ed25519-only entries are unaffected by the gate
+        let ed_only = vec![Entry::new(
+            &zero,
+            0,
+            vec![system_transaction::transfer(
+                &keypair,
+                &keypair.pubkey(),
+                2,
+                zero,
+            )],
+        )];
+        let txs = validate_and_hash_transactions(ed_only, 1, &thread_pool, validate).unwrap();
+        assert!(
+            txs.unverified_signatures
+                .verify(x1_mldsa_account::AccountFeatures::default())
+                .is_ok()
+        );
+
+        let mut bad = tx;
+        if let solana_message::VersionedMessage::V1(message) = &mut bad.message {
+            message.instructions[0].data[4] ^= 1;
+        }
+        let txs = validate_and_hash_transactions(vec![entry_with(bad)], 1, &thread_pool, validate)
+            .unwrap();
+        assert_eq!(
+            txs.unverified_signatures
+                .verify(x1_mldsa_account::AccountFeatures::all()),
+            Err(TransactionError::SignatureFailure)
+        );
+    }
+
+    #[test]
     fn test_validate_and_hash_transactions_and_signatures() {
         let thread_pool = ThreadPoolBuilder::new().build().unwrap();
         let zero = Hash::default();
@@ -883,7 +996,11 @@ mod tests {
             validate_and_hash_transactions(entries, 1, &thread_pool, validate_and_hash_transaction)
                 .expect("transaction validation and hashing must not verify signatures");
         assert_eq!(txs.entries.len(), 1);
-        assert!(txs.unverified_signatures.verify().is_ok());
+        assert!(
+            txs.unverified_signatures
+                .verify(x1_mldsa_account::AccountFeatures::all())
+                .is_ok()
+        );
 
         let mut tx = system_transaction::transfer(&keypair, &keypair.pubkey(), 1, zero);
         tx.signatures[0] = solana_signature::Signature::default();
@@ -893,7 +1010,8 @@ mod tests {
                 .expect("transaction validation and hashing must not verify signatures");
         assert_eq!(txs.entries.len(), 1);
         assert!(matches!(
-            txs.unverified_signatures.verify(),
+            txs.unverified_signatures
+                .verify(x1_mldsa_account::AccountFeatures::all()),
             Err(solana_transaction_error::TransactionError::SignatureFailure)
         ));
     }

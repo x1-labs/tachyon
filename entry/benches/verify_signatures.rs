@@ -69,7 +69,7 @@ fn bench_verify_signatures(c: &mut Criterion) {
             |bencher| {
                 bencher.iter(|| {
                     black_box(&unverified_signatures)
-                        .verify()
+                        .verify(x1_mldsa_account::AccountFeatures::default())
                         .expect("signatures should verify");
                 });
             },

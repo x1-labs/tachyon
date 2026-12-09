@@ -158,6 +158,31 @@ pub fn add_args<'a>(app: App<'a, 'a>, default_args: &'a DefaultArgs) -> App<'a, 
             .help("Validator identity keypair"),
     )
     .arg(
+        Arg::with_name("mldsa_identity")
+            .long("mldsa-identity")
+            .value_name("KEYFILE")
+            .takes_value(true)
+            .help(
+                "X1: ML-DSA validator identity key file (from `mldsa-cli identity-keygen`; \
+                 ML-DSA-87 or ML-DSA-44). Checked at start-up. Its binding to the --identity \
+                 keypair is published in gossip once the enable_mldsa_identity_binding feature is \
+                 active.",
+            ),
+    )
+    .arg(
+        Arg::with_name("mldsa_identity_next")
+            .long("mldsa-identity-next")
+            .value_name("KEYFILE")
+            .takes_value(true)
+            .requires("mldsa_identity")
+            .help(
+                "X1: the next ML-DSA identity key, for a rotation of the on-chain identity \
+                 anchor. Each slot this validator leads is signed with whichever of \
+                 --mldsa-identity and this key is anchored for it, so the rotation can land at \
+                 any time. Checked at start-up.",
+            ),
+    )
+    .arg(
         Arg::with_name("authorized_voter_keypairs")
             .long("authorized-voter")
             .value_name("KEYPAIR")
@@ -681,6 +706,20 @@ pub fn add_args<'a>(app: App<'a, 'a>, default_args: &'a DefaultArgs) -> App<'a, 
             .validator(is_parsable::<u32>)
             .hidden(hidden_unless_forced())
             .help("Controls the rate of the clients connections per IpAddr per minute."),
+    )
+    .arg(
+        Arg::with_name("tpu_max_large_transactions_in_flight_per_connection")
+            .long("tpu-max-large-transactions-in-flight-per-connection")
+            .takes_value(true)
+            .default_value(&default_args.tpu_max_large_transactions_in_flight_per_connection)
+            .validator(is_parsable::<usize>)
+            .hidden(hidden_unless_forced())
+            .help(
+                "Maximum number of transactions larger than 1232 bytes (v1 transactions) that a \
+                 single TPU / TPU-forward QUIC connection may have in flight at once. Further \
+                 large streams on that connection are stopped and dropped until earlier ones have \
+                 been processed.",
+            ),
     )
     .arg(
         Arg::with_name("vote_use_quic")
@@ -1389,6 +1428,82 @@ mod tests {
                 expected_args.clone(),
             );
         }
+    }
+
+    #[test]
+    fn mldsa_identity_arg_is_optional_and_parsed() {
+        let default_args = DefaultArgs::default();
+        let app = add_args(App::new("run_command"), &default_args)
+            .args(&thread_args(&default_args.thread_args));
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let file = tmp_dir.path().join("id.json");
+        let keypair = RunArgs::default().identity_keypair.insecure_clone();
+        solana_keypair::write_keypair_file(&keypair, &file).unwrap();
+        let identity = file.to_str().unwrap();
+
+        // Absent unless given.
+        let matches = app
+            .clone()
+            .get_matches_from_safe(vec!["run_command", "--identity", identity])
+            .unwrap();
+        assert_eq!(matches.value_of("mldsa_identity"), None);
+
+        // Given: its path is passed on as is (loaded and checked in execute).
+        let matches = app
+            .clone()
+            .get_matches_from_safe(vec![
+                "run_command",
+                "--identity",
+                identity,
+                "--mldsa-identity",
+                "/path/mldsa-identity.json",
+            ])
+            .unwrap();
+        assert_eq!(
+            matches.value_of("mldsa_identity"),
+            Some("/path/mldsa-identity.json")
+        );
+
+        // It takes a value.
+        assert!(
+            app.clone()
+                .get_matches_from_safe(vec![
+                    "run_command",
+                    "--identity",
+                    identity,
+                    "--mldsa-identity",
+                ])
+                .is_err()
+        );
+
+        // X1: --mldsa-identity-next (rotation) is passed on with the current key ...
+        let matches = app
+            .clone()
+            .get_matches_from_safe(vec![
+                "run_command",
+                "--identity",
+                identity,
+                "--mldsa-identity",
+                "/path/old.json",
+                "--mldsa-identity-next",
+                "/path/new.json",
+            ])
+            .unwrap();
+        assert_eq!(
+            matches.value_of("mldsa_identity_next"),
+            Some("/path/new.json")
+        );
+        // ... and requires it.
+        assert!(
+            app.get_matches_from_safe(vec![
+                "run_command",
+                "--identity",
+                identity,
+                "--mldsa-identity-next",
+                "/path/new.json",
+            ])
+            .is_err()
+        );
     }
 
     pub fn verify_args_struct_by_command_run_with_identity_setup(

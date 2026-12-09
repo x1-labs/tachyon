@@ -40,6 +40,9 @@ pub enum CostTrackerError {
 
     /// would exceed account data total limit
     WouldExceedAccountDataTotalLimit,
+
+    /// would exceed the per-block transaction byte budget (`enable_tx_v1_8k`)
+    WouldExceedBlockTxBytesLimit,
 }
 
 impl From<CostTrackerError> for TransactionError {
@@ -54,6 +57,10 @@ impl From<CostTrackerError> for TransactionError {
             CostTrackerError::WouldExceedAccountDataTotalLimit => {
                 Self::WouldExceedAccountDataTotalLimit
             }
+            // `TransactionError` has no byte-budget variant; a block that is
+            // full in bytes is reported like a block that is full in compute
+            // units (retryable in banking, a dead block in replay).
+            CostTrackerError::WouldExceedBlockTxBytesLimit => Self::WouldExceedMaxBlockCostLimit,
         }
     }
 }
@@ -88,6 +95,14 @@ pub struct CostTracker {
     /// removal if the transaction does not end up getting committed.
     in_flight_transaction_count: Saturating<usize>,
     secp256r1_instruction_signature_count: Saturating<u64>,
+    mldsa_instruction_signature_count: Saturating<u64>,
+    /// Per-block budget for the summed wire size of the block's v1
+    /// transactions (`MAX_BLOCK_TX_BYTES` once `enable_tx_v1` is active;
+    /// legacy and v0 transactions do not count). `None` (the default)
+    /// disables both the check and the byte accounting.
+    block_tx_bytes_limit: Option<u64>,
+    /// Summed wire size of the v1 transactions added while a limit is set.
+    block_tx_bytes: Saturating<u64>,
 }
 
 impl Default for CostTracker {
@@ -113,6 +128,9 @@ impl Default for CostTracker {
             ed25519_instruction_signature_count: Saturating(0),
             in_flight_transaction_count: Saturating(0),
             secp256r1_instruction_signature_count: Saturating(0),
+            mldsa_instruction_signature_count: Saturating(0),
+            block_tx_bytes_limit: None,
+            block_tx_bytes: Saturating(0),
         }
     }
 }
@@ -126,6 +144,7 @@ impl CostTracker {
             self.vote_cost_limit,
             self.allocated_data_size_limit,
         );
+        new.set_block_tx_bytes_limit(self.block_tx_bytes_limit);
         new
     }
 
@@ -165,6 +184,23 @@ impl CostTracker {
 
     pub fn set_limits_max(&mut self) {
         self.set_limits(u64::MAX, u64::MAX, u64::MAX, u64::MAX);
+        self.set_block_tx_bytes_limit(None);
+    }
+
+    /// Set the per-block transaction byte budget; `None` disables it.
+    pub fn set_block_tx_bytes_limit(&mut self, block_tx_bytes_limit: Option<u64>) {
+        self.block_tx_bytes_limit = block_tx_bytes_limit;
+    }
+
+    /// Get the per-block transaction byte budget, if any.
+    pub fn get_block_tx_bytes_limit(&self) -> Option<u64> {
+        self.block_tx_bytes_limit
+    }
+
+    /// Summed wire size of the transactions in the block (0 while no byte
+    /// budget is set).
+    pub fn block_tx_bytes(&self) -> u64 {
+        self.block_tx_bytes.0
     }
 
     pub fn in_flight_transaction_count(&self) -> usize {
@@ -184,6 +220,13 @@ impl CostTracker {
         tx_cost: &TransactionCost<impl TransactionWithMeta>,
     ) -> Result<UpdatedCosts, CostTrackerError> {
         self.would_fit(tx_cost)?;
+        if let Some(block_tx_bytes_limit) = self.block_tx_bytes_limit {
+            let tx_bytes = tx_cost.block_budget_bytes();
+            if self.block_tx_bytes.0.saturating_add(tx_bytes) > block_tx_bytes_limit {
+                return Err(CostTrackerError::WouldExceedBlockTxBytesLimit);
+            }
+            self.block_tx_bytes += tx_bytes;
+        }
         let updated_costliest_account_cost = self.add_transaction_cost(tx_cost);
         Ok(UpdatedCosts {
             updated_block_cost: self.block_cost(),
@@ -221,6 +264,9 @@ impl CostTracker {
 
     pub fn remove(&mut self, tx_cost: &TransactionCost<impl TransactionWithMeta>) {
         self.remove_transaction_cost(tx_cost);
+        if self.block_tx_bytes_limit.is_some() {
+            self.block_tx_bytes -= tx_cost.block_budget_bytes();
+        }
     }
 
     pub fn block_cost(&self) -> u64 {
@@ -294,9 +340,15 @@ impl CostTracker {
                 self.secp256r1_instruction_signature_count.0,
                 i64
             ),
+            (
+                "mldsa_instruction_signature_count",
+                self.mldsa_instruction_signature_count.0,
+                i64
+            ),
             ("total_transaction_fee", total_transaction_fee, i64),
             ("total_priority_fee", total_priority_fee, i64),
             ("number_of_contended_accounts", number_of_contended_accounts, i64),
+            ("block_tx_bytes", self.block_tx_bytes.0, i64),
         );
     }
 
@@ -378,6 +430,7 @@ impl CostTracker {
         self.ed25519_instruction_signature_count += tx_cost.num_ed25519_instruction_signatures();
         self.secp256r1_instruction_signature_count +=
             tx_cost.num_secp256r1_instruction_signatures();
+        self.mldsa_instruction_signature_count += tx_cost.num_mldsa_instruction_signatures();
         self.add_transaction_execution_cost(tx_cost, tx_cost.sum())
     }
 
@@ -392,6 +445,7 @@ impl CostTracker {
         self.ed25519_instruction_signature_count -= tx_cost.num_ed25519_instruction_signatures();
         self.secp256r1_instruction_signature_count -=
             tx_cost.num_secp256r1_instruction_signatures();
+        self.mldsa_instruction_signature_count -= tx_cost.num_mldsa_instruction_signatures();
     }
 
     /// Apply additional actual execution units to cost_tracker
@@ -1081,5 +1135,364 @@ mod tests {
             *cost_by_writable_accounts,
             cost_tracker.cost_by_writable_accounts
         );
+    }
+}
+
+#[cfg(test)]
+mod block_tx_bytes_tests {
+    use {
+        super::*,
+        crate::{cost_model::CostModel, transaction_cost::transaction_wire_size},
+        agave_feature_set::FeatureSet,
+        agave_transaction_view::transaction_view::TransactionView,
+        solana_hash::Hash,
+        solana_instruction::{AccountMeta, Instruction},
+        solana_keypair::Keypair,
+        solana_message::{
+            AddressLookupTableAccount, SimpleAddressLoader, VersionedMessage,
+            v0::{self, LoadedAddresses},
+            v1,
+        },
+        solana_runtime_transaction::runtime_transaction::RuntimeTransaction,
+        solana_signer::Signer,
+        solana_transaction::{
+            sanitized::{MessageHash, SanitizedTransaction},
+            versioned::VersionedTransaction,
+        },
+        std::collections::HashSet,
+    };
+
+    const BLOCKHASH: Hash = Hash::new_from_array([7u8; 32]);
+
+    fn instruction(data_len: usize) -> Instruction {
+        Instruction::new_with_bytes(
+            Pubkey::new_unique(),
+            &vec![1u8; data_len],
+            vec![AccountMeta::new(Pubkey::new_unique(), false)],
+        )
+    }
+
+    fn v1_tx(
+        payer: &Keypair,
+        data_len: usize,
+        config: v1::TransactionConfig,
+    ) -> VersionedTransaction {
+        let message = v1::Message::try_compile_with_config(
+            &payer.pubkey(),
+            &[instruction(data_len)],
+            BLOCKHASH,
+            config,
+        )
+        .unwrap();
+        VersionedTransaction::try_new(VersionedMessage::V1(message), &[payer]).unwrap()
+    }
+
+    fn wire_len(tx: &VersionedTransaction) -> u64 {
+        wincode::serialized_size(tx).unwrap()
+    }
+
+    fn runtime_tx(
+        tx: VersionedTransaction,
+        loaded: Option<LoadedAddresses>,
+    ) -> RuntimeTransaction<SanitizedTransaction> {
+        let loader = match loaded {
+            Some(loaded) => SimpleAddressLoader::Enabled(loaded),
+            None => SimpleAddressLoader::Disabled,
+        };
+        RuntimeTransaction::try_create(
+            tx,
+            MessageHash::Compute,
+            None,
+            loader,
+            &HashSet::new(),
+            true,
+        )
+        .unwrap()
+    }
+
+    /// The size the cost tracker charges, computed from both the
+    /// `SanitizedTransaction` (replay) and the `TransactionView` (banking)
+    /// representations, which must agree.
+    fn charged_size(tx: &VersionedTransaction, loaded: Option<LoadedAddresses>) -> u64 {
+        let bytes = wincode::serialize(tx).unwrap();
+        let view =
+            TransactionView::try_new_sanitized_with_max_v1_size(&bytes[..], true, 8192).unwrap();
+        let from_view = transaction_wire_size(&view);
+        let from_sanitized = transaction_wire_size(&runtime_tx(tx.clone(), loaded));
+        assert_eq!(from_view, from_sanitized);
+        from_sanitized
+    }
+
+    #[test]
+    fn test_transaction_wire_size_legacy_and_v0_exact() {
+        let payer = Keypair::new();
+        let second = Keypair::new();
+        // Legacy: two signers, large data so the data length needs a 2-byte
+        // compact-u16 prefix.
+        let legacy = solana_transaction::Transaction::new_signed_with_payer(
+            &[
+                instruction(300),
+                Instruction::new_with_bytes(
+                    Pubkey::new_unique(),
+                    &[2u8; 10],
+                    vec![AccountMeta::new_readonly(second.pubkey(), true)],
+                ),
+            ],
+            Some(&payer.pubkey()),
+            &[&payer, &second],
+            BLOCKHASH,
+        );
+        let legacy = VersionedTransaction::from(legacy);
+        assert_eq!(charged_size(&legacy, None), wire_len(&legacy));
+
+        // v0 with one address lookup table.
+        let table_key = Pubkey::new_unique();
+        let table_addresses: Vec<Pubkey> = (0..4).map(|_| Pubkey::new_unique()).collect();
+        let ix = Instruction::new_with_bytes(
+            Pubkey::new_unique(),
+            &[3u8; 40],
+            vec![
+                AccountMeta::new(table_addresses[0], false),
+                AccountMeta::new_readonly(table_addresses[1], false),
+                AccountMeta::new_readonly(table_addresses[2], false),
+            ],
+        );
+        let message = v0::Message::try_compile(
+            &payer.pubkey(),
+            &[ix],
+            &[AddressLookupTableAccount {
+                key: table_key,
+                addresses: table_addresses.clone(),
+            }],
+            BLOCKHASH,
+        )
+        .unwrap();
+        assert_eq!(message.address_table_lookups.len(), 1);
+        let v0_tx =
+            VersionedTransaction::try_new(VersionedMessage::V0(message), &[&payer]).unwrap();
+        let loaded = LoadedAddresses {
+            writable: vec![table_addresses[0]],
+            readonly: vec![table_addresses[1], table_addresses[2]],
+        };
+        assert_eq!(charged_size(&v0_tx, Some(loaded)), wire_len(&v0_tx));
+    }
+
+    #[test]
+    fn test_transaction_wire_size_v1_upper_bound() {
+        let payer = Keypair::new();
+        // Without config values the charged size over-counts by exactly the
+        // 20-byte maximal config section.
+        let tx = v1_tx(&payer, 5000, v1::TransactionConfig::default());
+        assert_eq!(charged_size(&tx, None), wire_len(&tx) + 20);
+        // With every config value present it is exact.
+        let full = v1::TransactionConfig {
+            priority_fee: Some(1),
+            compute_unit_limit: Some(200_000),
+            loaded_accounts_data_size_limit: Some(64 * 1024),
+            heap_size: Some(64 * 1024),
+        };
+        let tx = v1_tx(&payer, 5000, full);
+        assert_eq!(charged_size(&tx, None), wire_len(&tx));
+    }
+
+    fn feature_set() -> FeatureSet {
+        FeatureSet::all_enabled()
+    }
+
+    // enable_tx_v1_8k on: the byte budget rejects the transaction that would
+    // push the block past it, atomically, and `remove` gives the bytes back.
+    /// ML-DSA-87: a block of native ML-DSA-87 transfers (7,487 bytes
+    /// each) stops at `MAX_BLOCK_TX_BYTES` when only the byte budget limits
+    /// it; with the default compute-unit limits the block cost limit binds
+    /// first (ML-DSA-87 signers are priced at 38,400 CU), so the byte budget
+    /// does not need tightening for ML-DSA-87.
+    #[test]
+    fn test_block_tx_bytes_limit_mldsa_87_block() {
+        use {
+            crate::block_cost_limits::{MAX_BLOCK_TX_BYTES, MAX_BLOCK_UNITS},
+            x1_mldsa_account::builder::{MlDsaAccountKeypair, transfer},
+        };
+        let key = MlDsaAccountKeypair::from_seed_87(&[87u8; 32]);
+        let tx = runtime_tx(
+            transfer(&key, &Pubkey::new_unique(), 1, BLOCKHASH).unwrap(),
+            None,
+        );
+        let feature_set = feature_set();
+        let cost = CostModel::calculate_cost(&tx, &feature_set);
+        let size = cost.transaction_wire_size();
+        // v1 is charged an upper bound of the wire size (7,487 bytes)
+        assert!((7_487..=7_487 + 16).contains(&size), "{size}");
+        assert_eq!(
+            cost.signature_cost(),
+            SIGNATURE_COST + crate::block_cost_limits::MLDSA_87_VERIFY_COST
+        );
+
+        // Byte budget only.
+        let mut tracker = CostTracker::default();
+        tracker.set_limits(u64::MAX, u64::MAX, u64::MAX, u64::MAX);
+        tracker.set_block_tx_bytes_limit(Some(MAX_BLOCK_TX_BYTES));
+        let fit = MAX_BLOCK_TX_BYTES / size;
+        for _ in 0..fit {
+            tracker.try_add(&cost).unwrap();
+        }
+        assert_eq!(tracker.block_tx_bytes(), fit * size);
+        assert_eq!(
+            tracker.try_add(&cost).unwrap_err(),
+            CostTrackerError::WouldExceedBlockTxBytesLimit
+        );
+        assert_eq!(tracker.transaction_count(), fit);
+
+        // Default limits: the block cost limit is reached first.
+        let mut tracker = CostTracker::default();
+        tracker.set_limits(u64::MAX, MAX_BLOCK_UNITS, u64::MAX, u64::MAX);
+        tracker.set_block_tx_bytes_limit(Some(MAX_BLOCK_TX_BYTES));
+        let mut added = 0u64;
+        let err = loop {
+            match tracker.try_add(&cost) {
+                Ok(_) => added += 1,
+                Err(err) => break err,
+            }
+        };
+        assert_eq!(err, CostTrackerError::WouldExceedBlockMaxLimit);
+        // 1,410 transfers (about 10.6 MB) by compute units vs 2,237 by bytes.
+        assert_eq!(added, MAX_BLOCK_UNITS / cost.sum());
+        assert_eq!(added, 1_410);
+        assert_eq!(tracker.block_tx_bytes(), added * size);
+        assert_eq!(tracker.block_tx_bytes(), 10_573_590);
+        assert_eq!(fit, 2_237);
+        assert!(tracker.block_tx_bytes() < MAX_BLOCK_TX_BYTES);
+    }
+
+    #[test]
+    fn test_block_tx_bytes_limit_enforced() {
+        let payer = Keypair::new();
+        let txs: Vec<_> = (0..3)
+            .map(|_| runtime_tx(v1_tx(&payer, 7_900, v1::TransactionConfig::default()), None))
+            .collect();
+        let feature_set = feature_set();
+        let costs: Vec<_> = txs
+            .iter()
+            .map(|tx| CostModel::calculate_cost(tx, &feature_set))
+            .collect();
+        let size = costs[0].transaction_wire_size();
+        assert!(size > 8_000 && size <= 8_192, "{size}");
+
+        let mut tracker = CostTracker::default();
+        tracker.set_block_tx_bytes_limit(Some(2 * size));
+        assert!(tracker.try_add(&costs[0]).is_ok());
+        assert!(tracker.try_add(&costs[1]).is_ok());
+        assert_eq!(tracker.block_tx_bytes(), 2 * size);
+        let block_cost = tracker.block_cost();
+        assert_eq!(
+            tracker.try_add(&costs[2]).unwrap_err(),
+            CostTrackerError::WouldExceedBlockTxBytesLimit
+        );
+        assert_eq!(
+            TransactionError::from(CostTrackerError::WouldExceedBlockTxBytesLimit),
+            TransactionError::WouldExceedMaxBlockCostLimit
+        );
+        // Nothing was added by the failed attempt.
+        assert_eq!(tracker.block_tx_bytes(), 2 * size);
+        assert_eq!(tracker.block_cost(), block_cost);
+        assert_eq!(tracker.transaction_count(), 2);
+
+        tracker.remove(&costs[1]);
+        assert_eq!(tracker.block_tx_bytes(), size);
+        assert!(tracker.try_add(&costs[2]).is_ok());
+        assert_eq!(tracker.block_tx_bytes(), 2 * size);
+
+        // The limit is inherited by the child bank's tracker and cleared by
+        // `set_limits_max` (ledger-tool --no-block-cost-limits).
+        let child = tracker.new_from_parent_limits();
+        assert_eq!(child.get_block_tx_bytes_limit(), Some(2 * size));
+        assert_eq!(child.block_tx_bytes(), 0);
+        tracker.set_limits_max();
+        assert_eq!(tracker.get_block_tx_bytes_limit(), None);
+    }
+
+    // enable_tx_v1 off: no byte budget and no byte accounting, so the
+    // tracker behaves exactly as before.
+    #[test]
+    fn test_block_tx_bytes_limit_unset_by_default() {
+        let payer = Keypair::new();
+        let feature_set = feature_set();
+        let txs: Vec<_> = (0..64)
+            .map(|_| runtime_tx(v1_tx(&payer, 7_900, v1::TransactionConfig::default()), None))
+            .collect();
+        let mut tracker = CostTracker::default();
+        assert_eq!(tracker.get_block_tx_bytes_limit(), None);
+        for tx in &txs {
+            let cost = CostModel::calculate_cost(tx, &feature_set);
+            assert!(tracker.try_add(&cost).is_ok());
+        }
+        assert_eq!(tracker.transaction_count(), 64);
+        assert_eq!(tracker.block_tx_bytes(), 0);
+    }
+
+    /// Only v1 transactions count toward the byte budget: a block of legacy
+    /// and v0 transactions (any block that was valid before `enable_tx_v1`)
+    /// never reaches it, however many bytes it carries, so turning the
+    /// budget on does not change the validity of such a block.
+    #[test]
+    fn test_block_tx_bytes_limit_ignores_legacy_and_v0() {
+        let payer = Keypair::new();
+        let feature_set = feature_set();
+        let legacy = VersionedTransaction::try_new(
+            VersionedMessage::Legacy(solana_message::Message::new(
+                &[instruction(1_000)],
+                Some(&payer.pubkey()),
+            )),
+            &[&payer],
+        )
+        .unwrap();
+        let v0 = VersionedTransaction::try_new(
+            VersionedMessage::V0(
+                v0::Message::try_compile(&payer.pubkey(), &[instruction(1_000)], &[], BLOCKHASH)
+                    .unwrap(),
+            ),
+            &[&payer],
+        )
+        .unwrap();
+        let v1 = v1_tx(&payer, 1_000, v1::TransactionConfig::default());
+        let costs = [
+            runtime_tx(legacy, None),
+            runtime_tx(v0, Some(LoadedAddresses::default())),
+            runtime_tx(v1, None),
+        ];
+        let costs: Vec<_> = costs
+            .iter()
+            .map(|tx| CostModel::calculate_cost(tx, &feature_set))
+            .collect();
+        assert_eq!(costs[0].block_budget_bytes(), 0);
+        assert_eq!(costs[1].block_budget_bytes(), 0);
+        assert!(costs[0].transaction_wire_size() > 1_000);
+        assert_eq!(
+            costs[2].block_budget_bytes(),
+            costs[2].transaction_wire_size()
+        );
+
+        // A budget smaller than one legacy transaction: 100 legacy and v0
+        // transactions still fit, the first v1 transaction does not.
+        let mut tracker = CostTracker::default();
+        tracker.set_limits(u64::MAX, u64::MAX, u64::MAX, u64::MAX);
+        tracker.set_block_tx_bytes_limit(Some(512));
+        for _ in 0..50 {
+            tracker.try_add(&costs[0]).unwrap();
+            tracker.try_add(&costs[1]).unwrap();
+        }
+        assert_eq!(tracker.block_tx_bytes(), 0);
+        assert_eq!(
+            tracker.try_add(&costs[2]).unwrap_err(),
+            CostTrackerError::WouldExceedBlockTxBytesLimit
+        );
+        tracker.remove(&costs[0]);
+        assert_eq!(tracker.block_tx_bytes(), 0);
+    }
+
+    #[test]
+    fn test_max_block_tx_bytes_value() {
+        // 16 MiB: 2,048 maximal 8 KiB v1 transactions.
+        assert_eq!(MAX_BLOCK_TX_BYTES, 16 * 1024 * 1024);
+        assert_eq!(MAX_BLOCK_TX_BYTES / 8192, 2048);
     }
 }

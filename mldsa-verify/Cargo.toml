@@ -1,0 +1,30 @@
+[package]
+name = "x1-mldsa-verify"
+description = "The single ML-DSA (FIPS 204) signature verification entry point used by the X1 validator (precompile, sol_mldsa_verify syscall, native ML-DSA account signers)."
+documentation = "https://docs.rs/x1-mldsa-verify"
+version = { workspace = true }
+authors = { workspace = true }
+repository = { workspace = true }
+homepage = { workspace = true }
+license = { workspace = true }
+edition = { workspace = true }
+
+[package.metadata.docs.rs]
+targets = ["x86_64-unknown-linux-gnu"]
+
+[dependencies]
+# AWS-LC (C, via aws-lc-sys) is the only verify backend, on every
+# architecture: every validator must accept/reject identically, and a verify
+# disagreement between validators is a consensus fork.
+aws-lc-sys = { workspace = true }
+log = { workspace = true }
+
+[dev-dependencies]
+# RustCrypto `ml-dsa` is the differential oracle in the tests only; it is not
+# on the consensus path.
+hex = { workspace = true }
+ml-dsa = { workspace = true, features = ["alloc"] }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

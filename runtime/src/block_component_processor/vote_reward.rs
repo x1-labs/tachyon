@@ -56,6 +56,11 @@ pub(super) fn calc_vote_rewards_update_vote_states(
     };
 
     let current_slot = bank.slot();
+    // X1: keep a vote account's ML-DSA identity anchor record (its last 128
+    // bytes) when the account is rewritten below.
+    let preserve_identity_anchor = bank
+        .feature_set
+        .is_active(&agave_feature_set::enable_mldsa_identity_anchor::id());
     let (reward_slot_accounts, reward_slot_total_stake) = {
         let epoch_stakes = bank.epoch_stakes_from_slot(reward_slot).ok_or(
             CalcVoteRewardUpdateVoteStatesError::MissingEpochStakes {
@@ -139,6 +144,7 @@ pub(super) fn calc_vote_rewards_update_vote_states(
             validator_to_reward,
             validator_reward,
             &final_cert_input,
+            preserve_identity_anchor,
         ) {
             paid_vote_accounts.push((validator_to_reward, account_data));
         }
@@ -156,6 +162,7 @@ pub(super) fn calc_vote_rewards_update_vote_states(
                     current_slot_leader_vote_pubkey,
                     total_leader_reward,
                     &final_cert_input,
+                    preserve_identity_anchor,
                 ) {
                     paid_vote_accounts.push((current_slot_leader_vote_pubkey, account_data));
                 }
@@ -211,6 +218,7 @@ fn update_vote_account(
     validator_vote_pubkey: Pubkey,
     reward: u64,
     final_cert_input: &Option<(&HashSet<Pubkey>, Slot)>,
+    preserve_identity_anchor: bool,
 ) -> Option<AccountSharedData> {
     let versions = bincode::deserialize(account.account().data()).ok()?;
     let mut handle = VoteStateHandler::try_new_from_vote_state_versions(versions).ok()?;
@@ -230,6 +238,20 @@ fn update_vote_account(
     handle
         .serialize_into(paid_account.data_as_mut_slice())
         .ok()?;
+    if preserve_identity_anchor {
+        use x1_mldsa_program::identity_anchor::{AnchorRecord, RECORD_OFFSET};
+        let old = account.account().data();
+        if AnchorRecord::from_vote_account_data(old).is_some() {
+            if let (Some(dst), Some(src)) = (
+                paid_account.data_as_mut_slice().get_mut(RECORD_OFFSET..),
+                old.get(RECORD_OFFSET..),
+            ) {
+                if dst.len() == src.len() {
+                    dst.copy_from_slice(src);
+                }
+            }
+        }
+    }
     Some(paid_account)
 }
 
@@ -394,7 +416,8 @@ mod tests {
         let epoch = 1234;
         let reward = 3453423;
         let account_shared_data =
-            update_vote_account(epoch, 0, &account, Pubkey::default(), reward, &None).unwrap();
+            update_vote_account(epoch, 0, &account, Pubkey::default(), reward, &None, false)
+                .unwrap();
         let vote_state = vote_state_from_account(&account_shared_data);
         assert_eq!(reward, vote_state.epoch_credits().last().unwrap().1);
     }

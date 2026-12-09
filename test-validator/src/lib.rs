@@ -148,6 +148,11 @@ pub struct TestValidatorGenesis {
     pub transaction_account_lock_limit: Option<usize>,
     pub geyser_plugin_manager: Arc<ArcSwap<GeyserPluginManager>>,
     admin_rpc_service_post_init: Arc<RwLock<Option<AdminRpcRequestMetadataPostInit>>>,
+    /// X1: ML-DSA identity key (`--mldsa-identity`), see
+    /// `solana_core::mldsa_identity_service`.
+    pub mldsa_identity: Option<Arc<solana_core::mldsa_identity_service::MlDsaIdentityKeypair>>,
+    /// X1: next ML-DSA identity key during a rotation (`--mldsa-identity-next`).
+    pub mldsa_identity_next: Option<Arc<solana_core::mldsa_identity_service::MlDsaIdentityKeypair>>,
 }
 
 impl Default for TestValidatorGenesis {
@@ -184,6 +189,8 @@ impl Default for TestValidatorGenesis {
             geyser_plugin_manager: Arc::new(ArcSwap::new(Arc::new(GeyserPluginManager::default()))),
             admin_rpc_service_post_init:
                 Arc::<RwLock<Option<AdminRpcRequestMetadataPostInit>>>::default(),
+            mldsa_identity: None,
+            mldsa_identity_next: None,
         }
     }
 }
@@ -793,6 +800,29 @@ impl TestValidatorGenesis {
     }
 }
 
+/// `ValidatorTpuConfig::new_for_tests()` leaves the TPU / TPU-forward QUIC
+/// servers at the `QuicStreamerConfig` default stream limit of
+/// `PACKET_DATA_SIZE` (1232 bytes), so a v1 transaction larger than that is
+/// silently dropped by the streamer before it ever reaches sigverify. Match
+/// `agave-validator` (`validator/src/commands/run/execute.rs`), which accepts
+/// streams up to `enable_tx_v1_8k::MAX_TRANSACTION_SIZE` (8192 bytes);
+/// sigverify and the bank still reject v1 transactions until `enable_tx_v1`
+/// and (X1) `enable_x1_tx_v1_fees` are active, and v1 transactions over 4096
+/// bytes until `enable_tx_v1_8k` is.
+fn tpu_config_for_test_validator() -> ValidatorTpuConfig {
+    let mut tpu_config = ValidatorTpuConfig::new_for_tests();
+    for quic_streamer_config in [
+        &mut tpu_config.tpu_quic_server_config.quic_streamer_config,
+        &mut tpu_config.tpu_fwd_quic_server_config.quic_streamer_config,
+    ] {
+        quic_streamer_config.stream_receive_window_size =
+            agave_feature_set::enable_tx_v1_8k::MAX_TRANSACTION_SIZE as u32;
+        quic_streamer_config.max_stream_data_bytes =
+            agave_feature_set::enable_tx_v1_8k::MAX_TRANSACTION_SIZE as u32;
+    }
+    tpu_config
+}
+
 pub struct TestValidator {
     ledger_path: PathBuf,
     preserve_ledger: bool,
@@ -1145,6 +1175,8 @@ impl TestValidator {
             accounts_db_config,
             runtime_config,
             enable_scheduler_bindings: config.enable_scheduler_bindings,
+            mldsa_identity: config.mldsa_identity.clone(),
+            mldsa_identity_next: config.mldsa_identity_next.clone(),
             ..ValidatorConfig::default_for_test()
         };
         if let Some(ref tower_storage) = config.tower_storage {
@@ -1162,7 +1194,7 @@ impl TestValidator {
             rpc_to_plugin_manager_receiver,
             config.start_progress.clone(),
             socket_addr_space,
-            ValidatorTpuConfig::new_for_tests(),
+            tpu_config_for_test_validator(),
             config.admin_rpc_service_post_init.clone(),
             None,
         )?);

@@ -30,6 +30,7 @@ use {
     solana_send_transaction_service::send_transaction_service::{self},
     solana_streamer::quic::{
         DEFAULT_MAX_CONNECTIONS_PER_IPADDR_PER_MINUTE,
+        DEFAULT_MAX_LARGE_TRANSACTIONS_IN_FLIGHT_PER_CONNECTION,
         DEFAULT_MAX_QUIC_CONNECTIONS_PER_STAKED_PEER,
         DEFAULT_MAX_QUIC_CONNECTIONS_PER_UNSTAKED_PEER, DEFAULT_MAX_STAKED_CONNECTIONS,
         DEFAULT_MAX_STREAMS_PER_MS, DEFAULT_MAX_UNSTAKED_CONNECTIONS, DEFAULT_QUIC_ENDPOINTS,
@@ -265,6 +266,7 @@ pub struct DefaultArgs {
     pub tpu_max_fwd_staked_connections: String,
     pub tpu_max_fwd_unstaked_connections: String,
     pub tpu_max_streams_per_ms: String,
+    pub tpu_max_large_transactions_in_flight_per_connection: String,
 
     pub num_quic_endpoints: String,
     pub vote_use_quic: String,
@@ -319,6 +321,8 @@ impl DefaultArgs {
                 .to_string(),
             tpu_max_fwd_unstaked_connections: 0.to_string(),
             tpu_max_streams_per_ms: DEFAULT_MAX_STREAMS_PER_MS.to_string(),
+            tpu_max_large_transactions_in_flight_per_connection:
+                DEFAULT_MAX_LARGE_TRANSACTIONS_IN_FLIGHT_PER_CONNECTION.to_string(),
             num_quic_endpoints: DEFAULT_QUIC_ENDPOINTS.to_string(),
             banking_trace_dir_byte_limit: BANKING_TRACE_DIR_DEFAULT_BYTE_LIMIT.to_string(),
             block_production_pacing_fill_time_millis: BankingStage::default_fill_time_millis()
@@ -814,6 +818,29 @@ pub fn test_app<'a>(version: &'a str, default_args: &'a DefaultTestArgs) -> App<
                 .long("enable-scheduler-bindings")
                 .takes_value(false)
                 .help("Enables external processes to connect and manage block production"),
+        )
+        .arg(
+            Arg::with_name("mldsa_identity")
+                .long("mldsa-identity")
+                .value_name("KEYFILE")
+                .takes_value(true)
+                .help(
+                    "X1: ML-DSA validator identity key file (mldsa-cli identity-keygen). Its \
+                     binding to the validator identity is published in gossip once \
+                     enable_mldsa_identity_binding is active.",
+                ),
+        )
+        .arg(
+            Arg::with_name("mldsa_identity_next")
+                .long("mldsa-identity-next")
+                .value_name("KEYFILE")
+                .takes_value(true)
+                .requires("mldsa_identity")
+                .help(
+                    "X1: the next ML-DSA identity key, for a rotation of the on-chain identity \
+                     anchor: each slot is signed with whichever of the two keys is anchored for \
+                     it.",
+                ),
         )
         .arg(
             Arg::with_name("deactivate_feature")

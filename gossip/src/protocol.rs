@@ -255,6 +255,27 @@ pub(crate) fn split_gossip_messages<T: Serialize + Debug>(
     })
 }
 
+/// [`split_gossip_messages`] for gossip values, except that every X1 ML-DSA
+/// identity binding chunk travels in a message of its own. A node built
+/// without that value type cannot decode a packet that holds one and drops
+/// the whole packet, so a chunk never shares a packet with values such a
+/// node needs. Without chunks (the gate inactive) the output is exactly
+/// that of `split_gossip_messages`.
+pub(crate) fn split_crds_values(
+    max_chunk_size: usize,
+    values: impl IntoIterator<Item = CrdsValue>,
+) -> impl Iterator<Item = Vec<CrdsValue>> {
+    let (chunks, others): (Vec<_>, Vec<_>) = values
+        .into_iter()
+        .partition(|value| value.mldsa_identity_binding_chunk().is_some());
+    split_gossip_messages(max_chunk_size, others).chain(
+        chunks
+            .into_iter()
+            .filter(move |value| value.bincode_serialized_size() <= max_chunk_size)
+            .map(|value| vec![value]),
+    )
+}
+
 #[cfg(feature = "dev-context-only-utils")]
 pub fn gossip_decode_to_effects(input: &[u8]) -> protosol::protos::GossipEffects {
     use {
@@ -446,7 +467,8 @@ pub fn gossip_decode_to_effects(input: &[u8]) -> protosol::protos::GossipEffects
             | CrdsData::Version(..)
             | CrdsData::NodeInstance(..)
             | CrdsData::RestartLastVotedForkSlots(..)
-            | CrdsData::RestartHeaviestFork(..) => None,
+            | CrdsData::RestartHeaviestFork(..)
+            | CrdsData::MlDsaIdentityBindingChunk(..) => None,
         };
         GossipCrdsData { data: converted }
     }

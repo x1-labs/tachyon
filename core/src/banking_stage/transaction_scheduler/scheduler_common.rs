@@ -248,6 +248,10 @@ impl<Tx: TransactionWithMeta> SchedulingCommon<Tx> {
                             continue;
                         }
                     }
+                    // Drop the transaction (and its reference to the packet
+                    // buffer slot) first, so `remove_by_id` can release a
+                    // slot grown by a large v1 transaction.
+                    drop(transaction);
                     container.remove_by_id(id);
                 }
 

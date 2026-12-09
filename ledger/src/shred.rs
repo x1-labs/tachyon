@@ -87,6 +87,7 @@ mod common;
 pub mod filter;
 pub mod merkle;
 pub mod merkle_tree;
+pub mod mldsa_slot_root;
 mod payload;
 mod shred_code;
 pub(crate) mod shred_data;
@@ -845,6 +846,19 @@ mod tests {
     pub(super) const OFFSET_OF_PARENT_OFFSET: usize =
         OFFSET_OF_FEC_SET_INDEX + SIZE_OF_FEC_SET_INDEX;
     pub(super) const OFFSET_OF_SHRED_FLAGS: usize = OFFSET_OF_PARENT_OFFSET + SIZE_OF_PARENT_OFFSET;
+
+    // enable_tx_v1_8k: the per-block transaction byte budget leaves ~47% of
+    // a slot's data-shred capacity for entry framing, ticks and FEC padding.
+    #[test]
+    fn test_max_block_tx_bytes_fits_in_slot() {
+        use solana_cost_model::block_cost_limits::MAX_BLOCK_TX_BYTES;
+        let unsigned = ShredData::capacity(/*proof_size:*/ 6, /*resigned:*/ false).unwrap() as u64;
+        let signed = ShredData::capacity(/*proof_size:*/ 6, /*resigned:*/ true).unwrap() as u64;
+        assert_eq!((unsigned, signed), (963, 899));
+        let slot_capacity = MAX_DATA_SHREDS_PER_SLOT as u64 * unsigned;
+        assert_eq!(slot_capacity, 31_555_584);
+        assert!(MAX_BLOCK_TX_BYTES * 100 / slot_capacity <= 55);
+    }
 
     #[test]
     fn test_shred_constants() {

@@ -314,7 +314,22 @@ impl VoteStateHandler {
                     return Err(InstructionError::AccountNotRentExempt);
                 }
                 // Vote account is large enough to store the newest version of vote state
-                vote_account.set_state(&VoteStateVersions::V4(Box::new(v4)))
+                let versions = VoteStateVersions::V4(Box::new(v4));
+                // X1: the vote state never reaches the ML-DSA identity anchor
+                // record in the account's last 128 bytes (largest V4 state
+                // today: 2,341 bytes). Enforced, in release builds too, for
+                // an account that holds a record (only possible once
+                // `enable_mldsa_identity_anchor` is active): a state that
+                // would reach it fails instead of overwriting the anchor.
+                // Accounts without a record take the upstream path.
+                if has_anchor_record_magic(vote_account.get_data())
+                    && bincode::serialized_size(&versions)
+                        .map_err(|_| InstructionError::GenericError)?
+                        > x1_mldsa_program::identity_anchor::RECORD_OFFSET as u64
+                {
+                    return Err(InstructionError::AccountDataTooSmall);
+                }
+                vote_account.set_state(&versions)
             }
         }
     }
@@ -617,6 +632,14 @@ impl VoteStateHandler {
 }
 
 // Computes the vote latency for vote on voted_for_slot where the vote itself landed in current_slot
+/// X1: whether the vote account's last 128 bytes start with the ML-DSA
+/// identity anchor record magic (an anchor record, active or retired).
+fn has_anchor_record_magic(data: &[u8]) -> bool {
+    use x1_mldsa_program::identity_anchor::{RECORD_MAGIC, RECORD_OFFSET};
+    data.get(RECORD_OFFSET..RECORD_OFFSET.saturating_add(RECORD_MAGIC.len()))
+        == Some(&RECORD_MAGIC[..])
+}
+
 pub(crate) fn compute_vote_latency(voted_for_slot: Slot, current_slot: Slot) -> u8 {
     std::cmp::min(current_slot.saturating_sub(voted_for_slot), u8::MAX as u64) as u8
 }
