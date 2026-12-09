@@ -20,7 +20,7 @@ The single gate table (checked against `feature-set/src/lib.rs`: ids, `FEATURE_N
 | `enable_mldsa_identity_anchor` | `HpAdT1iXhao5v6XRhDAbFbTcAETmNzw7Mx64552rFpZj` | the vote program accepts the ML-DSA identity anchor instruction (tag `0x58314941`): a commitment to the validator's ML-DSA identity key in the last 128 bytes of its vote account, set by the new key (proof of possession) and rotated by the anchored key, always with the Ed25519 signatures of the node identity and of the vote account's authorized withdrawer; the ML-DSA signature is an ML-DSA precompile instruction in the same transaction; replay-safe (sequence, and the anchored slot for a re-created account) and bound to the cluster (genesis hash in the signed message). While a vote account holds an active anchor, `UpdateValidatorIdentity` to another identity and a withdraw of the whole balance (close, and so the withdraw / re-initialize reset) also need the anchored key's ML-DSA signature (decision of 2026-12-08). Before activation the instruction fails like any unknown vote instruction; vote accounts and bank hashes are unchanged. Anchors also pin the gossip binding cache ([IDENTITY-KEYS.md](IDENTITY-KEYS.md) §5) | `enable_mldsa_precompile`, v1 accepted, `enable_tx_v1_8k` (the transaction is 4.3-7.9 KB); `enable_mldsa_87` for an ML-DSA-87 key | 7 |
 | `enable_mldsa_slot_signatures` | `36uSbzAU1zyGFgWkkUSeoKo1QcDsfLJfyDmgSZmCBm5u` | leaders started with `--mldsa-identity` end each slot with a trailing signature FEC set (the ML-DSA signature over the merkle root of the slot's last entry FEC set); replay (TowerBFT blocks) recomputes the signed root from the slot's FEC-set chain and marks dead a full slot whose leader has an anchor and no valid signature, or that carries an invalid one or a broken chain; the leader's anchor is that of its first anchored vote account (the pin) in the parent bank; leaders without an anchor are accepted. Block-format change: before activation nothing is produced and a slot ending with the set is dead ([IDENTITY-KEYS.md](IDENTITY-KEYS.md) §6) | – in code; useful after `enable_mldsa_identity_anchor` (without anchors nobody is required to sign) | 8 |
 
-The X1 dev team holds every key except `enable_tx_v1` (v4.1 base). The keypairs are kept off-repo. This is dev code: rotate the keys before any public cluster.
+The X1 dev team holds every key except `enable_tx_v1` (v4.1 base). The keypairs are kept off-repo. This is dev code: rotate the keys before any public cluster (owner decision 2026-12-08, R9b: at activation, not in #71; see the activation checklist below).
 
 ### New ids in this revision
 
@@ -65,6 +65,18 @@ Recommended order:
 6. `enable_mldsa_identity_binding`, independent of steps 1-5. It changes gossip only, not bank hashes. It still waits for the release rule: a v4.1 node cannot decode a binding chunk and drops each packet that holds one (one chunk per packet, so nothing else is lost). Operators first add `--mldsa-identity <KEYFILE>` (from `mldsa-cli identity-keygen`).
 7. `enable_mldsa_identity_anchor`, after steps 2, 4 and 5 (the anchor transaction is an ML-DSA precompile transaction over 4,096 bytes). A vote-program change: it changes bank hashes once used. Validators then run with `--mldsa-identity` and anchor their key (`mldsa-cli identity-anchor`, signed by the node identity and the vote account's withdrawer), early: an anchored validator cannot be locked out by an Ed25519 forger, an unanchored one can. A test cluster on which an older build activated this gate must be reset first (the record and message layouts changed under the same id). Operators back up the anchored key: changing the vote account's node identity or closing it needs it from then on (`mldsa-cli identity-change`, `vote-close`), and a lost key cannot be replaced on that vote account. Key files must be mode 0600 (refused otherwise).
 8. `enable_mldsa_slot_signatures`, after step 7 and once the validators that anchored run with their key (an anchored leader that does not sign loses its slots). A block-format change: a node without this release marks every signed slot dead. Once it is active, an anchor set or rotated later is enforced from the next block on the same fork ([IDENTITY-KEYS.md](IDENTITY-KEYS.md) §6a): operators load the key before anchoring it, and both keys (`--mldsa-identity` + `--mldsa-identity-next`) before rotating. The trailing signature set costs 77,792 B per slot, about 194 KB/s per node (decided 2026-12-08: kept as is). Votes stay Ed25519 by decision (wait for a post-quantum Alpenglow certificate, [IDENTITY-KEYS.md](IDENTITY-KEYS.md) §8).
+
+### Activation checklist
+
+Before the first gate is activated on any public cluster:
+
+1. **Rotate the dev gate keys** (owner decision 2026-12-08, R9b: done at activation, not in #71): generate
+   custody-held keypairs for every gate except `enable_tx_v1`, put their public keys into `feature-set/src/lib.rs`
+   in a release that every validator then runs, and update the ids in these docs. Never activate a gate under a
+   dev key.
+2. Every validator runs that release (release rule below).
+3. Re-check that `enable_tx_v1` is inactive on the cluster (command below).
+4. Activate in the order above, one epoch or more apart.
 
 ## Release rule (fork risk)
 

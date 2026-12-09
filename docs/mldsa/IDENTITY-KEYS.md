@@ -442,8 +442,11 @@ anchored key. Three things are unprotected for a while afterwards:
   key's authorization and the new key's proof of possession), each with its public key, signature and 147-byte
   message: about 7.4 KB each at ML-DSA-87. Built in the runtime test (round R9, the new identity paying, node
   identity and withdrawer signing): **15,236 B at ML-DSA-87 and 8,262 B at ML-DSA-44**, both over the 8,192-byte
-  transaction limit (at -44 by 70 bytes). Closing the gap in one instruction would need a new instruction that
-  carries the new commitment (its own design and gate); not planned now.
+  transaction limit (at -44 by 70 bytes). With the new identity also the vote account's withdrawer (one signer
+  fewer, 96 bytes less) it is **8,166 B at ML-DSA-44, which fits**, and 15,140 B at ML-DSA-87 (built, R9b; sizes
+  only: no test sends the combined transaction). Closing the gap in one instruction would need a new instruction
+  that carries the new commitment (its own design and gate); **decided (R9b): not built**, the gap stays
+  documented; a CLI helper that sends the set right after the change is optional future work.
 
 ### Lockouts (owner decision R8: kept as they are)
 
@@ -451,6 +454,7 @@ Two ways a validator can lose an anchored vote account, both kept by decision an
 
 * **Lost key.** If the anchored key is lost, the anchor cannot be rotated, replaced or ended, and the leader's slots
   on that vote account stay dead (above, "Back up the anchored key"). Recovery: a new node identity and vote account.
+  A withdrawer-authorized reset is deferred until withdrawers can be ML-DSA accounts (owner decision R9b).
 * **Anchor first.** Whoever first anchors a key for an unanchored vote account decides the key; if that is not the
   validator, its slots are dead from the next block on and the same recovery applies. **Since R8 a set needs the
   node identity and the vote account's authorized withdrawer** (and the ML-DSA key's proof of possession). So:
@@ -536,10 +540,16 @@ by the leader's Ed25519 shred signature and nothing else. Replay therefore never
    FEC set 0 is present, the last-in-slot shred is in the last FEC set. **Which proofs are recomputed** depends on
    how the shreds reached the blockstore (round R9, third independent review, F-1: fail closed):
    * **live replay of a slot this node did not lead** (`signed_slot_root_of_stored`): the merkle root of each FEC set
-     is recomputed from the proof of its first stored shred. Sound because these shreds arrive only through the
+     is recomputed from the proof of its first stored shred. Sound because these shreds arrive through the
      blockstore's untrusted insert path (turbine, repair, erasure recovery), which stores a data shred only if the
      root recomputed from its own proof is the root recorded for its FEC set (`check_merkle_root_consistency`; a
-     shred of another version is refused and reported as a duplicate). Tested for every path:
+     shred of another version is refused and reported as a duplicate). Not literally all of them: a slot the node
+     led under another identity before a restart, or a ledger copied with `agave-ledger-tool blockstore copy`, can
+     hold trusted inserts. The property then rests on two more rules (upstream behaviour, R9b note): a trusted
+     insert also records the FEC set's `MerkleRootMeta` (`check_insert_data_shred`), so every later untrusted shred
+     of that set is checked against the leader's own root; and a leader never starts a slot that already has
+     shreds (`PohRecorder`, `has_existing_shreds_for_slot`), so no trusted insert lands in a set that already holds
+     another root. Tested for every path:
      `blockstore_keeps_one_merkle_root_per_fec_set` (the other version arrives later) and
      `blockstore_one_merkle_root_per_fec_set_every_untrusted_path` (the set's first shred is a coding shred, both
      versions in one batch, the other version first, coding shreds of the other version arriving to recover from,
@@ -596,6 +606,10 @@ the last **entry** FEC set, not the root of the trailing set itself, which is th
 forger can re-wrap the genuine record in a differently shredded trailing set (other padding, other coding shreds) and
 obtain the same entries and bank hash under another block id. Under TowerBFT that is a duplicate-block nuisance
 (handled by the existing duplicate-slot machinery), not a safety problem: every version carries the same entries.
+More generally, **a forger can delay an anchored leader's slot but not forge it** (R9b note): the blockstore keeps
+the first version of a FEC set that arrives, so a forger who gets one shred of another version to a node first can
+keep that node from replaying the genuine slot until duplicate handling (dump and repair) resolves it. That is a
+liveness effect; votes are still Ed25519, which gives such a forger stronger means anyway.
 Alpenglow votes and certifies block ids, so a port must make the signature cover the block id (for example the
 double-merkle root over all FEC sets, with the record outside the signed range) rather than carry this rule over
 unchanged.
@@ -941,7 +955,9 @@ cases).
   instruction, or another key in its place (R8, `MissingRequiredSignature`), tampered ML-DSA signature, a signature
   by another key, no ML-DSA instruction; set (signed by node identity and withdrawer; prints the transaction sizes:
   7,804 / 7,900 B at -87, 4,317 / 4,413 B at -44, node identity paying / separate payer; and, built only, an
-  identity change plus the new identity's set in one transaction: 15,236 B at -87, 8,262 B at -44, both over 8,192); replayed set; a "rotation"
+  identity change plus the new identity's set in one transaction: 15,236 B at -87, 8,262 B at -44, both over 8,192
+  with a separate withdrawer; with the new identity also the withdrawer 15,140 B at -87 and 8,166 B at -44, which
+  fits (R9b)); replayed set; a "rotation"
   signed by the new key itself; a rotation with a stale sequence or another anchored slot; a rotation without the
   withdrawer; a set signed for another cluster's genesis hash; rotation by the anchored key (anchored slot kept, checked
   in a child bank); replayed rotation. Decision 7, each a real transaction: `UpdateValidatorIdentity` without the
@@ -1110,11 +1126,14 @@ cases).
    section 6, "What binds the signature to the block"), and **a reused first set is accepted and documented**
    (section 5, "Exception: a first set").
 
-Open for the owner:
+Formerly open for the owner, all **decided 2026-12-08 8:43 PM (R9b)**:
 
-* Gossip pins are not used to reject blocks; only on-chain anchors are (section 4, "Precedence"). Confirm.
-* A withdrawer-authorized reset after key loss would undo decision 7 for Ed25519 withdrawers; revisit when
-  withdrawers can be ML-DSA accounts?
-* The identity-change gap (section 5): close it with a combined change-and-set instruction (new design and gate), or
-  keep it documented?
-* Gate keys are dev keys: rotate them before any public cluster.
+11. **Identity-change gap: stays documented.** No combined change-and-set instruction (section 5, "Identity change:
+    the gap"): one transaction is over 8 KB at ML-DSA-87, and at ML-DSA-44 it fits only when the new identity is
+    also the withdrawer (8,166 B; 8,262 B with a separate withdrawer). A back-to-back CLI helper is optional future
+    work.
+12. **A reused first set stays accepted.** No message version 4 (section 5, "Exception: a first set").
+13. **Gossip pins never decide block validity; only on-chain anchors do.** Confirmed (section 4, "Precedence").
+14. **The dev gate keys are rotated at activation**, before any public cluster; not in #71 ([`rollout.md`](rollout.md)).
+15. **A withdrawer-authorized lost-key reset is deferred** until withdrawers can be ML-DSA accounts (section 5,
+    "Lockouts"; decision 7 stands).

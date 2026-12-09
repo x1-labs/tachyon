@@ -201,7 +201,8 @@ budget alone would allow 2,237.
 * **Protected:** funds and authority held by native ML-DSA accounts, and any program logic that requires an
   ML-DSA verification (precompile or syscall).
 * **Protected for validators that anchored an ML-DSA identity key** (§8): their blocks. A slot of an anchored
-  leader needs a valid ML-DSA signature over its entries, so a forged Ed25519 identity cannot produce them.
+  leader needs a valid ML-DSA signature over its entries, so a forged Ed25519 identity cannot produce them. It can
+  still delay them on a node (§8.6).
 * **Not protected by this release:** Ed25519-only accounts (they must migrate, §9); votes and gossip values,
   which are still signed and verified as Ed25519; the blocks of validators without an anchor (§8.6); the
   upgrade authority of
@@ -236,8 +237,8 @@ bound to its node identity **while Ed25519 still holds**, and anchored leaders s
 | **vote-account anchor** | a SHA-256 commitment to the key (level, public key, node identity, vote account) in a 128-byte record in the last bytes of the validator's 3,762-byte vote account | `enable_mldsa_identity_anchor` |
 | **slot signatures** | the leader ends each slot with one extra FEC set that holds its ML-DSA signature over the slot; replay rejects a slot of an anchored leader without a valid one | `enable_mldsa_slot_signatures` |
 
-Only the on-chain anchor decides whether a block is valid. A gossip binding is one node's view and may differ
-between nodes; it is pinned, logged and cross-checked against the anchor, never used in consensus.
+Only the on-chain anchor decides whether a block is valid (an owner decision). A gossip binding is one node's view
+and may differ between nodes; it is pinned, logged and cross-checked against the anchor, never used in consensus.
 
 ### 8.2 The anchor in the vote account
 
@@ -302,7 +303,8 @@ validator runs this release (§10).
 **Lockouts (kept by decision).**
 
 * **Lost key.** If the anchored key is lost, the anchor cannot be rotated or ended and the leader's slots on that
-  vote account stay dead. Recovery is a new node identity and vote account. Back up the key.
+  vote account stay dead. Recovery is a new node identity and vote account. Back up the key. A
+  withdrawer-authorized reset is deferred until withdrawers can be ML-DSA accounts.
 * **Anchor first.** Whoever first anchors a key for an unanchored vote account decides the key. Because a set
   needs the authorized withdrawer, a thief of the validator's hot node identity key alone can no longer do it; an
   attacker who can forge Ed25519 forges the withdrawer too. Anchoring **early**, while Ed25519 holds, is the
@@ -312,8 +314,13 @@ validator runs this release (§10).
 
 * **Identity-change gap.** After a node identity change, the old identity's remaining leader slots (current and
   next epoch) and the new identity's slots until its own set lands need no signature. Change and set do not fit
-  one transaction: 15,236 bytes at -87 and 8,262 bytes at -44, both over 8,192. Send the set right after the
-  change and keep the old keys two epochs.
+  one transaction with a separate withdrawer: 15,236 bytes at -87 and 8,262 bytes at -44, both over 8,192 (at -44
+  with the new identity also the withdrawer it is 8,166 bytes and fits). Send the set right after the change and
+  keep the old keys two epochs. Decided: the gap stays documented; no combined instruction.
+* **Delay, not forgery.** The blockstore keeps the first version of a FEC set that arrives, so an Ed25519 forger
+  who gets one shred of another version to a node first can delay that node's replay of an anchored leader's
+  genuine slot until duplicate handling resolves it. Votes are still Ed25519, so such a forger has stronger means
+  against liveness anyway.
 * **8 KB transactions.** An ML-DSA-87 set leaves under 400 bytes; multisig or program withdrawers (through CPI)
   have little room at -87, about 3.8 KB at -44.
 * **Alpenglow.** Slot signatures are produced and checked on TowerBFT blocks only. The signature covers the last
@@ -408,7 +415,7 @@ are accepted only once both are active, so they are never priced from compute-bu
   cheapest block resource to fill: about 0.006 XNT of minimum fees (4,096 transactions of 4,096 bytes at
   1,500 lamports) versus 0.6 XNT for the 60M-CU compute limit. Fee rules are unchanged here; pricing every v1 byte
   (or counting bytes in scheduler priority) is a follow-up.
-* Feature-gate keys are development keys and must be replaced before any public cluster.
+* Feature-gate keys are development keys; they are rotated at activation, before any public cluster.
 * Not yet run: a mixed cluster of v4.1 validators and validators running this release.
 
 ## 12. How it was tested

@@ -14,7 +14,8 @@ in the design guide (§17) or the rollout notes where it belongs.
   block). On 2026-12-07 its feature account did not exist on mainnet or testnet; the check (a read-only
   `getAccountInfo`, command in `rollout.md`) must be redone right before deploy.
 * **Rotate the dev gate keys.** Every gate id except `enable_tx_v1` is an X1 dev-team key held off-repo; replace
-  them with custody-held keys before any public cluster.
+  them with custody-held keys before any public cluster. **Owner decision (R9b): rotated at activation, not in
+  #71** ([`rollout.md`](rollout.md), activation checklist).
 * **Mixed-binary cluster not tested.** No run had v4.1 validators next to this release (all gates off). By
   design they compute the same bank hashes while every gate is off; this is covered by unit and bank tests
   and the `none` e2e run, not by a cluster test.
@@ -75,8 +76,9 @@ lost-key and anchor-first lockouts are kept as they are (decided).
   proof of possession), so the hot node identity key alone, stolen or misused, can no longer do it. An Ed25519
   forger forges both and still can: against the quantum threat, anchoring early is the protection
   ([`IDENTITY-KEYS.md`](IDENTITY-KEYS.md) section 5, "Lockouts").
-* **Gossip pins are not used to reject blocks.** Only on-chain anchors are (deterministic on every node); a gossip
-  binding is cross-checked against the anchor and otherwise trust-on-first-use.
+* **Gossip pins are not used to reject blocks** (confirmed by the owner, R9b). Only on-chain anchors are
+  (deterministic on every node); a gossip binding is cross-checked against the anchor and otherwise
+  trust-on-first-use.
 * **Anchor activation is one block** (section 6a): a set or rotation applies from the next block on the same fork,
   and a rotation revokes the old key at once. A leader that rotates must run with both keys
   (`--mldsa-identity-next`) or it loses its slots from that block on.
@@ -86,8 +88,8 @@ lost-key and anchor-first lockouts are kept as they are (decided).
 * **A lost anchored key cannot be recovered on its vote account** (decision of 2026-12-08: identity change and close
   need the anchored key; DECIDED R8: kept). No rotation, identity change or close is possible, and the leader's slots on it stay dead.
   Recovery: a new node identity and vote account, anchored with a new key, stake redelegated (slots from the first
-  epoch whose leader schedule includes the new identity). Back up the key. A withdrawer-authorized reset is left for
-  when withdrawers can be ML-DSA accounts.
+  epoch whose leader schedule includes the new identity). Back up the key. A withdrawer-authorized reset is
+  **deferred (owner decision R9b)** until withdrawers can be ML-DSA accounts.
 * **An anchored leader that runs without its key loses its slots** (dead on every other node). Operators run with
   `--mldsa-identity` before anchoring. The keys are not hot-swappable: loading the next key for a rotation
   (`--mldsa-identity-next`) needs a restart, before the rotation is sent.
@@ -98,15 +100,17 @@ lost-key and anchor-first lockouts are kept as they are (decided).
 * **Identity change gap.** After a node identity change (with the anchored key): the old identity's remaining leader
   slots (current and next epoch) are unprotected, since no vote account names it any more; the new identity is
   unanchored until its own set lands; and change + set do not fit in one 8 KB transaction (two self-contained
-  precompile signatures, about 7.4 KB each at ML-DSA-87; built and measured in R9: 15,236 B at -87, 8,262 B at -44,
-  both over 8,192). Send the set right after the change; keep the old keys two epochs. Closing the gap needs
-  a new instruction (own gate); not planned ([`IDENTITY-KEYS.md`](IDENTITY-KEYS.md) section 5).
+  precompile signatures, about 7.4 KB each at ML-DSA-87; built and measured: 15,236 B at -87, 8,262 B at -44 with a
+  separate withdrawer, both over 8,192; at -44 with the new identity also the withdrawer it is 8,166 B and fits).
+  Send the set right after the change; keep the old keys two epochs. **Owner decision (R9b): stays documented**, no
+  combined instruction; a back-to-back CLI helper is optional future work ([`IDENTITY-KEYS.md`](IDENTITY-KEYS.md)
+  section 5).
 * **Anchor messages bind one life of the vote account** (message version 3: the stored record's anchored slot), so a
   rotation, identity change or close authorized in an earlier life of a re-created account is refused. Two lives
   anchored in the same block are not told apart. **A first set is not bound to a life** (R9, third independent review,
   F-2): with no record the position is (0, 0) in every life, so a signed first set can land again on a re-created
   account; it needs the node identity's and the withdrawer's signatures again, so its impact is the anchor-first
-  lockout above. Accepted, documented.
+  lockout above. **Owner decision (R9b): stays accepted, no message version 4.**
 * **Multisig or program withdrawers** reach the anchor, identity change and close through CPI (the precompile
   instruction is found at the top level; not tested), but at ML-DSA-87 the ML-DSA part is about 7.3 KB of the 8 KB
   transaction, leaving under 400 bytes for the multisig program; ML-DSA-44 leaves about 3.8 KB.
@@ -125,6 +129,10 @@ lost-key and anchor-first lockouts are kept as they are (decided).
   slots walk every shred (R9, third independent review, F-1: fail closed where trusted inserts or the rule's cleanup
   escape could be in play). Details: [`IDENTITY-KEYS.md`](IDENTITY-KEYS.md) section 6, "What binds the signature to
   the block" and "Costs".
+* **An Ed25519 forger can delay an anchored leader's slot, not forge it** (R9b note). The blockstore keeps the first
+  version of a FEC set that arrives, so a forger who gets one shred of another version to a node first can keep that
+  node from replaying the genuine slot until the duplicate-slot handling (dump and repair) resolves it: suppression,
+  a liveness effect, not a forged block. Votes are still Ed25519, which gives such a forger stronger means anyway.
 * **The slot signature covers the last entry FEC set's root, not the block id** (the trailing set's root). Under
   TowerBFT a re-wrapped trailing set is a duplicate-block nuisance with the same entries; an Alpenglow port must sign
   the block id instead.

@@ -241,6 +241,11 @@ validator's gossip, its shreds as leader and its votes. The design, with measure
   documented as accepted (it needs the node identity and the withdrawer again); the change-plus-set transaction is
   built and measured (15,236 B at -87, 8,262 B at -44, both over 8 KB); the size guard's gate-off path, the warm
   timing read and the parallel unit run's `ENOMEM` failures are stated.
+* **Fourth independent review** (round R9b, verdict approve, four INFO notes, all docs): the per-set walk's
+  dependence on two more blockstore / PoH rules is named; the -44 change-plus-set fits when the new identity is
+  also the withdrawer (8,166 B, asserted in the runtime test); an Ed25519 forger can delay, not forge, an anchored
+  leader's slot; the live per-set branch is covered by the local cluster only. The owner decided the five open
+  items the same evening ([`DECISIONS.md`](DECISIONS.md), R9b).
 * **Gossip signing** (phased): per-value ML-DSA does not fit a packet, and batched roots cost about 690 KB/s per
   node at 1,000 validators. ML-DSA stays on the binding, with ContactInfo later.
 * **Votes** (decided Dec 8: wait for a post-quantum Alpenglow certificate; not built): per-vote ML-DSA-87 at 1,000

@@ -208,7 +208,12 @@ signature to the block"), tests added or changed:
   version's, with the same entry bytes, stored by a trusted insert) are dead at start-up ("shreds of FEC set 0
   disagree on its merkle root"), while the per-set walk would have returned the signed root.
 * `solana-core` `consensus::progress_map::test_mldsa_slot_root_per_fec_set_only_for_other_leaders`: the replay
-  stage takes one proof per FEC set only for banks this node did not create as leader.
+  stage takes one proof per FEC set only for banks this node did not create as leader (it tests `ForkProgress::new`;
+  the identity comparison is in `new_from_bank`). No unit test drives `confirm_slot` with the flag true: the live
+  per-set branch is exercised by the three-node local cluster (gate on); an inverted flag would fail the two
+  `trusted_mixed_set` cases.
+* R9b: the runtime test also builds the -44 change + set with the new identity as the withdrawer: 8,166 B, under
+  8,192 (asserted; 15,140 B at -87, over).
 * `solana-runtime` `test_mldsa_identity_anchor_set_rotate_and_rejections`: also builds (does not send) an identity
   change plus the new identity's set in one transaction and asserts it is over 8,192 bytes: 15,236 B at -87,
   8,262 B at -44.
