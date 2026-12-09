@@ -14746,10 +14746,35 @@ fn test_mldsa_identity_anchor_set_rotate_and_rejections() {
         ))
         .unwrap();
         println!(
-            "ML-DSA-{level} identity change + set transaction: {size} bytes (new identity pays)"
+            "ML-DSA-{level} identity change + set transaction: {size} bytes (new identity pays, \
+             separate withdrawer)"
         );
-        // Over the 8,192-byte limit at both levels.
+        // Over the 8,192-byte limit at both levels with a separate withdrawer.
         assert!(size > 8192);
+        // R9b: with the new identity as the vote account's withdrawer too (one
+        // signer fewer), the ML-DSA-44 transaction fits; ML-DSA-87 does not.
+        let mut one_signer = vec![
+            identity_change_authorization(&old_key, &genesis, &vote, &record_now, &new_node_pk)
+                .unwrap(),
+            vote_instruction::update_validator_identity(&vote, &new_node_pk, &new_node_pk),
+        ];
+        one_signer.extend(
+            set_anchor_instructions(
+                &new_key,
+                &genesis,
+                at(&vote, &new_node_pk, &new_node_pk),
+                RecordPosition::of(Some(&record_now)),
+            )
+            .unwrap(),
+        );
+        let one_signer_size =
+            wincode::serialized_size(&anchor_tx(&bank, &new_node, &[&new_node], &one_signer))
+                .unwrap();
+        println!(
+            "ML-DSA-{level} identity change + set transaction: {one_signer_size} bytes (new \
+             identity pays and is the withdrawer)"
+        );
+        assert_eq!(one_signer_size <= 8192, level == 44);
     }
     let vote_before = bank.get_account(&vote).unwrap();
     // Without the ML-DSA signature (the withdrawer and the new identity sign).

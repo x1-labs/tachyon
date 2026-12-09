@@ -136,7 +136,12 @@ impl ForkProgress {
         // the blockstore inserts as trusted (no one-root-per-FEC-set check);
         // if it is ever replayed from the blockstore, the ML-DSA slot
         // signature check walks every shred. Other slots' shreds arrive
-        // through the untrusted insert path only.
+        // through the untrusted insert path, except a slot this node led
+        // under another identity before a restart, or a copied ledger. Those
+        // stay sound by two more blockstore / PoH rules: a trusted insert also
+        // records the FEC set's merkle root meta, so later untrusted shreds
+        // of the set are checked against it, and a leader never starts a slot
+        // that already has shreds (`PohRecorder`, `has_existing_shreds_for_slot`).
         replay_progress.mldsa_slot_root_per_fec_set = !is_leader_slot;
         Self {
             is_dead: false,
