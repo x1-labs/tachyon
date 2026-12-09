@@ -5,9 +5,13 @@
 //! vote account.
 //!
 //! Every signed message carries the cluster's genesis hash
-//! (`genesis_hash`, e.g. from the `getGenesisHash` RPC method).
+//! (`genesis_hash`, e.g. from the `getGenesisHash` RPC method) and the
+//! position (sequence and anchored slot) of the record stored in the vote
+//! account ([`RecordPosition::of`] of the record read over RPC). A set or
+//! rotation must also be signed by the vote account's authorized
+//! withdrawer.
 
-pub use x1_mldsa_program::identity_anchor::{ANCHOR_CONTEXT, AnchorRecord};
+pub use x1_mldsa_program::identity_anchor::{ANCHOR_CONTEXT, AnchorRecord, RecordPosition};
 use {
     crate::{IdentityError, MlDsaIdentityKeypair},
     solana_instruction::Instruction,
@@ -40,45 +44,59 @@ pub fn anchor_commitment(
     )
 }
 
+/// The vote account an anchor change is for: its address, node identity and
+/// authorized withdrawer (both must sign the transaction).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AnchorTarget<'a> {
+    pub vote_account: &'a Pubkey,
+    pub node_identity: &'a Pubkey,
+    pub withdrawer: &'a Pubkey,
+}
+
 fn build(
     signer: &MlDsaIdentityKeypair,
     ix: AnchorInstruction,
     genesis_hash: &[u8; 32],
-    vote_account: &Pubkey,
-    node_identity: &Pubkey,
-    sequence: u64,
+    target: AnchorTarget,
+    position: RecordPosition,
 ) -> Result<[Instruction; 2], IdentityError> {
-    let message = ix.message(genesis_hash, vote_account, node_identity, sequence);
+    let message = ix.message(
+        genesis_hash,
+        target.vote_account,
+        target.node_identity,
+        position,
+    );
     let signature = signer.sign_anchor_message(&message);
     anchor_instructions(
         genesis_hash,
-        vote_account,
-        node_identity,
+        target.vote_account,
+        target.node_identity,
+        target.withdrawer,
         &ix,
         parameter_set(signer)?,
         signer.public_key(),
         &signature,
-        sequence,
+        position,
     )
     .map_err(|_| IdentityError::Malformed("anchor instruction"))
 }
 
 /// First set: `key` signs its own commitment (proof of possession).
-/// `sequence` is the vote account's current record sequence (0 if it has
-/// none; a retired record keeps its sequence).
+/// `position` is that of the vote account's stored record
+/// ([`RecordPosition::of`]; zeros if it has none; a retired record keeps
+/// its sequence and anchored slot).
 pub fn set_anchor_instructions(
     key: &MlDsaIdentityKeypair,
     genesis_hash: &[u8; 32],
-    vote_account: &Pubkey,
-    node_identity: &Pubkey,
-    sequence: u64,
+    target: AnchorTarget,
+    position: RecordPosition,
 ) -> Result<[Instruction; 2], IdentityError> {
     let ix = AnchorInstruction {
         op: OP_SET,
         level: key.level().as_u8(),
-        commitment: anchor_commitment(key, node_identity, vote_account),
+        commitment: anchor_commitment(key, target.node_identity, target.vote_account),
     };
-    build(key, ix, genesis_hash, vote_account, node_identity, sequence)
+    build(key, ix, genesis_hash, target, position)
 }
 
 /// Rotation: the anchored key `old_key` signs the commitment of `new_key`.
@@ -86,23 +104,15 @@ pub fn rotate_anchor_instructions(
     old_key: &MlDsaIdentityKeypair,
     new_key: &MlDsaIdentityKeypair,
     genesis_hash: &[u8; 32],
-    vote_account: &Pubkey,
-    node_identity: &Pubkey,
-    sequence: u64,
+    target: AnchorTarget,
+    position: RecordPosition,
 ) -> Result<[Instruction; 2], IdentityError> {
     let ix = AnchorInstruction {
         op: OP_ROTATE,
         level: new_key.level().as_u8(),
-        commitment: anchor_commitment(new_key, node_identity, vote_account),
+        commitment: anchor_commitment(new_key, target.node_identity, target.vote_account),
     };
-    build(
-        old_key,
-        ix,
-        genesis_hash,
-        vote_account,
-        node_identity,
-        sequence,
-    )
+    build(old_key, ix, genesis_hash, target, position)
 }
 
 fn authorization(
@@ -162,21 +172,31 @@ mod tests {
         let old = MlDsaIdentityKeypair::from_seed(Level::MlDsa87, &[3; 32]).unwrap();
         let new = MlDsaIdentityKeypair::from_seed(Level::MlDsa44, &[4; 32]).unwrap();
         let genesis = [7; 32];
-        for (ixs, signer, sequence) in [
+        let withdrawer = Pubkey::new_from_array([8; 32]);
+        let target = AnchorTarget {
+            vote_account: &vote,
+            node_identity: &node,
+            withdrawer: &withdrawer,
+        };
+        let anchored = RecordPosition {
+            sequence: 1,
+            anchored_slot: 5,
+        };
+        for (ixs, signer, position) in [
             (
-                set_anchor_instructions(&old, &genesis, &vote, &node, 0).unwrap(),
+                set_anchor_instructions(&old, &genesis, target, RecordPosition::default()).unwrap(),
                 &old,
-                0,
+                RecordPosition::default(),
             ),
             (
-                rotate_anchor_instructions(&old, &new, &genesis, &vote, &node, 1).unwrap(),
+                rotate_anchor_instructions(&old, &new, &genesis, target, anchored).unwrap(),
                 &old,
-                1,
+                anchored,
             ),
         ] {
             let parsed = parse_self_contained(&ixs[0].data).unwrap();
             let ix = AnchorInstruction::decode(&ixs[1].data).unwrap();
-            assert_eq!(parsed.message, ix.message(&genesis, &vote, &node, sequence));
+            assert_eq!(parsed.message, ix.message(&genesis, &vote, &node, position));
             assert_eq!(parsed.public_key, signer.public_key());
             assert_eq!(parsed.context, ANCHOR_CONTEXT);
             // The precompile check: AWS-LC verifies the signature.
@@ -198,13 +218,17 @@ mod tests {
                 )
                 .is_ok()
             );
-            assert_eq!(ixs[1].accounts.len(), 2);
+            assert_eq!(ixs[1].accounts.len(), 3);
             assert!(ixs[1].accounts[0].is_writable && !ixs[1].accounts[0].is_signer);
             assert!(ixs[1].accounts[1].is_signer && !ixs[1].accounts[1].is_writable);
+            assert_eq!(ixs[1].accounts[2].pubkey, withdrawer);
+            assert!(ixs[1].accounts[2].is_signer && !ixs[1].accounts[2].is_writable);
         }
         assert_eq!(
             AnchorInstruction::decode(
-                &set_anchor_instructions(&old, &genesis, &vote, &node, 0).unwrap()[1].data
+                &set_anchor_instructions(&old, &genesis, target, RecordPosition::default())
+                    .unwrap()[1]
+                    .data
             )
             .unwrap()
             .commitment,

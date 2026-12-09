@@ -3557,8 +3557,8 @@ pub mod tests {
             x1_mldsa_identity::{
                 Level, MlDsaIdentityKeypair,
                 anchor::{
-                    AnchorRecord, anchor_commitment, rotate_anchor_instructions,
-                    set_anchor_instructions,
+                    AnchorRecord, AnchorTarget, RecordPosition, anchor_commitment,
+                    rotate_anchor_instructions, set_anchor_instructions,
                 },
             },
             x1_mldsa_program::identity_anchor::RECORD_OFFSET,
@@ -3572,6 +3572,9 @@ pub mod tests {
             pub vote: Pubkey,
             /// The leader's second vote account (5,000 SOL: the most stake).
             pub vote2: Pubkey,
+            /// The vote accounts' authorized withdrawers (their own keypairs
+            /// in genesis), by address.
+            pub withdrawers: Vec<(Pubkey, Keypair)>,
             pub bank_forks: Arc<RwLock<BankForks>>,
             pub bank0: Arc<Bank>,
         }
@@ -3585,6 +3588,15 @@ pub mod tests {
         /// anchored on `vote` in genesis (hence in the epoch stake snapshot)
         /// if given.
         pub(super) fn fixture(snapshot_key: Option<&MlDsaIdentityKeypair>) -> Fixture {
+            fixture_with(snapshot_key, 0)
+        }
+
+        /// [`fixture`] with `others` more (unstaked) vote accounts of other
+        /// node identities in genesis.
+        pub(super) fn fixture_with(
+            snapshot_key: Option<&MlDsaIdentityKeypair>,
+            others: usize,
+        ) -> Fixture {
             let leader = Keypair::new();
             let keypairs = [
                 ValidatorVoteKeypairs::new(leader.insecure_clone(), Keypair::new(), Keypair::new()),
@@ -3615,14 +3627,36 @@ pub mod tests {
                 genesis_config.accounts.get_mut(&vote).unwrap().data[RECORD_OFFSET..]
                     .copy_from_slice(&record.encode());
             }
+            for _ in 0..others {
+                let (node, vote) = (Pubkey::new_unique(), Pubkey::new_unique());
+                genesis_config.add_account(
+                    vote,
+                    solana_vote_program::vote_state::create_v4_account_with_authorized(
+                        &node,
+                        &vote,
+                        [0; solana_bls_signatures::pubkey::BLS_PUBLIC_KEY_COMPRESSED_SIZE],
+                        &vote,
+                        0,
+                        &vote,
+                        0,
+                        &node,
+                        LAMPORTS_PER_SOL,
+                    ),
+                );
+            }
             let (bank0, bank_forks) =
                 Bank::new_for_tests(&genesis_config).wrap_with_bank_forks_for_tests();
+            let withdrawers = keypairs
+                .iter()
+                .map(|k| (k.vote_keypair.pubkey(), k.vote_keypair.insecure_clone()))
+                .collect();
             Fixture {
                 genesis_config,
                 mint: mint_keypair,
                 leader,
                 vote,
                 vote2,
+                withdrawers,
                 bank_forks,
                 bank0,
             }
@@ -3637,12 +3671,35 @@ pub mod tests {
                 .clone_without_scheduler()
         }
 
-        fn sequence(bank: &Bank, vote: &Pubkey) -> u64 {
-            AnchorRecord::from_vote_account_data(bank.get_account(vote).unwrap().data())
-                .map_or(0, |r| r.sequence)
+        fn position(bank: &Bank, vote: &Pubkey) -> RecordPosition {
+            RecordPosition::of(
+                AnchorRecord::from_vote_account_data(bank.get_account(vote).unwrap().data())
+                    .as_ref(),
+            )
         }
 
-        fn send(f: &Fixture, bank: &Bank, instructions: &[solana_instruction::Instruction]) {
+        fn withdrawer<'a>(f: &'a Fixture, vote: &Pubkey) -> &'a Keypair {
+            &f.withdrawers.iter().find(|(v, _)| v == vote).unwrap().1
+        }
+
+        fn target<'a>(
+            vote: &'a Pubkey,
+            node: &'a Pubkey,
+            withdrawer: &'a Pubkey,
+        ) -> AnchorTarget<'a> {
+            AnchorTarget {
+                vote_account: vote,
+                node_identity: node,
+                withdrawer,
+            }
+        }
+
+        fn send(
+            f: &Fixture,
+            bank: &Bank,
+            withdrawer: &Keypair,
+            instructions: &[solana_instruction::Instruction],
+        ) {
             let message = v1::Message::try_compile_with_config(
                 &f.mint.pubkey(),
                 instructions,
@@ -3654,9 +3711,11 @@ pub mod tests {
                 },
             )
             .unwrap();
-            let tx =
-                VersionedTransaction::try_new(VersionedMessage::V1(message), &[&f.mint, &f.leader])
-                    .unwrap();
+            let tx = VersionedTransaction::try_new(
+                VersionedMessage::V1(message),
+                &[&f.mint, &f.leader, withdrawer],
+            )
+            .unwrap();
             let result = bank
                 .try_process_entry_transactions(vec![tx])
                 .unwrap()
@@ -3668,15 +3727,15 @@ pub mod tests {
         /// A set transaction on `vote` executed in `bank` (the new key's
         /// proof of possession and the node identity's signature).
         pub(super) fn set_on(f: &Fixture, bank: &Bank, vote: &Pubkey, key: &MlDsaIdentityKeypair) {
+            let withdrawer = withdrawer(f, vote);
             let ixs = set_anchor_instructions(
                 key,
                 &bank.genesis_hash().to_bytes(),
-                vote,
-                &f.leader.pubkey(),
-                sequence(bank, vote),
+                target(vote, &f.leader.pubkey(), &withdrawer.pubkey()),
+                position(bank, vote),
             )
             .unwrap();
-            send(f, bank, &ixs);
+            send(f, bank, withdrawer, &ixs);
         }
 
         pub(super) fn set(f: &Fixture, bank: &Bank, key: &MlDsaIdentityKeypair) {
@@ -3692,16 +3751,16 @@ pub mod tests {
             old: &MlDsaIdentityKeypair,
             new: &MlDsaIdentityKeypair,
         ) {
+            let withdrawer = withdrawer(f, vote);
             let ixs = rotate_anchor_instructions(
                 old,
                 new,
                 &bank.genesis_hash().to_bytes(),
-                vote,
-                &f.leader.pubkey(),
-                sequence(bank, vote),
+                target(vote, &f.leader.pubkey(), &withdrawer.pubkey()),
+                position(bank, vote),
             )
             .unwrap();
-            send(f, bank, &ixs);
+            send(f, bank, withdrawer, &ixs);
         }
 
         pub(super) fn rotate(
@@ -3987,6 +4046,46 @@ pub mod tests {
             change_identity(&bank1, &f.vote, &Pubkey::new_unique());
             bank1.freeze();
             assert_eq!(anchors(&f, &child(&f, &bank1, 2)), vec![]);
+        }
+
+        /// Review F-4 (a): what replay pays per slot for the pin lookup, a
+        /// scan of every vote account of the parent bank, with 1k, 10k and
+        /// 100k vote accounts (creating one is permissionless, for its node
+        /// identity). Timing only, ignored by default; run in a release
+        /// build: `cargo test --release -p solana-ledger --lib -- --ignored
+        /// x1_measure --nocapture`.
+        #[test]
+        #[ignore]
+        fn x1_measure_leader_identity_anchors_cost() {
+            use std::time::{Duration, Instant};
+            agave_logger::setup_with_default("info");
+            let a = key(1);
+            for others in [1_000, 10_000, 100_000] {
+                let f = fixture_with(Some(&a), others);
+                let bank1 = child(&f, &f.bank0, 1);
+                let accounts = f.bank0.vote_accounts().len();
+                assert!(accounts >= others);
+                let unanchored = Pubkey::new_unique();
+                let times = |leader: &Pubkey, expected: usize| {
+                    let mut v: Vec<Duration> = (0..51)
+                        .map(|_| {
+                            let start = Instant::now();
+                            let found = leader_identity_anchors(&bank1, leader);
+                            let elapsed = start.elapsed();
+                            assert_eq!(found.len(), expected);
+                            elapsed
+                        })
+                        .collect();
+                    v.sort();
+                    v[v.len() / 2]
+                };
+                let anchored = times(&f.leader.pubkey(), 1);
+                let none = times(&unanchored, 0);
+                log::info!(
+                    "x1-measure leader_identity_anchors: {accounts} vote accounts: anchored \
+                     leader {anchored:?}, unanchored leader {none:?} (median of 51)"
+                );
+            }
         }
 
         /// Restart: a bank rebuilt from a snapshot archive gives its children

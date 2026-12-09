@@ -59,10 +59,11 @@ enum Cmd {
     },
     /// Set or rotate the validator's on-chain ML-DSA identity anchor: the
     /// commitment to its ML-DSA identity key in its vote account
-    /// (enable_mldsa_identity_anchor). Signed by the node identity (Ed25519)
-    /// and, through the ML-DSA precompile, by the identity key: the new key
-    /// for a first set, the anchored key for a rotation (--new-key). An
-    /// ML-DSA-87 signer needs enable_tx_v1_8k (the transaction is ~7.6 KB).
+    /// (enable_mldsa_identity_anchor). Signed by the node identity and the
+    /// vote account's authorized withdrawer (Ed25519) and, through the
+    /// ML-DSA precompile, by the identity key: the new key for a first set,
+    /// the anchored key for a rotation (--new-key). An ML-DSA-87 signer needs
+    /// enable_tx_v1_8k (the transaction is ~7.7 KB).
     IdentityAnchor {
         #[command(flatten)]
         net: NetArgs,
@@ -73,6 +74,10 @@ enum Cmd {
         /// node identity). May be the same file as --payer.
         #[arg(long)]
         identity: PathBuf,
+        /// The vote account's authorized withdrawer keypair (Ed25519). May
+        /// be the same file as --payer.
+        #[arg(long)]
+        withdrawer: PathBuf,
         /// ML-DSA identity key: the key to anchor (set), or the anchored key
         /// (rotate).
         #[arg(long)]
@@ -84,6 +89,10 @@ enum Cmd {
         /// vote account).
         #[arg(long)]
         sequence: Option<u64>,
+        /// Anchored slot of the record the change applies to (default: read
+        /// from the vote account).
+        #[arg(long)]
+        anchored_slot: Option<u64>,
         #[command(flatten)]
         txo: TxArgs,
     },
@@ -510,20 +519,26 @@ fn run(cli: Cli) -> Result<()> {
             net,
             vote_account,
             identity,
+            withdrawer,
             key,
             new_key,
             sequence,
+            anchored_slot,
             txo,
         } => {
             use x1_mldsa_identity::{
                 MlDsaIdentityKeypair,
-                anchor::{AnchorRecord, rotate_anchor_instructions, set_anchor_instructions},
+                anchor::{
+                    AnchorRecord, AnchorTarget, RecordPosition, rotate_anchor_instructions,
+                    set_anchor_instructions,
+                },
             };
             let read_key = |path: &PathBuf| {
                 MlDsaIdentityKeypair::read_key_file(path)
                     .map_err(|e| anyhow!("reading ML-DSA identity key {}: {e}", path.display()))
             };
             let identity = read_payer(&identity)?;
+            let withdrawer = read_payer(&withdrawer)?;
             let key = read_key(&key)?;
             let new_key = new_key.as_ref().map(read_key).transpose()?;
             // The signed message carries the cluster's genesis hash.
@@ -531,31 +546,31 @@ fn run(cli: Cli) -> Result<()> {
                 .get_genesis_hash()
                 .with_context(|| format!("getGenesisHash from {}", net.url))?
                 .to_bytes();
-            let sequence = match sequence {
-                Some(sequence) => sequence,
-                None => {
-                    let account = rpc(&net.url)
-                        .get_account(&vote_account)
-                        .with_context(|| format!("reading vote account {vote_account}"))?;
-                    AnchorRecord::from_vote_account_data(&account.data).map_or(0, |r| r.sequence)
-                }
+            // The signed message carries the stored record's sequence and
+            // anchored slot.
+            let stored = if sequence.is_some() && anchored_slot.is_some() {
+                RecordPosition::default()
+            } else {
+                let account = rpc(&net.url)
+                    .get_account(&vote_account)
+                    .with_context(|| format!("reading vote account {vote_account}"))?;
+                RecordPosition::of(AnchorRecord::from_vote_account_data(&account.data).as_ref())
+            };
+            let position = RecordPosition {
+                sequence: sequence.unwrap_or(stored.sequence),
+                anchored_slot: anchored_slot.unwrap_or(stored.anchored_slot),
+            };
+            let (identity_pk, withdrawer_pk) = (identity.pubkey(), withdrawer.pubkey());
+            let target = AnchorTarget {
+                vote_account: &vote_account,
+                node_identity: &identity_pk,
+                withdrawer: &withdrawer_pk,
             };
             let instructions = match &new_key {
-                None => set_anchor_instructions(
-                    &key,
-                    &genesis_hash,
-                    &vote_account,
-                    &identity.pubkey(),
-                    sequence,
-                ),
-                Some(new_key) => rotate_anchor_instructions(
-                    &key,
-                    new_key,
-                    &genesis_hash,
-                    &vote_account,
-                    &identity.pubkey(),
-                    sequence,
-                ),
+                None => set_anchor_instructions(&key, &genesis_hash, target, position),
+                Some(new_key) => {
+                    rotate_anchor_instructions(&key, new_key, &genesis_hash, target, position)
+                }
             }
             .map_err(|e| anyhow!("building the anchor instructions: {e}"))?;
             let label = if new_key.is_some() {
@@ -564,16 +579,19 @@ fn run(cli: Cli) -> Result<()> {
                 "identity-anchor-set"
             };
             eprintln!(
-                "{label}: vote account {vote_account}, signer key {}{}, sequence {sequence}",
+                "{label}: vote account {vote_account}, signer key {}{}, sequence {}, anchored \
+                 slot {}",
                 key.short(),
                 new_key
                     .as_ref()
                     .map(|k| format!(", new key {}", k.short()))
-                    .unwrap_or_default()
+                    .unwrap_or_default(),
+                position.sequence,
+                position.anchored_slot,
             );
             let opts = txo.options(IDENTITY_ANCHOR_CU, PRECOMPILE_LOADED);
-            run_send(&net, &txo, label, &[&identity], |payer, bh| {
-                tx::build_v1_signed(payer, &[&identity], &instructions, bh, &opts)
+            run_send(&net, &txo, label, &[&identity, &withdrawer], |payer, bh| {
+                tx::build_v1_signed(payer, &[&identity, &withdrawer], &instructions, bh, &opts)
             })?;
         }
         Cmd::IdentityChange {

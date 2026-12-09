@@ -139,6 +139,7 @@ declare_process_instruction!(Entrypoint, DEFAULT_COMPUTE_UNITS, |invoke_context|
             invoke_context,
             &instruction_context,
             &mut me,
+            &signers,
         );
     }
 
@@ -5761,6 +5762,68 @@ mod tests {
             assert_eq!(
                 AnchorRecord::from_vote_account_data(vote_account.data()),
                 None
+            );
+        }
+
+        /// Review: the size guard is enforced in release builds too. A vote
+        /// state that would grow into the record fails on an account that
+        /// holds a record (record intact) and takes the upstream path on one
+        /// that does not.
+        #[test]
+        fn vote_state_never_overwrites_the_record() {
+            let keys = Keys {
+                vote: Pubkey::new_unique(),
+                node: Pubkey::new_unique(),
+                voter: Pubkey::new_unique(),
+                withdrawer: Pubkey::new_unique(),
+            };
+            // 36 voter entries end just before the record; Authorize adds a
+            // 37th (EPOCH + 2), which reaches it.
+            let state = max_v4(&keys, 36);
+            assert!(v4_len(&state) <= RECORD_OFFSET);
+            let mut vote_account =
+                AccountSharedData::new(1_000_000_000, VoteStateV4::size_of(), &id());
+            vote_account
+                .set_state(&VoteStateVersions::V4(Box::new(state)))
+                .unwrap();
+            let authorize_voter = authorize(
+                &keys.vote,
+                &keys.voter,
+                &Pubkey::new_unique(),
+                VoteAuthorize::Voter,
+            );
+            // No record: upstream behaviour, the state grows past the offset.
+            let plain = run(&keys, &vote_account, &authorize_voter);
+            let grown = VoteStateV4::deserialize(plain.data(), &keys.vote).unwrap();
+            assert!(v4_len(&grown) > RECORD_OFFSET);
+            // With a record: refused, the record is untouched.
+            let record = AnchorRecord {
+                level: 87,
+                retired: false,
+                sequence: 1,
+                anchored_slot: 42,
+                node_identity: keys.node,
+                commitment: [0xAB; 32],
+            };
+            vote_account.data_as_mut_slice()[RECORD_OFFSET..].copy_from_slice(&record.encode());
+            let refused = run_with(
+                &keys,
+                &vote_account,
+                &authorize_voter,
+                Err(InstructionError::AccountDataTooSmall),
+            );
+            assert_eq!(
+                AnchorRecord::from_vote_account_data(refused.data()),
+                Some(record)
+            );
+            // A retired record is protected the same way.
+            vote_account.data_as_mut_slice()[RECORD_OFFSET..]
+                .copy_from_slice(&record.retire().encode());
+            run_with(
+                &keys,
+                &vote_account,
+                &authorize_voter,
+                Err(InstructionError::AccountDataTooSmall),
             );
         }
     }

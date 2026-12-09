@@ -8,6 +8,11 @@
 //! * the vote account holds a V4 vote state (3,762 bytes, tag 3);
 //! * instruction account 1 is the vote account's node identity and signs
 //!   the transaction (the Ed25519 signature);
+//! * the vote account's authorized withdrawer signs the instruction too
+//!   (instruction account 2 in the client builders; checked like every
+//!   withdrawer authorization of the vote program): the hot node identity
+//!   key alone can never anchor a key, and so can never take identity
+//!   changes and the close away from the withdrawer;
 //! * the transaction has an ML-DSA precompile instruction, self-contained
 //!   and single-signature, with context `x1-mldsa-identity-anchor-v1` over
 //!   the expected message, at the expected level, by:
@@ -15,9 +20,11 @@
 //!     only if the account has no record for its current node identity;
 //!   - `OP_ROTATE`: the anchored key (its public key gives the stored
 //!     commitment);
-//! * the message carries the cluster's genesis hash and the record's
-//!   sequence, so a signed message is good for one change on one cluster
-//!   only.
+//! * the message carries the cluster's genesis hash and the stored record's
+//!   sequence and anchored slot, so a signed message is good for one change
+//!   of one life of the account on one cluster only;
+//! * the current vote state ends before [`RECORD_OFFSET`], so writing the
+//!   record cannot overwrite it.
 //!
 //! The record of a set carries the slot of the set (the *anchored slot*); a
 //! rotation keeps it. With the vote account address it decides which of the
@@ -51,19 +58,23 @@ use {
     solana_transaction_context::{
         instruction::InstructionContext, instruction_accounts::BorrowedInstructionAccount,
     },
+    solana_vote_interface::state::VoteStateVersions,
+    std::collections::HashSet,
     x1_mldsa_program::identity_anchor::{
         AnchorInstruction, AnchorRecord, OP_CHANGE_IDENTITY, OP_CLOSE, OP_ROTATE, OP_SET,
-        RECORD_OFFSET, anchor_message, find_anchor_signature, vote_account_node_identity,
+        RECORD_OFFSET, RecordPosition, anchor_message, find_anchor_signature,
+        vote_account_authorized_withdrawer, vote_account_node_identity,
     },
 };
 
 /// Index of the node identity in the instruction's accounts.
 const NODE_IDENTITY_INDEX: u16 = 1;
 
-pub(crate) fn process(
+pub(crate) fn process<S: std::hash::BuildHasher>(
     invoke_context: &InvokeContext,
     instruction_context: &InstructionContext,
     vote_account: &mut BorrowedInstructionAccount,
+    signers: &HashSet<Pubkey, S>,
 ) -> Result<(), InstructionError> {
     let ix = AnchorInstruction::decode(instruction_context.get_instruction_data())
         .ok_or(InstructionError::InvalidInstructionData)?;
@@ -78,13 +89,24 @@ pub(crate) fn process(
     if !instruction_context.is_instruction_account_signer(NODE_IDENTITY_INDEX)? {
         return Err(InstructionError::MissingRequiredSignature);
     }
+    let withdrawer = vote_account_authorized_withdrawer(vote_account.get_data())
+        .ok_or(InstructionError::InvalidAccountData)?;
+    if !signers.contains(&withdrawer) {
+        return Err(InstructionError::MissingRequiredSignature);
+    }
+    // The record goes after the vote state; never write it over the state.
+    let state_size = bincode::serialized_size(&vote_account.get_state::<VoteStateVersions>()?)
+        .map_err(|_| InstructionError::InvalidAccountData)?;
+    if state_size > RECORD_OFFSET as u64 {
+        return Err(InstructionError::AccountDataTooSmall);
+    }
 
     // The active record for the current node identity, if any; a retired
     // record (or one made for a previous identity) only contributes its
     // sequence (no replay).
     let stored = AnchorRecord::from_vote_account_data(vote_account.get_data());
     let current = AnchorRecord::for_identity(vote_account.get_data(), &node_identity);
-    let sequence = stored.map(|r| r.sequence).unwrap_or(0);
+    let position = RecordPosition::of(stored.as_ref());
 
     // Which key must have signed: the new one (set) or the anchored one
     // (rotate); a rotation keeps the anchored slot.
@@ -104,7 +126,7 @@ pub(crate) fn process(
         &invoke_context.get_genesis_hash(),
         &vote_pubkey,
         &node_identity,
-        sequence,
+        position,
     );
     require_anchor_signature(
         invoke_context,
@@ -118,7 +140,7 @@ pub(crate) fn process(
     let record = AnchorRecord {
         level: ix.level,
         retired: false,
-        sequence: sequence.saturating_add(1),
+        sequence: position.sequence.saturating_add(1),
         anchored_slot,
         node_identity,
         commitment: ix.commitment,
@@ -216,7 +238,7 @@ pub(crate) fn authorize_end_of_anchor(
         &node_identity,
         record.level,
         &subject.to_bytes(),
-        record.sequence,
+        RecordPosition::of(Some(&record)),
     );
     require_anchor_signature(
         invoke_context,
