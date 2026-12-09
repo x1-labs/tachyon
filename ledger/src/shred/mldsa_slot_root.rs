@@ -1276,7 +1276,7 @@ mod tests {
                     false, // is_trusted
                     &mut recovery_context(),
                     &|_| {},
-                    &mut Default::default(),
+                    &mut crate::blockstore_metrics::BlockstoreInsertionMetrics::default(),
                 )
                 .unwrap();
         };
