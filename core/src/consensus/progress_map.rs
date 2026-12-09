@@ -524,7 +524,7 @@ mod test {
         );
     }
 
-    /// X1 (independent review id3 F-1): replay's ML-DSA check takes one
+    /// X1 (third independent review, F-1): replay's ML-DSA check takes one
     /// merkle proof per FEC set only for slots this node did not lead; its
     /// own leader slots hold trusted inserts and walk every shred.
     #[test]

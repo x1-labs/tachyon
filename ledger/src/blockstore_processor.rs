@@ -3365,7 +3365,7 @@ pub mod tests {
         /// that is not the first one's; the signature (anchored key) is over
         /// the real last entry root and the trailing set chains to it.
         BrokenMiddleLink,
-        /// R9 (independent review id3 F-1): signed by the anchored key over
+        /// R9 (third independent review, F-1): signed by the anchored key over
         /// the right root, but data shred 1 is the one of another version
         /// of the block (same entry bytes in that shred, another merkle
         /// root), stored by a trusted insert, which skips the blockstore's

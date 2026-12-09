@@ -14716,7 +14716,7 @@ fn test_mldsa_identity_anchor_set_rotate_and_rejections() {
     };
     let change_tx =
         |ixs: &[Instruction]| anchor_tx(&bank, &payer, &[&payer, &withdrawer, &new_node], ixs);
-    // R9 (independent review id3 F-3): size of an identity change and the
+    // R9 (third independent review, F-3): size of an identity change and the
     // new identity's set in one transaction (the identity-change gap), the
     // new identity paying, at each level. Built only, not sent.
     let new_node_pk = new_node.pubkey();
