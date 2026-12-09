@@ -99,9 +99,15 @@
 //!   apart, since a close zero-fills the account and the sequence then
 //!   starts again from 0.
 //!
-//! A signed message is therefore valid for exactly one change of one vote
-//! account on one cluster and cannot be replayed, also not on a vote account
-//! re-created at the same address.
+//! A signed rotation, identity change or close is therefore valid for exactly
+//! one change of one life of one vote account on one cluster and cannot be
+//! replayed, also not on a vote account re-created at the same address. A
+//! signed **first set** (no record: sequence 0, anchored slot 0) is the same
+//! message in every life of the account, so it can be landed again on a
+//! re-created account; it still needs the node identity's and the
+//! withdrawer's Ed25519 signatures again, so its impact is that of the
+//! documented anchor-first lockout (an Ed25519 forger can anchor a key of
+//! its own on any unanchored account anyway).
 
 use {
     crate::{

@@ -14716,6 +14716,41 @@ fn test_mldsa_identity_anchor_set_rotate_and_rejections() {
     };
     let change_tx =
         |ixs: &[Instruction]| anchor_tx(&bank, &payer, &[&payer, &withdrawer, &new_node], ixs);
+    // R9 (independent review id3 F-3): size of an identity change and the
+    // new identity's set in one transaction (the identity-change gap), the
+    // new identity paying, at each level. Built only, not sent.
+    let new_node_pk = new_node.pubkey();
+    let record_now = anchor_record(&bank, &vote).unwrap();
+    for (level, seed_level) in [(87, Level::MlDsa87), (44, Level::MlDsa44)] {
+        let old_key = MlDsaIdentityKeypair::from_seed(seed_level, &[41; 32]).unwrap();
+        let new_key = MlDsaIdentityKeypair::from_seed(seed_level, &[42; 32]).unwrap();
+        let mut ixs = vec![
+            identity_change_authorization(&old_key, &genesis, &vote, &record_now, &new_node_pk)
+                .unwrap(),
+            update.clone(),
+        ];
+        ixs.extend(
+            set_anchor_instructions(
+                &new_key,
+                &genesis,
+                at(&vote, &new_node_pk, &withdrawer_pk),
+                RecordPosition::of(Some(&record_now)),
+            )
+            .unwrap(),
+        );
+        let size = wincode::serialized_size(&anchor_tx(
+            &bank,
+            &new_node,
+            &[&new_node, &withdrawer],
+            &ixs,
+        ))
+        .unwrap();
+        println!(
+            "ML-DSA-{level} identity change + set transaction: {size} bytes (new identity pays)"
+        );
+        // Over the 8,192-byte limit at both levels.
+        assert!(size > 8192);
+    }
     let vote_before = bank.get_account(&vote).unwrap();
     // Without the ML-DSA signature (the withdrawer and the new identity sign).
     assert_eq!(

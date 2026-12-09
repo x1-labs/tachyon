@@ -324,38 +324,45 @@ fn run(slot_signatures: bool) {
     // does not have.
     // R8: the node identity alone (without the authorized withdrawer, the
     // vote keypair in genesis) cannot set an anchor (simulated; nothing
-    // lands).
-    let mut no_withdrawer = set_instructions(
-        &rpc,
-        &keys[0].node_keypair,
-        &keys[0].vote_keypair,
-        &votes[0],
-        &id_keys[0],
-    );
-    no_withdrawer[1].accounts[2].is_signer = false;
-    let tx = VersionedTransaction::try_new(
-        VersionedMessage::V1(anchor_message!(rpc, keys[0].node_keypair, &no_withdrawer)),
-        &[&keys[0].node_keypair],
-    )
-    .unwrap();
-    let refused = rpc
-        .simulate_transaction_with_config(
-            &tx,
-            RpcSimulateTransactionConfig {
-                sig_verify: true,
-                commitment: Some(CommitmentConfig::confirmed()),
-                ..RpcSimulateTransactionConfig::default()
-            },
+    // lands): the withdrawer's account present but not signing, and (R9)
+    // absent from the instruction.
+    for absent in [false, true] {
+        let mut no_withdrawer = set_instructions(
+            &rpc,
+            &keys[0].node_keypair,
+            &keys[0].vote_keypair,
+            &votes[0],
+            &id_keys[0],
+        );
+        if absent {
+            no_withdrawer[1].accounts.truncate(2);
+        } else {
+            no_withdrawer[1].accounts[2].is_signer = false;
+        }
+        let tx = VersionedTransaction::try_new(
+            VersionedMessage::V1(anchor_message!(rpc, keys[0].node_keypair, &no_withdrawer)),
+            &[&keys[0].node_keypair],
         )
-        .unwrap()
-        .value
-        .err;
-    info!("anchor set without the withdrawer: {refused:?}");
-    let refused = format!("{refused:?}");
-    assert!(
-        refused.contains("InstructionError(1, MissingRequiredSignature)"),
-        "{refused}"
-    );
+        .unwrap();
+        let refused = rpc
+            .simulate_transaction_with_config(
+                &tx,
+                RpcSimulateTransactionConfig {
+                    sig_verify: true,
+                    commitment: Some(CommitmentConfig::confirmed()),
+                    ..RpcSimulateTransactionConfig::default()
+                },
+            )
+            .unwrap()
+            .value
+            .err;
+        info!("anchor set without the withdrawer (account absent: {absent}): {refused:?}");
+        let refused = format!("{refused:?}");
+        assert!(
+            refused.contains("InstructionError(1, MissingRequiredSignature)"),
+            "{refused}"
+        );
+    }
     let mut anchor_slots = vec![];
     for i in 0..3 {
         let slot = set_anchor(

@@ -21,8 +21,10 @@
 //!   - `OP_ROTATE`: the anchored key (its public key gives the stored
 //!     commitment);
 //! * the message carries the cluster's genesis hash and the stored record's
-//!   sequence and anchored slot, so a signed message is good for one change
-//!   of one life of the account on one cluster only;
+//!   sequence and anchored slot, so a signed rotation, identity change or
+//!   close is good for one change of one life of the account on one cluster
+//!   only (a first set, with no stored record, is the same message in every
+//!   life; landing it again needs the node identity and the withdrawer);
 //! * the current vote state ends before [`RECORD_OFFSET`], so writing the
 //!   record cannot overwrite it.
 //!
