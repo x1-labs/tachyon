@@ -45,7 +45,7 @@ use {
         local_cluster::{ClusterConfig, DEFAULT_MINT_LAMPORTS, LocalCluster},
         validator_configs::make_identical_validator_configs,
     },
-    solana_message::{VersionedMessage, v1},
+    solana_message::{Instruction, VersionedMessage, v1},
     solana_net_utils::SocketAddrSpace,
     solana_pubkey::Pubkey,
     solana_rpc_client::rpc_client::RpcClient,
@@ -61,8 +61,8 @@ use {
     x1_mldsa_identity::{
         Level, MlDsaIdentityKeypair,
         anchor::{
-            AnchorRecord, identity_change_authorization, rotate_anchor_instructions,
-            set_anchor_instructions,
+            AnchorRecord, AnchorTarget, RecordPosition, identity_change_authorization,
+            rotate_anchor_instructions, set_anchor_instructions,
         },
     },
 };
@@ -119,31 +119,79 @@ macro_rules! anchor_message {
     };
 }
 
-/// Set the anchor of `vote` to `key`, signed by the node identity `node`
-/// (also the fee payer); returns the slot it landed in (finalized).
-fn set_anchor(rpc: &RpcClient, node: &Keypair, vote: &Pubkey, key: &MlDsaIdentityKeypair) -> u64 {
-    let genesis = rpc.get_genesis_hash().unwrap().to_bytes();
-    let ixs = set_anchor_instructions(key, &genesis, vote, &node.pubkey(), 0).unwrap();
-    send_anchor(rpc, node, anchor_message!(rpc, node, &ixs))
+/// The position (sequence, anchored slot) of the record stored in `vote`.
+fn position(rpc: &RpcClient, vote: &Pubkey) -> RecordPosition {
+    RecordPosition::of(
+        AnchorRecord::from_vote_account_data(&rpc.get_account(vote).unwrap().data).as_ref(),
+    )
 }
 
-/// Rotate the anchor of `vote` from `old` to `new` (record sequence 1).
+/// The set instructions of `key` on `vote`.
+fn set_instructions(
+    rpc: &RpcClient,
+    node: &Keypair,
+    withdrawer: &Keypair,
+    vote: &Pubkey,
+    key: &MlDsaIdentityKeypair,
+) -> [Instruction; 2] {
+    let genesis = rpc.get_genesis_hash().unwrap().to_bytes();
+    set_anchor_instructions(
+        key,
+        &genesis,
+        AnchorTarget {
+            vote_account: vote,
+            node_identity: &node.pubkey(),
+            withdrawer: &withdrawer.pubkey(),
+        },
+        position(rpc, vote),
+    )
+    .unwrap()
+}
+
+/// Set the anchor of `vote` to `key`, signed by the node identity `node`
+/// (also the fee payer) and the vote account's authorized `withdrawer`;
+/// returns the slot it landed in (finalized).
+fn set_anchor(
+    rpc: &RpcClient,
+    node: &Keypair,
+    withdrawer: &Keypair,
+    vote: &Pubkey,
+    key: &MlDsaIdentityKeypair,
+) -> u64 {
+    let ixs = set_instructions(rpc, node, withdrawer, vote, key);
+    send_anchor(rpc, node, withdrawer, anchor_message!(rpc, node, &ixs))
+}
+
+/// Rotate the anchor of `vote` from `old` to `new`.
 fn rotate_anchor(
     rpc: &RpcClient,
     node: &Keypair,
+    withdrawer: &Keypair,
     vote: &Pubkey,
     old: &MlDsaIdentityKeypair,
     new: &MlDsaIdentityKeypair,
 ) -> u64 {
     let genesis = rpc.get_genesis_hash().unwrap().to_bytes();
-    let ixs = rotate_anchor_instructions(old, new, &genesis, vote, &node.pubkey(), 1).unwrap();
-    send_anchor(rpc, node, anchor_message!(rpc, node, &ixs))
+    let ixs = rotate_anchor_instructions(
+        old,
+        new,
+        &genesis,
+        AnchorTarget {
+            vote_account: vote,
+            node_identity: &node.pubkey(),
+            withdrawer: &withdrawer.pubkey(),
+        },
+        position(rpc, vote),
+    )
+    .unwrap();
+    send_anchor(rpc, node, withdrawer, anchor_message!(rpc, node, &ixs))
 }
 
-/// Send an anchor transaction (fee payer and signer `node`); returns the slot
-/// it landed in (finalized).
-fn send_anchor(rpc: &RpcClient, node: &Keypair, message: v1::Message) -> u64 {
-    let tx = VersionedTransaction::try_new(VersionedMessage::V1(message), &[node]).unwrap();
+/// Send an anchor transaction (fee payer `node`, signed by `node` and
+/// `withdrawer`); returns the slot it landed in (finalized).
+fn send_anchor(rpc: &RpcClient, node: &Keypair, withdrawer: &Keypair, message: v1::Message) -> u64 {
+    let tx =
+        VersionedTransaction::try_new(VersionedMessage::V1(message), &[node, withdrawer]).unwrap();
     let simulated = rpc
         .simulate_transaction_with_config(
             &tx,
@@ -274,9 +322,49 @@ fn run(slot_signatures: bool) {
 
     // Anchor nodes 0 and 1 to the keys they run with, node 2 to a key it
     // does not have.
+    // R8: the node identity alone (without the authorized withdrawer, the
+    // vote keypair in genesis) cannot set an anchor (simulated; nothing
+    // lands).
+    let mut no_withdrawer = set_instructions(
+        &rpc,
+        &keys[0].node_keypair,
+        &keys[0].vote_keypair,
+        &votes[0],
+        &id_keys[0],
+    );
+    no_withdrawer[1].accounts[2].is_signer = false;
+    let tx = VersionedTransaction::try_new(
+        VersionedMessage::V1(anchor_message!(rpc, keys[0].node_keypair, &no_withdrawer)),
+        &[&keys[0].node_keypair],
+    )
+    .unwrap();
+    let refused = rpc
+        .simulate_transaction_with_config(
+            &tx,
+            RpcSimulateTransactionConfig {
+                sig_verify: true,
+                commitment: Some(CommitmentConfig::confirmed()),
+                ..RpcSimulateTransactionConfig::default()
+            },
+        )
+        .unwrap()
+        .value
+        .err;
+    info!("anchor set without the withdrawer: {refused:?}");
+    let refused = format!("{refused:?}");
+    assert!(
+        refused.contains("InstructionError(1, MissingRequiredSignature)"),
+        "{refused}"
+    );
     let mut anchor_slots = vec![];
     for i in 0..3 {
-        let slot = set_anchor(&rpc, &keys[i].node_keypair, &votes[i], &id_keys[i]);
+        let slot = set_anchor(
+            &rpc,
+            &keys[i].node_keypair,
+            &keys[i].vote_keypair,
+            &votes[i],
+            &id_keys[i],
+        );
         let data = rpc.get_account(&votes[i]).unwrap().data;
         let record = AnchorRecord::for_identity(&data, &nodes[i]).unwrap();
         assert_eq!(record.sequence, 1);
@@ -296,6 +384,7 @@ fn run(slot_signatures: bool) {
     let rotated = rotate_anchor(
         &rpc,
         &keys[0].node_keypair,
+        &keys[0].vote_keypair,
         &votes[0],
         &id_keys[0],
         &next_key,

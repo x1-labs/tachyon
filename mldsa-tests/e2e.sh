@@ -364,7 +364,10 @@ for RUN in $RUNS; do
       start_validator "$RUN" "${ARGS[@]}" || { status "$RUN validator failed"; stop_validator; continue; }
       IDKP="$LEDGER/validator-keypair.json"
       VOTE=$("$MLDSA_CLI" ed25519-keygen --show "$LEDGER/vote-account-keypair.json")
-      ID=(--identity "$IDKP" --payer "$IDKP")
+      # The vote account's authorized withdrawer is the vote keypair
+      # (genesis); a set or rotation needs its signature too.
+      VOTEWD="$LEDGER/vote-account-keypair.json"
+      ID=(--identity "$IDKP" --withdrawer "$VOTEWD" --payer "$IDKP")
       wait_slots 4 > /dev/null
       log="$OUT/anchor-log-$RUN.txt"
       signed_line() { cat "$(ls "$LEDGER"/validator*.log | head -1)" "$OUT/validator-$RUN.out" 2>/dev/null \
@@ -381,22 +384,34 @@ for RUN in $RUNS; do
         check "$RUN" A2 "$([ -z "$line" ] && echo 1 || echo 0)" "enable_mldsa_slot_signatures inactive, --mldsa-identity" \
           "no slot signature FEC set produced" "${line:-none}"
       else
-        # A1: set the anchor (node identity Ed25519 + ML-DSA precompile).
+        # A7: the node identity alone cannot anchor: another key in the
+        # withdrawer's place is refused (missing signature), nothing set.
+        r_nowd=$(anchor_cli "$RUN" set-wrong-withdrawer --identity "$IDKP" --withdrawer "$EDOTHER" --payer "$IDKP" --key "$K1")
+        read -r anchored7 _ _ _ <<< "$(anchor_show)"
+        why7=$(needs_sig "$RUN" set-wrong-withdrawer)
+        check "$RUN" A7 "$([ "$r_nowd" != 0 ] && [ "$why7" = 1 ] && [ "$anchored7" = False ] && echo 1 || echo 0)" \
+          "identity-anchor set signed by the node identity and the ML-DSA key, but not by the vote account's authorized withdrawer" \
+          "refused (missing required signature); nothing anchored" "exit=$r_nowd missing-signature=$why7 anchored=$anchored7"
+        # A1: set the anchor (node identity + withdrawer Ed25519, ML-DSA
+        # precompile).
         rc=$(anchor_cli "$RUN" set "${ID[@]}" --key "$K1")
         read -r anchored current level seq <<< "$(anchor_show)"
         SET_SLOT=$(anchor_slot)
         check "$RUN" A1 "$([ "$rc" = 0 ] && [ "$anchored" = True ] && [ "$current" = True ] && [ "$seq" = 1 ] && echo 1 || echo 0)" \
-          "identity-anchor set: node identity + ML-DSA-87 key, v1 8 KB tx" "anchored in the vote account, sequence 1" \
+          "identity-anchor set: node identity + withdrawer + ML-DSA-87 key, v1 8 KB tx" "anchored in the vote account, sequence 1" \
           "exit=$rc anchored=$anchored current=$current level=$level sequence=$seq $(python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); print("cu=%s fee=%s size=%s" % (v.get("compute_units"), v.get("fee"), v.get("size")))' "$OUT/anchor-$RUN-set.json" 2>/dev/null)"
         # A2: negative anchor transactions; the record must not move.
         r_replay=$(anchor_cli "$RUN" replay-set "${ID[@]}" --key "$K1" --sequence 0)
         r_tamper=$(anchor_cli "$RUN" tampered "${ID[@]}" --key "$K2" --new-key "$K3" --tamper)
         r_wrongkey=$(anchor_cli "$RUN" wrong-key "${ID[@]}" --key "$K2" --new-key "$K3")
-        r_wrongid=$(anchor_cli "$RUN" wrong-identity --identity "$EDOTHER" --payer "$IDKP" --key "$K1" --new-key "$K2")
+        r_wrongid=$(anchor_cli "$RUN" wrong-identity --identity "$EDOTHER" --withdrawer "$VOTEWD" --payer "$IDKP" --key "$K1" --new-key "$K2")
+        # A rotation signed for another life of the account (another
+        # anchored slot; review F-2).
+        r_life=$(anchor_cli "$RUN" other-life "${ID[@]}" --key "$K1" --new-key "$K2" --anchored-slot $((SET_SLOT + 1)))
         read -r _ _ _ seq2 <<< "$(anchor_show)"
-        check "$RUN" A2 "$([ "$r_replay" != 0 ] && [ "$r_tamper" != 0 ] && [ "$r_wrongkey" != 0 ] && [ "$r_wrongid" != 0 ] && [ "$seq2" = 1 ] && echo 1 || echo 0)" \
-          "replayed set, tampered ML-DSA signature, rotation not signed by the anchored key, wrong node identity" \
-          "all refused; record unchanged (sequence 1)" "exits=$r_replay/$r_tamper/$r_wrongkey/$r_wrongid sequence=$seq2"
+        check "$RUN" A2 "$([ "$r_replay" != 0 ] && [ "$r_tamper" != 0 ] && [ "$r_wrongkey" != 0 ] && [ "$r_wrongid" != 0 ] && [ "$r_life" != 0 ] && [ "$seq2" = 1 ] && echo 1 || echo 0)" \
+          "replayed set, tampered ML-DSA signature, rotation not signed by the anchored key, wrong node identity, rotation signed for another anchored slot" \
+          "all refused; record unchanged (sequence 1)" "exits=$r_replay/$r_tamper/$r_wrongkey/$r_wrongid/$r_life sequence=$seq2"
         # A3: rotation signed by the anchored key, then its replay.
         r_rot=$(anchor_cli "$RUN" rotate "${ID[@]}" --key "$K1" --new-key "$K2")
         read -r _ _ level3 seq3 <<< "$(anchor_show)"
