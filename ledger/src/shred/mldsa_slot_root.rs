@@ -95,7 +95,21 @@ pub enum SlotRootError {
 /// Per FEC set: (merkle root, chained merkle root).
 type FecSets = BTreeMap<u32, (Hash, Hash)>;
 
-fn fec_sets(shreds: &[Shred]) -> Result<(Slot, FecSets, Option<u32>), SlotRootError> {
+/// How [`fec_sets`] learns each FEC set's merkle root.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SetRoots {
+    /// From every shred's merkle proof; the shreds of a set must agree.
+    EveryShred,
+    /// From the merkle proof of the first shred of each set, for shreds read
+    /// back from the blockstore, which already holds only one merkle root per
+    /// FEC set (see [`signed_slot_root_of_stored`]).
+    FirstShredPerSet,
+}
+
+fn fec_sets(
+    shreds: &[Shred],
+    set_roots: SetRoots,
+) -> Result<(Slot, FecSets, Option<u32>), SlotRootError> {
     let slot = shreds.first().ok_or(SlotRootError::Empty)?.slot();
     let mut sets = FecSets::new();
     let mut last_fec_set = None;
@@ -104,9 +118,12 @@ fn fec_sets(shreds: &[Shred]) -> Result<(Slot, FecSets, Option<u32>), SlotRootEr
             return Err(SlotRootError::MixedSlots);
         }
         let not_merkle = |e: crate::shred::Error| SlotRootError::NotMerkle(e.to_string());
-        let root = shred.merkle_root().map_err(not_merkle)?;
-        let chained = shred.chained_merkle_root().map_err(not_merkle)?;
         let fec_set_index = shred.fec_set_index();
+        let root = match sets.get(&fec_set_index) {
+            Some(&(root, _)) if set_roots == SetRoots::FirstShredPerSet => root,
+            _ => shred.merkle_root().map_err(not_merkle)?,
+        };
+        let chained = shred.chained_merkle_root().map_err(not_merkle)?;
         let entry = sets.entry(fec_set_index).or_insert((root, chained));
         if *entry != (root, chained) {
             return Err(SlotRootError::InconsistentFecSet(fec_set_index));
@@ -121,7 +138,7 @@ fn fec_sets(shreds: &[Shred]) -> Result<(Slot, FecSets, Option<u32>), SlotRootEr
 /// The slot and the merkle root of its last FEC set (the one with the
 /// last-in-slot data shred). Only that FEC set's shreds are needed.
 pub fn slot_signing_root(shreds: &[Shred]) -> Result<(Slot, Hash), SlotRootError> {
-    let (slot, sets, last) = fec_sets(shreds)?;
+    let (slot, sets, last) = fec_sets(shreds, SetRoots::EveryShred)?;
     let last = last.ok_or(SlotRootError::NoLastShred)?;
     Ok((slot, sets[&last].0))
 }
@@ -132,12 +149,15 @@ pub fn slot_signing_root(shreds: &[Shred]) -> Result<(Slot, Hash), SlotRootError
 /// and the last root. (FEC set 0 chains to the parent slot's last root,
 /// which is not checked here.)
 pub fn verify_slot_chain(shreds: &[Shred]) -> Result<(Slot, Hash), SlotRootError> {
-    let (slot, sets, last) = checked_chain(shreds)?;
+    let (slot, sets, last) = checked_chain(shreds, SetRoots::EveryShred)?;
     Ok((slot, sets[&last].0))
 }
 
-fn checked_chain(shreds: &[Shred]) -> Result<(Slot, FecSets, u32), SlotRootError> {
-    let (slot, sets, last) = fec_sets(shreds)?;
+fn checked_chain(
+    shreds: &[Shred],
+    set_roots: SetRoots,
+) -> Result<(Slot, FecSets, u32), SlotRootError> {
+    let (slot, sets, last) = fec_sets(shreds, set_roots)?;
     let last = last.ok_or(SlotRootError::NoLastShred)?;
     let (&first, _) = sets.first_key_value().ok_or(SlotRootError::Empty)?;
     if first != 0 {
@@ -167,7 +187,25 @@ fn checked_chain(shreds: &[Shred]) -> Result<(Slot, FecSets, u32), SlotRootError
 /// its last-in-slot one), and the result is the merkle root of the FEC set
 /// before the trailing set, the slot's last entry FEC set.
 pub fn signed_slot_root(shreds: &[Shred]) -> Result<(Slot, Hash), SlotRootError> {
-    let (slot, sets, last) = checked_chain(shreds)?;
+    signed_root(shreds, SetRoots::EveryShred)
+}
+
+/// [`signed_slot_root`] for a slot's data shreds as read back from the
+/// blockstore (replay): one merkle proof per FEC set instead of one per
+/// shred. Same result, because the blockstore stores a data shred only if
+/// its merkle root (recomputed from its own proof at insertion) is the root
+/// already recorded for its FEC set (`check_merkle_root_consistency`;
+/// conflicting shreds are refused and reported as a duplicate block). Every
+/// stored data shred of a set therefore carries the same, proven root, and
+/// one proof per set gives it. The chained roots and flags are still read
+/// from every shred. Measured on a full-size block (32,096 data shreds):
+/// the per-shred walk took 43-48 ms in a release build, this one 4-7 ms.
+pub fn signed_slot_root_of_stored(shreds: &[Shred]) -> Result<(Slot, Hash), SlotRootError> {
+    signed_root(shreds, SetRoots::FirstShredPerSet)
+}
+
+fn signed_root(shreds: &[Shred], set_roots: SetRoots) -> Result<(Slot, Hash), SlotRootError> {
+    let (slot, sets, last) = checked_chain(shreds, set_roots)?;
     let (&entry_set, &(entry_root, _)) = sets
         .range(..last)
         .next_back()
@@ -393,9 +431,12 @@ pub fn select_slot_signing_key<'a>(
 }
 
 /// Replay's rule for a full slot once `enable_mldsa_slot_signatures` is
-/// active. `root` is the chained merkle root of the slot's final FEC set
-/// (the root of the FEC set before it); `anchors` are the leader's identity
-/// anchors (on-chain, identical on every node).
+/// active. `root` is the merkle root of the slot's last entry FEC set as
+/// replay recomputes it from the slot's own data shreds ([`signed_slot_root`]:
+/// the FEC sets form one chain ending with the trailing set that holds only
+/// the record); it is never the trailing set's own claim. `anchors` are the
+/// leader's identity anchors (on-chain, identical on every node; the pinned
+/// primary vote account, `leader_identity_anchors` in `blockstore_processor`).
 ///
 /// * no record and no anchor: accepted (leaders without an anchor are not
 ///   required to sign in this phase);
@@ -829,6 +870,13 @@ mod tests {
     fn signed_slot_root_walks_the_chain() {
         let (leader, key, _) = setup(Level::MlDsa44);
         let slot = 11;
+        // Replay's variant (one proof per FEC set) gives the same verdict on
+        // every case below.
+        let signed_slot_root = |shreds: &[Shred]| {
+            let result = super::signed_slot_root(shreds);
+            assert_eq!(signed_slot_root_of_stored(shreds), result);
+            result
+        };
         // One, three, and a multi-FEC-set batch: the last entry root.
         for batches in [
             vec![ticks(4, 1)],
@@ -837,6 +885,8 @@ mod tests {
         ] {
             let (shreds, root) = make_chain(&leader, &key, slot, &batches, None);
             assert_eq!(signed_slot_root(&shreds), Ok((slot, root)));
+            let data: Vec<Shred> = shreds.iter().filter(|s| s.is_data()).cloned().collect();
+            assert_eq!(signed_slot_root_of_stored(&data), Ok((slot, root)));
             // Shred order does not matter.
             let mut reversed = shreds.clone();
             reversed.reverse();
@@ -1099,5 +1149,141 @@ mod tests {
             check_slot_signature(Some(&record.encode()), 7, &leader, Some(&root), &anchors),
             Err(SlotSignatureError::NotAnchoredKey)
         );
+    }
+
+    /// What [`signed_slot_root_of_stored`] relies on: the blockstore keeps one
+    /// merkle root per FEC set. A data shred of another version of the block
+    /// (same slot, same FEC set, another root) is refused at insertion, so
+    /// the stored data shreds of a set all carry the root of the first one.
+    #[test]
+    fn blockstore_keeps_one_merkle_root_per_fec_set() {
+        use crate::blockstore::Blockstore;
+        let (leader, key, _) = setup(Level::MlDsa44);
+        let slot = 11;
+        let (x, root) = make_chain(&leader, &key, slot, &[ticks(4, 7)], None);
+        let (y, _) = make_chain(&leader, &key, slot, &[ticks(4, 8)], None);
+        let data = |shreds: &[Shred]| -> Vec<Shred> {
+            shreds.iter().filter(|s| s.is_data()).cloned().collect()
+        };
+        let (x, y) = (data(&x), data(&y));
+        // Shred 1 of X is missing; Y's shred 1 (same index and FEC set,
+        // another root) arrives in its place.
+        let y1 = y.iter().find(|s| s.index() == 1).unwrap().clone();
+        assert_eq!(y1.fec_set_index(), 0);
+        assert_ne!(y1.merkle_root().unwrap(), x[0].merkle_root().unwrap());
+        let ledger_path = crate::get_tmp_ledger_path_auto_delete!();
+        let blockstore = Blockstore::open(ledger_path.path()).unwrap();
+        blockstore
+            .insert_shreds(
+                x.iter()
+                    .filter(|s| s.index() != 1)
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                None,
+                false,
+            )
+            .unwrap();
+        blockstore.insert_shreds(vec![y1], None, false).unwrap();
+        assert!(blockstore.get_data_shred(slot, 1).unwrap().is_none());
+        assert!(!blockstore.is_full(slot));
+        // X's own shred completes the slot; every stored shred has X's root.
+        let x1 = x.iter().find(|s| s.index() == 1).unwrap().clone();
+        blockstore.insert_shreds(vec![x1], None, false).unwrap();
+        assert!(blockstore.is_full(slot));
+        let stored = blockstore.get_data_shreds_for_slot(slot, 0).unwrap();
+        assert_eq!(stored, x);
+        assert_eq!(signed_slot_root_of_stored(&stored), Ok((slot, root)));
+    }
+
+    /// Entries of about `data_shreds` merkle data shreds (64 copies of a
+    /// transfer per entry; shredding does not check the transactions).
+    fn filler(data_shreds: usize) -> Vec<Entry> {
+        let tx = system_transaction::transfer(
+            &Keypair::new(),
+            &Pubkey::new_unique(),
+            1,
+            Hash::default(),
+        );
+        // Hash, count, length prefix, 64 transactions.
+        let entry_size = 48 + 64 * bincode::serialized_size(&tx).unwrap() as usize;
+        // ~1 KB of entry data per chained, resigned merkle data shred.
+        let entries = data_shreds * 960 / entry_size;
+        (0..entries)
+            .map(|i| {
+                Entry::new(
+                    &Hash::new_from_array([i as u8; 32]),
+                    1,
+                    vec![tx.clone(); 64],
+                )
+            })
+            .collect()
+    }
+
+    /// Review F-4 (b): what replay pays per signed slot on top of upstream:
+    /// a second read of the slot's data shreds from the blockstore and the
+    /// chain walk (one merkle proof per shred). Timing only, ignored by
+    /// default; run in a release build:
+    /// `cargo test --release -p solana-ledger --lib -- --ignored x1_measure --nocapture`.
+    #[test]
+    #[ignore]
+    fn x1_measure_signed_slot_root_cost() {
+        use {
+            crate::blockstore::Blockstore,
+            std::time::{Duration, Instant},
+        };
+        agave_logger::setup_with_default("info");
+        let (leader, key, _) = setup(Level::MlDsa87);
+        let slot = 11;
+        let median = |mut v: Vec<Duration>| {
+            v.sort();
+            v[v.len() / 2]
+        };
+        for (label, batches) in [
+            ("small block", vec![ticks(64, 1)]),
+            ("1k data shreds", vec![filler(1_000)]),
+            (
+                "full-size block",
+                vec![filler(crate::shred::MAX_DATA_SHREDS_PER_SLOT - 600)],
+            ),
+        ] {
+            let (shreds, root) = make_chain(&leader, &key, slot, &batches, None);
+            let data: Vec<Shred> = shreds.iter().filter(|s| s.is_data()).cloned().collect();
+            let (count, bytes) = (
+                data.len(),
+                data.iter().map(|s| s.payload().len()).sum::<usize>(),
+            );
+            assert!(count <= crate::shred::MAX_DATA_SHREDS_PER_SLOT);
+            let fec_sets = data
+                .iter()
+                .map(|s| s.fec_set_index())
+                .collect::<std::collections::BTreeSet<_>>()
+                .len();
+            let ledger_path = get_tmp_ledger_path_auto_delete!();
+            let blockstore = Blockstore::open(ledger_path.path()).unwrap();
+            blockstore.insert_shreds(data, None, false).unwrap();
+            assert!(blockstore.is_full(slot));
+            let (mut read, mut walk, mut walk_stored) = (vec![], vec![], vec![]);
+            for _ in 0..9 {
+                let start = Instant::now();
+                let got = blockstore.get_data_shreds_for_slot(slot, 0).unwrap();
+                read.push(start.elapsed());
+                assert_eq!(got.len(), count);
+                let start = Instant::now();
+                assert_eq!(signed_slot_root(&got), Ok((slot, root)));
+                walk.push(start.elapsed());
+                let start = Instant::now();
+                assert_eq!(signed_slot_root_of_stored(&got), Ok((slot, root)));
+                walk_stored.push(start.elapsed());
+            }
+            let (read, walk, walk_stored) = (median(read), median(walk), median(walk_stored));
+            log::info!(
+                "x1-measure signed-slot-root {label}: {count} data shreds ({bytes} bytes, \
+                 {fec_sets} FEC sets): blockstore read {read:?}; chain walk, proof per shred \
+                 {walk:?} (total {:?}), proof per FEC set (replay) {walk_stored:?} (total {:?}) \
+                 (median of 9)",
+                read + walk,
+                read + walk_stored
+            );
+        }
     }
 }

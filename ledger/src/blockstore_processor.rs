@@ -1849,7 +1849,7 @@ pub fn leader_identity_anchors(
 /// X1: replay's ML-DSA slot signature check for a full slot (see
 /// `shred::mldsa_slot_root::check_slot_signature`). The root the signature
 /// must cover is computed from the slot's own data shreds
-/// (`shred::mldsa_slot_root::signed_slot_root`: the FEC sets must form one
+/// (`shred::mldsa_slot_root::signed_slot_root_of_stored`: the FEC sets must form one
 /// chain ending with a trailing set that holds only the record), never
 /// taken from the trailing set's claim; a slot whose chain does not hold is
 /// invalid (dead), on every node, in live and start-up replay alike.
@@ -1859,7 +1859,7 @@ fn check_mldsa_slot_signature(
     slot_signature: Option<&[u8]>,
 ) -> result::Result<(), BlockstoreProcessorError> {
     use crate::shred::mldsa_slot_root::{
-        SlotSignatureError, check_slot_signature, signed_slot_root,
+        SlotSignatureError, check_slot_signature, signed_slot_root_of_stored,
     };
     let slot = bank.slot();
     // The genesis block (slot 0) is made by genesis, not by a leader.
@@ -1876,7 +1876,7 @@ fn check_mldsa_slot_signature(
             let shreds = blockstore
                 .get_data_shreds_for_slot(slot, 0)
                 .map_err(BlockstoreProcessorError::FailedToLoadEntries)?;
-            match signed_slot_root(&shreds) {
+            match signed_slot_root_of_stored(&shreds) {
                 Ok((shred_slot, root)) if shred_slot == slot => Some(root),
                 Ok((shred_slot, _)) => {
                     return Err(invalid(&format!("shreds of slot {shred_slot}")));
