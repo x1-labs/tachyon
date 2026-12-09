@@ -14,7 +14,7 @@
 
 ## 2. Scope
 
-**The earlier ML-DSA stack in this PR:** the precompile `MLDSASigVerify111…` (levels 44/65/87, v1 transactions only), the `sol_mldsa_verify` syscall, native ML-DSA accounts, 8 KB v1 transactions and fees, and the client tools (`mldsa-cli`, JS SDK). AWS-LC is the only consensus verifier; RustCrypto is a dev-only differential oracle.
+**Features F1 to F8.** **F1** ML-DSA precompile `MLDSASigVerify111…` (levels 44/65/87, v1 transactions only), `sol_mldsa_verify` syscall and native ML-DSA accounts (AWS-LC is the only consensus verifier; RustCrypto is a dev-only differential oracle). **F2** 8 KB v1 transactions and fees. **F3** client tools (`mldsa-cli`, JS SDK). **F4** gossip identity binding. **F5** vote-account anchor (vote instruction `0x58314941`, 128-byte record in the tail of the 3,762-byte vote account). **F6** slot signatures (trailing signature FEC set, enforced in replay for anchored leaders). **F7** all gates off = v4.1 behaviour. **F8** size guards, CU and costs.
 
 ### Feature gates (all inactive by default)
 
@@ -217,7 +217,7 @@ The owner has not yet decided on the LOW wording fix.
 2. **Signed-root recomputation:** replay never trusts the trailer's `chained_merkle_root`; a reused record or broken chain makes the slot dead on every path.
 3. **Walk choice:** only live replay of another leader's slot gets the per-FEC-set walk (every `ConfirmationProgress` creator); assess the coding-shred counter-case (section 7).
 4. **Pin rule:** tie-break (smallest anchored slot, then address); rotations keep the anchored slot; retire and close remove a candidate.
-5. **Vote program signers:** set and rotate need node identity + withdrawer + ML-DSA precompile; identity change and full withdraw of an anchored account need the anchored key; the top-level precompile scan, including through CPI.
+5. **Vote program signers:** set and rotate need node identity + withdrawer + ML-DSA precompile; identity change and full withdraw of an anchored account need the anchored key; top-level precompile scan (also via CPI).
 6. **Message binding:** genesis hash, sequence and anchored slot in message v3; the first-set exception.
 7. **Record safety:** no vote-state write reaches bytes 3,634 to 3,762, including Alpenglow vote rewards; the release-build size guard.
 8. **Gate-off equivalence:** no new wire bytes, account change or bank-hash change with all gates off.
@@ -231,4 +231,4 @@ The owner has not yet decided on the LOW wording fix.
 3. Is marking a slot **dead** (rather than holding it incomplete) the right response to a missing or invalid slot signature?
 4. Are the kept lockouts (anchor-first, lost key) acceptable until withdrawers can be ML-DSA accounts?
 5. Should the LOW wording item be fixed before or after any further review round?
-6. Could anything in the TowerBFT slot-signature design conflict with a later Alpenglow port?
+6. Could the TowerBFT slot-signature design conflict with a later Alpenglow port?
