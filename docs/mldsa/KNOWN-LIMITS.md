@@ -53,7 +53,8 @@ decisions of Dec 8: durable anchor yes (built), trailing signature FEC set (buil
 Alpenglow certificate (decided, not built); later on Dec 8: slot-signature bandwidth kept as is (decided), anchored
 keys effective one block after the change (built, section 6a); at 2:08 PM: the primary vote account is pinned to the
 first anchored one (built, section 6a) and an anchored account's identity change or close needs the anchored key
-(built, section 5).
+(built, section 5). Round R8: a set or rotation also needs the vote account's authorized withdrawer (built); the
+lost-key and anchor-first lockouts are kept as they are (decided).
 
 * **Slot-signature bandwidth (DECIDED 2026-12-08: kept as is).** One extra FEC set per slot: 77,792 B on the wire,
   about 194 KB/s (1.6 Mbit/s) received per node at 400 ms slots, plus retransmit fan-out. Packing the record into
@@ -67,10 +68,13 @@ first anchored one (built, section 6a) and an anchored account's identity change
   which would need a marker variant. From the `alpenglow` activation on (also for TowerBFT blocks before the
   migration slot) no slot signature is produced or checked; each node logs this once.
 * **Leaders without an anchor are not required to sign** (by design in this phase), so their blocks stay as
-  forgeable as Ed25519. There is no cutoff epoch after which an anchor is mandatory. Once Ed25519 is broken, a
-  forger can also **lock an unanchored validator out**: it anchors its own key for that identity first (a set needs
-  only the node identity's Ed25519 signature), and the validator's honest slots are dead from the next block, with no
-  recovery but a new identity and vote account. Anchoring early is the protection.
+  forgeable as Ed25519. There is no cutoff epoch after which an anchor is mandatory.
+* **Anchor-first lockout (DECIDED R8: kept).** Whoever first anchors a key for an unanchored vote account decides
+  the key; if that is not the validator, its slots are dead from the next block, with no recovery but a new identity
+  and vote account. Since R8 a set needs the node identity **and the authorized withdrawer** (plus the new key's
+  proof of possession), so the hot node identity key alone, stolen or misused, can no longer do it. An Ed25519
+  forger forges both and still can: against the quantum threat, anchoring early is the protection
+  ([`IDENTITY-KEYS.md`](IDENTITY-KEYS.md) section 5, "Lockouts").
 * **Gossip pins are not used to reject blocks.** Only on-chain anchors are (deterministic on every node); a gossip
   binding is cross-checked against the anchor and otherwise trust-on-first-use.
 * **Anchor activation is one block** (section 6a): a set or rotation applies from the next block on the same fork,
@@ -80,7 +84,7 @@ first anchored one (built, section 6a) and an anchored account's identity change
   becomes primary only after the pinned account's anchor is ended with its anchored key (identity change or close).
   The race for the very first anchor of an identity is decided by block order and, within a block, by address.
 * **A lost anchored key cannot be recovered on its vote account** (decision of 2026-12-08: identity change and close
-  need the anchored key). No rotation, identity change or close is possible, and the leader's slots on it stay dead.
+  need the anchored key; DECIDED R8: kept). No rotation, identity change or close is possible, and the leader's slots on it stay dead.
   Recovery: a new node identity and vote account, anchored with a new key, stake redelegated (slots from the first
   epoch whose leader schedule includes the new identity). Back up the key. A withdrawer-authorized reset is left for
   when withdrawers can be ML-DSA accounts.
@@ -91,8 +95,31 @@ first anchored one (built, section 6a) and an anchored account's identity change
   without the anchored key (decision of 2026-12-08). It can still withdraw down to the rent-exempt minimum and
   change the identity of an account that was never anchored; protecting the lamports with ML-DSA is the
   native-account path, unchanged here.
-* **Slot-signature replay reads the slot's data shreds once more** to recompute the FEC-set chain (one merkle proof
-  per shred); not measured separately.
+* **Identity change gap.** After a node identity change (with the anchored key): the old identity's remaining leader
+  slots (current and next epoch) are unprotected, since no vote account names it any more; the new identity is
+  unanchored until its own set lands; and change + set do not fit in one 8 KB transaction at ML-DSA-87 (two
+  signatures, about 12 KB). Send the set right after the change; keep the old keys two epochs. Closing the gap needs
+  a new instruction (own gate); not planned ([`IDENTITY-KEYS.md`](IDENTITY-KEYS.md) section 5).
+* **Anchor messages bind one life of the vote account** (message version 3: the stored record's anchored slot), so an
+  authorization from an earlier life of a re-created account is refused. Two lives anchored in the same block are not
+  told apart.
+* **Multisig or program withdrawers** reach the anchor, identity change and close through CPI (the precompile
+  instruction is found at the top level; not tested), but at ML-DSA-87 the ML-DSA part is about 7.3 KB of the 8 KB
+  transaction, leaving under 400 bytes for the multisig program; ML-DSA-44 leaves about 3.8 KB.
+* **Test clusters that activated `enable_mldsa_identity_anchor` on an older build must be reset**: record version 2
+  and message versions 2 and 3 replaced earlier layouts under the same gate id.
+* **Replay costs per slot (review F-4, measured in a release build).** The pin lookup scans every vote
+  account of the parent bank: 0.18-0.36 ms at 10k vote accounts, 2.3-3.9 ms at 100k (kept; creating vote accounts
+  costs rent). A signed slot's data shreds are read a second time and its FEC-set chain is walked: on a full-size
+  block (32,096 data shreds) 55-63 ms with one merkle proof per shred, 16-22 ms after R8's change to one proof per
+  FEC set (the blockstore already holds one root per set); the rest is the second read. Details:
+  [`IDENTITY-KEYS.md`](IDENTITY-KEYS.md) section 6, "Costs".
+* **The slot signature covers the last entry FEC set's root, not the block id** (the trailing set's root). Under
+  TowerBFT a re-wrapped trailing set is a duplicate-block nuisance with the same entries; an Alpenglow port must sign
+  the block id instead.
+* **Signature set that does not fit** (`TooManyShreds`, more than 32,736 data shreds of entries): the slot ends
+  without a last-in-slot shred and is skipped, while the leader keeps broadcasting it. Documented, not fixed (a fix
+  reserves one FEC set in the shredder's budget).
 * **Gossip values stay Ed25519.** Per-value ML-DSA does not fit a gossip packet; it needs an aggregation design.
 * **An ML-DSA authorized voter** voting through v1 transactions works on chain. Fork choice and the vote listener
   do not see those votes, since the vote parsers read only the first instruction. No dedicated test.

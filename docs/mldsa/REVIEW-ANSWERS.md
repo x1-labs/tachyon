@@ -200,8 +200,9 @@ validator's gossip, its shreds as leader and its votes. The design, with measure
   a rotation signed by the pinned ML-DSA key, so a later Ed25519 break cannot re-bind a pinned validator.
 * **Durable anchor** (built, decided Dec 8, gate `enable_mldsa_identity_anchor`): a commitment to the ML-DSA key
   in the last 128 bytes of the vote account (the vote-state serialization and every client parser are unchanged),
-  set by the new key and rotated by the anchored key, always with the node identity's Ed25519 signature; the
-  ML-DSA signature is a precompile instruction in the same transaction, verified by AWS-LC. Anchors are read from
+  set by the new key and rotated by the anchored key, always with the Ed25519 signatures of the node identity and
+  (since R8) the vote account's authorized withdrawer; the ML-DSA signature is a precompile instruction in the same
+  transaction, verified by AWS-LC. Anchors are read from
   the bank, so they survive restarts and are the same on every node; they take precedence over gossip pins.
 * **Shreds** (built, decided Dec 8, gate `enable_mldsa_slot_signatures`): the leader ends each slot with a
   trailing signature FEC set holding one ML-DSA signature over the merkle root of the last entry FEC set, which
@@ -225,6 +226,14 @@ validator's gossip, its shreds as leader and its votes. The design, with measure
   range yields no entries for `CompletedDataSetsService`; the Alpenglow switch-off is logged once. Signing stays
   deterministic (a fixed design decision of #71); key loss and the forger
   lock-out of unanchored validators are documented as limits.
+* **Second independent review** (round R8, F-1 to F-6): a set or rotation needs the vote account's authorized
+  withdrawer too, so the hot node identity key alone cannot anchor a key; the anchor messages carry the stored
+  record's anchored slot (message version 3), so an authorization from an earlier life of a re-created vote account
+  is refused; the vote-state size guard is enforced in release builds; the per-slot replay costs (vote-account scan,
+  second read and chain walk of a signed slot's shreds) are measured in a release build
+  ([`KNOWN-LIMITS.md`](KNOWN-LIMITS.md)); the identity-change gap, the block-id note for Alpenglow, the oversize
+  signature set and multisig withdrawers are documented. The lost-key and anchor-first lockouts are kept by
+  decision.
 * **Gossip signing** (phased): per-value ML-DSA does not fit a packet, and batched roots cost about 690 KB/s per
   node at 1,000 validators. ML-DSA stays on the binding, with ContactInfo later.
 * **Votes** (decided Dec 8: wait for a post-quantum Alpenglow certificate; not built): per-vote ML-DSA-87 at 1,000
@@ -232,7 +241,8 @@ validator's gossip, its shreds as leader and its votes. The design, with measure
   voter works on chain through v1 today, but fork choice does not see those votes.
 
 The owner decisions (anchor: yes; transport: trailing signature FEC set; votes: wait; bandwidth kept; activation one
-block after the change; pin to the first anchored vote account; identity change needs the anchored key) are
+block after the change; pin to the first anchored vote account; identity change needs the anchored key; set and
+rotate need the withdrawer; lockouts kept) are
 recorded in
 [`IDENTITY-KEYS.md`](IDENTITY-KEYS.md) and [`DECISIONS.md`](DECISIONS.md).
 

@@ -76,7 +76,7 @@ cluster.
 | 4 | `enable_tx_v1_8k` | `AXdmPqqvmpXcrnNkeXChQR25v27ntCdPqb8Cr8HuHSXf` | v1 ≤ 8,192 B, 10 lamports per byte above 4,096 | v1 accepted |
 | 5 | `enable_mldsa_87` | `GzxqSKRLMNGVr9CL3ZezfJBoskgeQrmoQLEMx4Na8yVB` | level 87 in the precompile, the syscall and native accounts, at 38,400 CU | `enable_tx_v1_8k` for any transaction carrying a -87 signature |
 | 6 | `enable_mldsa_identity_binding` | `D1MQRyXT4hVcR5JVRU5cuGQMrY4t9XQ1TNySEH8QJpdz` | ML-DSA validator identity bindings in gossip (gossip only, no bank-hash effect) | – (independent) |
-| 7 | `enable_mldsa_identity_anchor` | `HpAdT1iXhao5v6XRhDAbFbTcAETmNzw7Mx64552rFpZj` | ML-DSA identity key commitment in the vote account, set / rotated with both signatures (vote-program instruction); identity change / close of an anchored vote account need the anchored key | precompile, v1, `enable_tx_v1_8k` |
+| 7 | `enable_mldsa_identity_anchor` | `HpAdT1iXhao5v6XRhDAbFbTcAETmNzw7Mx64552rFpZj` | ML-DSA identity key commitment in the vote account, set / rotated with the node identity's, the withdrawer's and the ML-DSA key's signatures (vote-program instruction); identity change / close of an anchored vote account need the anchored key | precompile, v1, `enable_tx_v1_8k` |
 | 8 | `enable_mldsa_slot_signatures` | `36uSbzAU1zyGFgWkkUSeoKo1QcDsfLJfyDmgSZmCBm5u` | trailing ML-DSA slot-signature FEC set; replay rejects anchored leaders' slots without a valid one (TowerBFT blocks) | after step 7 |
 
 Steps are the recommended activation order (one epoch or more apart); the release rule comes first: **no gate
@@ -142,15 +142,18 @@ Checked against `mldsa-cli --help` and the `x1-mldsa-sdk` exports at this head.
 
 ## Tests
 
-e2e at code head `4f1fdcd811` (identity anchor, slot signatures, replay rule over the FEC-set chain, one-block anchor
-activation, pinned primary vote account, identity change needing the anchored key):
-**545/545** rows over 15 validator runs, including `anchor-on` / `anchor-nokey` / `anchor-off`, each ending with a
-ledger replay from genesis (the slot right after the anchor's block is the first one rejected; a rotation switches
-the leader's key in the next block; identity change and close refused without the anchored key); the three-node
-local cluster passes with the gate on (an anchor set mid-epoch is enforced from the next block, the anchored leader
-without a key is never rooted again, a leader rotates with both keys and keeps rooting, an anchored account's
-identity change is refused without the ML-DSA signature) and off. Rust unit tests at the same code: **3,612 pass, 0
-fail, 21 ignored** (29 crates); 9 `ENOMEM` snapshot tests passed at 1 thread or alone (accepted). The `solana-unified-scheduler-pool` tests
+e2e at code head `ef75949c51` (identity anchor signed by node identity, withdrawer and ML-DSA key, message bound to
+the cluster and to one life of the vote account, slot signatures, replay rule over the FEC-set chain, one-block
+anchor activation, pinned primary vote account, identity change needing the anchored key):
+**547/547** rows over 15 validator runs, including `anchor-on` / `anchor-nokey` / `anchor-off`, each ending with a
+ledger replay from genesis (a set without the withdrawer is refused; the slot right after the anchor's block is the
+first one rejected; a rotation switches the leader's key in the next block; identity change and close refused
+without the anchored key); the three-node local cluster passes with the gate on (a set without the withdrawer is
+refused, an anchor set mid-epoch is enforced from the next block, the anchored leader without a key is never rooted
+again, a leader rotates with both keys and keeps rooting, an anchored account's identity change is refused without
+the ML-DSA signature) and off. Rust unit tests at the same code: **3,616 pass, 0 fail, 23 ignored** (29 crates); 11
+`ENOMEM` snapshot tests passed at 1 thread or alone (accepted). Replay cost, release build: a full-size signed slot
+adds 16-22 ms (second shred read and chain walk), the pin lookup 0.18-0.36 ms at 10k vote accounts. The `solana-unified-scheduler-pool` tests
 have a known upstream hang (also at `9dab8a22b5`), handled by a watchdog and one re-run. JS **29/29** and differential AWS-LC vs RustCrypto on x86_64 (dispatched 11 + 7, portable 7)
 at `80f2ecdf2e`, unchanged since. Clippy with the repository flags is clean; `cargo sort`, lockfiles,
 `ci/nits.sh`, crate order and dev-context checks pass. Details and how to rerun: [`TESTING.md`](TESTING.md).
@@ -162,7 +165,8 @@ rotated before any public cluster; `enable_tx_v1` must be re-checked inactive on
 one ML-DSA signer per transaction; validators x86_64 only; the 16 MiB byte budget is cheaper to fill than the
 CU budget (follow-up); validator identity keys: slot signatures are enforced on TowerBFT blocks only (Alpenglow block
 path phased), leaders without an anchor are not required to sign, gossip values and votes stay Ed25519 (votes: wait
-for a post-quantum Alpenglow certificate) ([`IDENTITY-KEYS.md`](IDENTITY-KEYS.md)).
+for a post-quantum Alpenglow certificate), a lost anchored key and an anchor set first by someone else lock the
+vote account (kept by decision), the identity-change gap ([`IDENTITY-KEYS.md`](IDENTITY-KEYS.md)).
 
 ## Regenerating the HTML
 
