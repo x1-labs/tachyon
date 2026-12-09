@@ -228,12 +228,19 @@ validator's gossip, its shreds as leader and its votes. The design, with measure
   lock-out of unanchored validators are documented as limits.
 * **Second independent review** (round R8, F-1 to F-6): a set or rotation needs the vote account's authorized
   withdrawer too, so the hot node identity key alone cannot anchor a key; the anchor messages carry the stored
-  record's anchored slot (message version 3), so an authorization from an earlier life of a re-created vote account
-  is refused; the vote-state size guard is enforced in release builds; the per-slot replay costs (vote-account scan,
+  record's anchored slot (message version 3), so a rotation, identity change or close authorized in an earlier life
+  of a re-created vote account is refused; the vote-state size guard is enforced in release builds; the per-slot replay costs (vote-account scan,
   second read and chain walk of a signed slot's shreds) are measured in a release build
   ([`KNOWN-LIMITS.md`](KNOWN-LIMITS.md)); the identity-change gap, the block-id note for Alpenglow, the oversize
   signature set and multisig withdrawers are documented. The lost-key and anchor-first lockouts are kept by
   decision.
+* **Third independent review** (round R9, verdict approve, leftovers F-1 to F-4): replay fails closed where
+  the blockstore's one-merkle-root-per-FEC-set rule may not hold (start-up replay, `agave-ledger-tool verify` and
+  the node's own slots walk every shred's proof; live replay of other leaders' slots keeps one proof per set), with
+  tests for every untrusted insert path and for a mixed set stored by a trusted insert; a reused first set is
+  documented as accepted (it needs the node identity and the withdrawer again); the change-plus-set transaction is
+  built and measured (15,236 B at -87, 8,262 B at -44, both over 8 KB); the size guard's gate-off path, the warm
+  timing read and the parallel unit run's `ENOMEM` failures are stated.
 * **Gossip signing** (phased): per-value ML-DSA does not fit a packet, and batched roots cost about 690 KB/s per
   node at 1,000 validators. ML-DSA stays on the binding, with ContactInfo later.
 * **Votes** (decided Dec 8: wait for a post-quantum Alpenglow certificate; not built): per-vote ML-DSA-87 at 1,000

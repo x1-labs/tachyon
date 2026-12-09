@@ -2,9 +2,9 @@
 
 ### ML-DSA (FIPS 204) in the X1 validator: precompile, syscall, native accounts
 
-*Version 1.0 (2026-12-07). Describes the combined implementation in PR x1-labs/tachyon#71 (branch `feat/mldsa-v41-combined`,
+*Version 1.1 (2026-12-08; adds the validator identity keys, §8). Describes the combined implementation in PR x1-labs/tachyon#71 (branch `feat/mldsa-v41-combined`,
 targeting `v4.1`), which folds in PRs #62 #63 #64 #66 #67 #68 #69 #70 (the #65 vault was removed; map: [`PR-MAP.md`](PR-MAP.md)). Every number
-below was checked against the code and the localnet test run listed in §11. Statements about other
+below was checked against the code and the localnet test run listed in §12. Statements about other
 blockchains summarize public proposals at the time of writing and may be out of date. The engineering
 reference is [`TECH-DESIGN-GUIDE.md`](TECH-DESIGN-GUIDE.md).*
 
@@ -30,8 +30,13 @@ per-byte surcharge above 4,096. v1 messages are priced under the X1 **v1 fee rul
 `x1-mldsa-verify`, backed by **AWS-LC** on every architecture (the pure-Rust RustCrypto `ml-dsa` crate is
 not on the consensus path; it signs in the SDKs and tests and is the differential test oracle).
 
+The same release starts moving **validator identity keys** to ML-DSA (§8): each validator's ML-DSA key is
+bound to its node identity in gossip and anchored in its vote account, and anchored leaders sign every block
+with it, so a forged Ed25519 identity can no longer produce their blocks. Votes stay Ed25519 until a
+post-quantum Alpenglow certificate exists.
+
 Everything is inactive until the cluster activates the gates, and the gates may only be activated once
-every validator runs this release (§9).
+every validator runs this release (§10).
 
 ## 2. The problem
 
@@ -55,7 +60,7 @@ feature nobody has to use); the cost of being late is unbounded.
 | Standard cryptography | NIST FIPS 204 ML-DSA (pure mode, context string), tested against NIST ACVP vectors; one verification crate for every validator path. |
 | Defense in depth | Hybrid modes everywhere: an Ed25519 co-signer next to a native ML-DSA signer, precompile + Ed25519 precompile in one transaction. |
 | Small consensus surface | One verifier crate, length checks before any cryptography, deterministic per-signature pricing, every gate default-off. |
-| Honest about limits | Post-quantum signatures are large and expensive to verify. Sizes, fees and what does not fit are stated exactly (§5, §6, §10). |
+| Honest about limits | Post-quantum signatures are large and expensive to verify. Sizes, fees and what does not fit are stated exactly (§5, §6, §11). |
 
 ## 4. What ships
 
@@ -129,7 +134,7 @@ Gate: `enable_mldsa_accounts`; ML-DSA-87 signers also `enable_mldsa_87` and, bec
 
 ### 4.5 Larger v1 transactions
 
-* `enable_tx_v1` (in the v4.1 base; X1 changes its meaning, see §9): v1 transactions up to 4,096 bytes,
+* `enable_tx_v1` (in the v4.1 base; X1 changes its meaning, see §10): v1 transactions up to 4,096 bytes,
   accepted only while `enable_x1_tx_v1_fees` is active as well; this
   release makes RPC `sendTransaction` / `simulateTransaction` and the TPU QUIC servers accept them. From
   this gate on, a per-block budget `MAX_BLOCK_TX_BYTES` = 16 MiB applies to the wire size of the v1
@@ -195,10 +200,11 @@ budget alone would allow 2,237.
   logs with a CRQC. Cannot break ML-DSA (Module-LWE / Module-SIS) or SHA-256 preimages.
 * **Protected:** funds and authority held by native ML-DSA accounts, and any program logic that requires an
   ML-DSA verification (precompile or syscall).
-* **Not protected by this release:** Ed25519-only accounts (they must migrate, §8); vote,
-  gossip and shred signatures, which are still verified as Ed25519. Validator identity keys are being moved
-  to ML-DSA in phases: each validator's ML-DSA key is bound to its identity in gossip now, while Ed25519 still
-  holds, and enforcement comes later ([`IDENTITY-KEYS.md`](IDENTITY-KEYS.md)); the upgrade authority of
+* **Protected for validators that anchored an ML-DSA identity key** (§8): their blocks. A slot of an anchored
+  leader needs a valid ML-DSA signature over its entries, so a forged Ed25519 identity cannot produce them.
+* **Not protected by this release:** Ed25519-only accounts (they must migrate, §9); votes and gossip values,
+  which are still signed and verified as Ed25519; the blocks of validators without an anchor (§8.6); the
+  upgrade authority of
   a program that verifies ML-DSA until it is made immutable or PQ-controlled; Ed25519 fee-payer keys in
   precompile or syscall transactions (they hold only fee balances).
 * **Implementation risks and mitigations:** a new consensus-critical parser and verifier (bounds-checked,
@@ -211,7 +217,117 @@ budget alone would allow 2,237.
   domain-separated by level, and the native-account signing context is refused by the precompile and the
   syscall).
 
-## 8. Why this is quantum-safe, and how to migrate
+## 8. Validator identity keys
+
+*The overview. Design, exact bytes, every measured number and the tests: [`IDENTITY-KEYS.md`](IDENTITY-KEYS.md).*
+
+**Why.** A validator's node identity is an Ed25519 key. It signs the validator's gossip messages, its blocks as
+leader (every shred carries the leader's signature) and its votes. Whoever can forge Ed25519 signatures can
+therefore produce blocks in any validator's leader slots and speak for it in gossip. Moving funds to ML-DSA
+accounts (§4.4) does not protect the chain itself. So each validator also gets an **ML-DSA identity key**
+(ML-DSA-87 by default, ML-DSA-44 as an option; `mldsa-cli identity-keygen`, validator flag `--mldsa-identity`),
+bound to its node identity **while Ed25519 still holds**, and anchored leaders sign every block with it.
+
+### 8.1 What is built
+
+| part | what it does | gate |
+|---|---|---|
+| **gossip binding** | a validator with an ML-DSA key publishes a record that binds the key to its node identity, signed in both directions (the ML-DSA key signs the identity: proof of possession), 7,262 B in 8 chunk values at -87, about once an hour; nodes keep staked identities only, pin the first key they see (an on-chain anchor overrides it) and accept another key only as a rotation signed by the pinned one | `enable_mldsa_identity_binding` |
+| **vote-account anchor** | a SHA-256 commitment to the key (level, public key, node identity, vote account) in a 128-byte record in the last bytes of the validator's 3,762-byte vote account | `enable_mldsa_identity_anchor` |
+| **slot signatures** | the leader ends each slot with one extra FEC set that holds its ML-DSA signature over the slot; replay rejects a slot of an anchored leader without a valid one | `enable_mldsa_slot_signatures` |
+
+Only the on-chain anchor decides whether a block is valid. A gossip binding is one node's view and may differ
+between nodes; it is pinned, logged and cross-checked against the anchor, never used in consensus.
+
+### 8.2 The anchor in the vote account
+
+* **Where.** The record sits at offset 3,634, the last 128 bytes of the vote account. The vote state is serialized
+  from offset 0 and is at most 2,341 bytes, so no vote instruction reaches the record: no change to the vote-state
+  layout, the account size or any client parser. A release-build check refuses any vote-state write that would
+  reach a record.
+* **Set and rotate** are one new vote-program instruction plus an ML-DSA precompile signature in the same
+  transaction. A **set** needs three signatures: the node identity's and the vote account's **authorized
+  withdrawer**'s (both Ed25519), and the new ML-DSA key's (proof of possession). A **rotation** needs the same two
+  Ed25519 signatures and the **anchored** key's ML-DSA signature over the new commitment.
+* **Replay protection.** The signed message carries the cluster's genesis hash, the vote account, the node
+  identity, and the stored record's sequence and anchored slot. A signed rotation, identity change or close is
+  therefore valid for one change of one life of one vote account on one cluster. A first set (no record yet) is
+  the same message in every life of the account, but landing it again needs the node identity and the
+  withdrawer again.
+* **Ending an anchor.** While a record is active, changing the vote account's node identity
+  (`UpdateValidatorIdentity`) or withdrawing its whole balance (which closes the account) also needs the anchored
+  key's ML-DSA signature. An identity change retires the record for good.
+* **Size and fee.** An ML-DSA-87 set is a 7,804-byte transaction (it needs `enable_tx_v1_8k`), an ML-DSA-44 set
+  4,317 bytes; the fee at -87 is about 441,680 lamports, once per validator.
+
+### 8.3 Slot signatures and the replay rule
+
+The leader signs the merkle root of the slot's last entry FEC set and ships the signature record (7,263 bytes at
+-87) as one more FEC set at the end of the slot: 32 data and 32 coding shreds, 77,792 bytes on the wire per slot,
+about 194 KB/s per node at 400 ms slots. These are ordinary Ed25519-signed merkle shreds, so turbine, repair,
+retransmit and the blockstore carry them unchanged.
+
+Replay never trusts the trailing set's claim about what it signs. It recomputes the signed root from the slot's own
+data shreds: every FEC set must chain to the one before it, and the trailing set must hold the record and nothing
+else. Each shred is tied to its FEC set's root by a merkle proof and each root commits to the one before it, all
+SHA-256, so a valid ML-DSA signature covers every entry the node replays and does not rest on Ed25519. A full slot
+whose chain does not hold, or whose leader has an anchor and no valid signature, is **dead** on every node, in live
+replay, start-up replay and `agave-ledger-tool verify` alike. Leaders without an anchor are accepted in this phase.
+
+### 8.4 Which key, from which block
+
+* **One block.** The key a slot must be signed with is read from the slot's **parent bank**. A set or rotation in
+  block *a* applies to every block built on *a*; *a* itself and other forks use the state before it. The verdict
+  depends only on the fork, so every honest node reaches the same one, also after a restart from a snapshot.
+* **The pin.** Of the vote accounts that name the leader and hold an active record, the one anchored **first**
+  (smallest anchored slot, then address) speaks for the leader. Stake is not an input, so moving stake to another
+  vote account, or anchoring a further one (for example by a forger), never switches the key.
+* **Rotation without a window.** During a rotation the leader runs with both keys (`--mldsa-identity-next`) and
+  signs each slot with whichever is anchored for it.
+
+### 8.5 Votes and gossip
+
+Votes stay Ed25519 **until a post-quantum Alpenglow certificate** exists: a per-vote ML-DSA-87 signature at 1,000
+validators would cost 38.4 M CU per slot (above the vote compute limit) and about 19 MB/s per node. Gossip values
+also stay Ed25519; a per-value ML-DSA signature does not fit a gossip packet. The slot signatures do not depend on
+either.
+
+### 8.6 Gates, lockouts and limits
+
+**Gates.** The three gates are new and inactive by default. While they are inactive, gossip, shreds, vote
+accounts and bank hashes are identical to a node without this code (tested: the bank hash with the anchor gate
+off). Mixed clusters are safe while they are off; like every gate here they are activated only after every
+validator runs this release (§10).
+
+**Lockouts (kept by decision).**
+
+* **Lost key.** If the anchored key is lost, the anchor cannot be rotated or ended and the leader's slots on that
+  vote account stay dead. Recovery is a new node identity and vote account. Back up the key.
+* **Anchor first.** Whoever first anchors a key for an unanchored vote account decides the key. Because a set
+  needs the authorized withdrawer, a thief of the validator's hot node identity key alone can no longer do it; an
+  attacker who can forge Ed25519 forges the withdrawer too. Anchoring **early**, while Ed25519 holds, is the
+  protection.
+
+**Known limits.**
+
+* **Identity-change gap.** After a node identity change, the old identity's remaining leader slots (current and
+  next epoch) and the new identity's slots until its own set lands need no signature. Change and set do not fit
+  one transaction: 15,236 bytes at -87 and 8,262 bytes at -44, both over 8,192. Send the set right after the
+  change and keep the old keys two epochs.
+* **8 KB transactions.** An ML-DSA-87 set leaves under 400 bytes; multisig or program withdrawers (through CPI)
+  have little room at -87, about 3.8 KB at -44.
+* **Alpenglow.** Slot signatures are produced and checked on TowerBFT blocks only. The signature covers the last
+  entry FEC set's root, not the block id (the trailing set's root); a port to Alpenglow, which certifies block
+  ids, must sign the block id.
+* **Costs** (release build): signing 866 µs per own slot at the leader, one 62 µs verify per slot at every node.
+  Replay of a full-size signed slot (32,096 data shreds) adds 16-22 ms for the second read of its shreds and the
+  chain walk with one merkle proof per FEC set (a warm read; start-up replay and a node's own slots use one proof
+  per shred, 55-63 ms). Finding the leader's anchor scans the parent bank's vote accounts: 0.18-0.36 ms at 10,000
+  vote accounts, 2.3-3.9 ms at 100,000.
+* **Test clusters** that activated the anchor gate on an earlier build of this PR must be reset: record and
+  message versions changed under the same gate ids.
+
+## 9. Why this is quantum-safe, and how to migrate
 
 **Why quantum-safe.** ML-DSA's security rests on lattice problems (Module-LWE / Module-SIS) for which no
 efficient quantum algorithm is known; it is NIST's primary standardized PQ signature. A native ML-DSA
@@ -237,7 +353,7 @@ The native ML-DSA account is the way to hold funds under an ML-DSA key. Programs
 authorization of their own (multisigs, registries) verify through the precompile (instruction introspection)
 or the `sol_mldsa_verify` syscall.
 
-## 9. Activation and the release rule
+## 10. Activation and the release rule
 
 | gate | public key | enables |
 |---|---|---|
@@ -274,17 +390,19 @@ Recommended order afterwards: `enable_x1_tx_v1_fees` and `enable_tx_v1` (in eith
 are accepted only once both are active, so they are never priced from compute-budget instructions) and
 `enable_mldsa_fee_model` →
 `enable_mldsa_precompile` and `enable_mldsa_verify_syscall` → `enable_mldsa_accounts` and `enable_tx_v1_8k`
-→ `enable_mldsa_87`. Details: [`rollout.md`](rollout.md).
+→ `enable_mldsa_87`. The identity gates follow: `enable_mldsa_identity_binding` at any point (gossip only),
+`enable_mldsa_identity_anchor` once the precompile, v1 and `enable_tx_v1_8k` are active, then
+`enable_mldsa_slot_signatures` after validators have had time to anchor (§8). Details: [`rollout.md`](rollout.md).
 
-## 10. Known limits
+## 11. Known limits
 
 * One native ML-DSA signer per transaction; ML-DSA multisig is a program design (precompile or syscall).
 * ML-DSA-65 is verify-only (precompile, syscall); there are no ML-DSA-65 native accounts.
 * ML-DSA-87 native accounts (the default level of the tooling) need 8 KB transactions.
 * Legacy and v0 transactions stay at 1,232 bytes; ML-DSA always uses v1.
-* Consensus signatures (votes, gossip, shreds) are still verified as Ed25519. ML-DSA validator identity keys are
-  bound in gossip, and a per-slot shred signature exists as a library; enforcement, gossip signing and votes are
-  phased ([`IDENTITY-KEYS.md`](IDENTITY-KEYS.md)).
+* Votes and gossip values are still signed as Ed25519. ML-DSA slot signatures are enforced for anchored leaders
+  on TowerBFT blocks only; the validator identity limits (identity-change gap, lockouts, 8 KB transactions,
+  Alpenglow) are in §8.6 and [`IDENTITY-KEYS.md`](IDENTITY-KEYS.md).
 * Hardware wallets need ML-DSA signing and v1 display flows; none exists yet.
 * Only bytes above 4,096 are surcharged, so the 16 MiB per-block byte budget (from `enable_tx_v1`) is the
   cheapest block resource to fill: about 0.006 XNT of minimum fees (4,096 transactions of 4,096 bytes at
@@ -293,7 +411,7 @@ are accepted only once both are active, so they are never priced from compute-bu
 * Feature-gate keys are development keys and must be replaced before any public cluster.
 * Not yet run: a mixed cluster of v4.1 validators and validators running this release.
 
-## 11. How it was tested
+## 12. How it was tested
 
 The in-repo suite `mldsa-tests/` runs the Rust tests of every touched crate, clippy, the JS SDK tests, and a
 localnet **gate matrix** (all gates on; `enable_mldsa_87` off; `enable_tx_v1_8k` off;
@@ -303,13 +421,15 @@ v0 precompile transactions are rejected) with native-account,
 precompile, syscall and hybrid transactions at both levels, plus a re-signed duplicate of a native transaction
 that is rejected. Each step is checked against the outcome expected for that run's gates, and every landed
 transaction is captured with `getTransaction`. The step and transaction counts of the run for this release are
-in `mldsa-tests/README.md`. The AWS-LC / RustCrypto differential test runs in CI on x86_64
+in `mldsa-tests/README.md`. The validator identity keys have their own runs (binding on / off; anchor with a
+key, without a key, gates off; each replayed afterwards with `agave-ledger-tool verify`) and a three-node local
+cluster with the slot-signature gate on and off ([`TESTING.md`](TESTING.md)). The AWS-LC / RustCrypto differential test runs in CI on x86_64
 (`ci/test-mldsa-differential.sh`); X1 validators are x86_64 only. An optional qemu-user run for aarch64 also
 passed once (an extra check, not a requirement).
 See `mldsa-tests/README.md`, §14 of the technical design guide for the unit-test and e2e results, and its
 §15 for how to recognize each ML-DSA transaction type on chain.
 
-## 12. How this compares to other chains
+## 13. How this compares to other chains
 
 *Summaries of public proposals as reported; not endorsements, details may have changed.*
 

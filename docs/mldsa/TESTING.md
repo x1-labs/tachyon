@@ -5,22 +5,24 @@ PR #71, on which code, with which gate setup, and what came out. All runs are lo
 supported validator architecture.
 
 **Code under test.** Everything below except the JS SDK and the differential tests ran on the code of
-`ef75949c51` (2026-12-09, R8: anchor set and rotate need the vote account's withdrawer, anchor message v3 with the
-anchored slot, release-build vote-state size guard, replay's chain walk with one merkle proof per FEC set; on top of
-R7: the pin, identity change and close needing the anchored key, the FEC-set chain, the genesis hash;
-[`IDENTITY-KEYS.md`](IDENTITY-KEYS.md)). The runs used the working tree before it was split into commits (same code;
-after the runs, the two timing tests switched from `println!` to `log`, followed by clippy, the `solana-ledger` unit
-tests and the timing run again). The JS SDK and differential results are
-from code head `80f2ecdf2e`; neither the SDK nor the verifier changed since.
+`2048f2bedd` (2026-12-09, R9: replay walks every shred's merkle proof except in live replay of another leader's
+slot, change-plus-set size measured, withdrawer-absent case on the local cluster; on top of R8: anchor set and
+rotate need the vote account's withdrawer, anchor message v3 with the anchored slot, release-build vote-state size
+guard; and R7: the pin, identity change and close needing the anchored key, the FEC-set chain, the genesis hash;
+[`IDENTITY-KEYS.md`](IDENTITY-KEYS.md)). The release build (e2e) and the first local-cluster run were built from
+`17675e413e`; `2048f2bedd` changes one test's code only (a clippy lint), after which clippy, the unit suite and the
+gate-off local-cluster run were done. The replay cost timings are from R8 (`ef75949c51`): the walks themselves did
+not change in R9, only which one replay uses where. The JS SDK and differential results are from code head
+`80f2ecdf2e`; neither the SDK nor the verifier changed since.
 
 ## Summary
 
 | what | result |
 |---|---|
 | localnet e2e gate matrix (`run.sh e2e`) | **547 / 547 rows pass** over 15 validator runs (12 earlier runs + `anchor-on`, `anchor-nokey`, `anchor-off`, each ending with a ledger replay from genesis; a set without the withdrawer refused (A7), one-block anchor activation, a rotation with both keys that keeps the anchored slot, a rotation signed for another anchored slot refused, and identity change / close refused without the anchored key asserted), 0 validators left running |
-| three-node local cluster (`local-cluster/tests/mldsa_slot_signatures.rs`) | gate on and gate off: pass; a set without the withdrawer is refused; an anchor set mid-epoch is enforced from the next block; an anchored vote account's identity change is refused without the ML-DSA signature (see below) |
-| Rust unit tests (`run.sh unit`, 29 workspace crates + the localnet tool build) | **3,616 pass, 0 fail, 23 ignored** (the 2 new ignored tests are the release timing tests); 11 `solana-runtime` snapshot tests failed with `ENOMEM` in the 4-thread run, 10 passed in the 1-thread re-run and 1 when run alone afterwards (accepted, see below); the scheduler-pool tests did not hang in this run (known upstream hang, see below) |
-| replay cost timing (release build, `x1_measure_*`, six runs) | pin lookup 0.18-0.36 ms at 10k vote accounts, 2.3-3.9 ms at 100k; a full-size signed slot (32,096 data shreds): second read and chain walk 16-22 ms (55-63 ms with one proof per shred); see [`IDENTITY-KEYS.md`](IDENTITY-KEYS.md) §6 "Costs" |
+| three-node local cluster (`local-cluster/tests/mldsa_slot_signatures.rs`) | gate on and gate off: pass (gate off on its re-run: the first run's six fresh clusters never rooted a slot, the known start-up flake, see below); a set without the withdrawer, its account present or absent, is refused; an anchor set mid-epoch is enforced from the next block; an anchored vote account's identity change is refused without the ML-DSA signature (see below) |
+| Rust unit tests (`run.sh unit`, 29 workspace crates + the localnet tool build) | **3,619 pass, 1 fail, 23 ignored as the runner counts after its 1-thread re-run; 3,620 / 0 with the last test run alone** (judge: `RESULT OK`). Stated plainly: the 4-thread run exited 101 with 8 `solana-runtime` snapshot tests failing on `ENOMEM`; the 1-thread re-run also exited 101 (7 passed, `test_bank_fields_from_snapshot::storageaccess_file_expects` hit `ENOMEM` again), and that test passed when run alone. No other failure. The scheduler-pool tests did not hang (known upstream hang, see below) |
+| replay cost timing (release build, `x1_measure_*`, six runs, R8; warm reads) | pin lookup 0.18-0.36 ms at 10k vote accounts, 2.3-3.9 ms at 100k; a full-size signed slot (32,096 data shreds): second read and chain walk 16-22 ms in live replay (one proof per FEC set); 55-63 ms with one proof per shred, which start-up replay, the ledger tool and the node's own slots use since R9; see [`IDENTITY-KEYS.md`](IDENTITY-KEYS.md) §6 "Costs" |
 | JavaScript SDK (`run.sh js`, `tools/mldsa-js`) | **29 / 29** |
 | differential AWS-LC vs RustCrypto (`ci/test-mldsa-differential.sh`) | x86_64 dispatched SIMD path: 11 unit + 7 differential pass; portable C path (SIMD masked): 11 + 7 pass; optional extra check, aarch64 under qemu-user: 11 + 6 pass. ACVP 45, Wycheproof 631, tampered 13,112 inputs agree |
 | clippy (`run.sh clippy`, repository flags) | clean |
@@ -68,22 +70,26 @@ the three-node local cluster below, not by the single-validator matrix.
 nodes 0 and 1 run with an ML-DSA-87 key, node 2 without one; all three get an anchor through the vote program. Node 0
 also runs with an ML-DSA-44 next key (`--mldsa-identity-next`) and rotates to it after the anchors.
 
-* `test_mldsa_slot_signatures_three_nodes` (both gates on, pass, R8 run): an anchor set signed by node 0's
-  identity without its withdrawer (the vote keypair), simulated, is refused (`InstructionError(1,
-  MissingRequiredSignature)`); the anchors are then set signed by both. Before the anchors, every leader's slots are
-  rooted (nodes 0 and 1 sign, 58 each; node 2's 22 unsigned slots are accepted: no anchor, no requirement). Node 2's
-  anchor landed **mid-epoch** in slot 141 (epoch 2). Its slots built on slot 141 or a rooted descendant (142, 164,
-  176, 192, 224, 252, 260, 272) are all dead on node 0, the first of them, 142, right after the anchor's block:
-  **activation one block after the anchor**. None of its 30 scheduled slots after the anchor is rooted (the rest
-  build on dead ones). Node 0 rotated in slot 191 (its anchored slot stays 73: the pin); its next leader slot was
-  signed with the new key ("signing key changed"), and its rooted slots split 74 (first key) / 20 (next key), all
-  valid. Nodes 0 and 1 kept rooting signed slots (36 and 67 after the anchors). Owner decision of 2026-12-08 2:08 PM: an
-  `UpdateValidatorIdentity` of node 1's anchored vote account, simulated against the cluster, is refused without the
-  anchored key's ML-DSA signature (`InstructionError(0, MissingRequiredSignature)`) and succeeds with it.
-* `test_mldsa_slot_signatures_three_nodes_gate_off` (`enable_mldsa_slot_signatures` deactivated, pass): no
-  signature sets, node 2's slots are rooted after its anchor (21 / 21 scheduled), nothing dead; the withdrawer and
-  identity-change checks give the same result (they belong to the anchor gate, which is on). Both variants started
-  on the first attempt in this run.
+* `test_mldsa_slot_signatures_three_nodes` (both gates on, pass, R9 run, first attempt failed to root and was
+  restarted once): an anchor set signed by node 0's identity without its withdrawer (the vote keypair), simulated, is
+  refused (`InstructionError(1, MissingRequiredSignature)`), with the withdrawer's account present but not signing
+  and (R9) absent from the instruction; the anchors are then set signed by both. Before the anchors, every leader's
+  slots are rooted (nodes 0 and 1 sign, 59 and 52; node 2's 21 unsigned slots are accepted: no anchor, no
+  requirement). Node 2's anchor landed **mid-epoch** in slot 140 (epoch 2). Its slots built on slot 140 or a rooted
+  descendant (141, 164, 176, 192, 224, 252, 260, 272) are all dead on node 0, the first of them, 141, right after the
+  anchor's block: **activation one block after the anchor**. None of its 31 scheduled slots after the anchor is
+  rooted (the rest build on dead ones). Node 0 rotated in slot 190 (its anchored slot stays 73: the pin); its next
+  leader slot was signed with the new key ("signing key changed"), and its rooted slots split 74 (first key) / 21
+  (next key), all valid. Nodes 0 and 1 kept rooting signed slots (36 and 68 after the anchors). Owner decision of
+  2026-12-08 2:08 PM: an `UpdateValidatorIdentity` of node 1's anchored vote account, simulated against the
+  cluster, is refused without the anchored key's ML-DSA signature (`InstructionError(0, MissingRequiredSignature)`)
+  and succeeds with it.
+* `test_mldsa_slot_signatures_three_nodes_gate_off` (`enable_mldsa_slot_signatures` deactivated, pass on its
+  re-run): no signature sets, node 2's slots are rooted after its anchor (21 / 21 scheduled), nothing dead; the
+  withdrawer (both cases) and identity-change checks give the same result (they belong to the anchor gate, which is
+  on). In the first run of this round all six fresh clusters of this variant failed to root a slot within 60 s and
+  the test failed ("no cluster rooted a slot in six attempts"), before any anchor or ML-DSA check ran; run again
+  alone, it started on the first attempt and passed (`notes` logs `lc-run-1.log`, `lc-run.log`).
 * Not run as a cluster: stake moved to a second, unanchored vote account of the same leader. New stake activates
   over several epoch boundaries (stake warm-up) and the test cluster's epochs double in length each time, so the
   scenario would add tens of minutes to a test that already restarts clusters; and the pin has no stake input at
@@ -113,16 +119,16 @@ the ML-DSA work touches, with 4 test threads; `solana-core`'s `tests/snapshots.r
 | `agave-scheduling-utils` | 29 | 0 | 0 |
 | `agave-transaction-view` | 99 | 0 | 0 |
 | `agave-validator` | 158 | 0 | 0 |
-| `solana-core` | 673 | 0 | 4 |
+| `solana-core` | 674 | 0 | 4 |
 | `solana-cost-model` | 58 | 0 | 0 |
 | `solana-entry` | 25 | 0 | 0 |
 | `solana-fee` | 80 | 0 | 0 |
 | `solana-gossip` | 229 | 0 | 9 |
-| `solana-ledger` | 369 | 0 | 5 |
+| `solana-ledger` | 372 | 0 | 5 |
 | `solana-perf` | 78 | 0 | 0 |
 | `solana-rpc` | 119 | 0 | 0 |
 | `solana-rpc-client` | 21 | 0 | 0 |
-| `solana-runtime` | 707 | 0 (11 `ENOMEM` in parallel: 10 passed in the 1-thread re-run, the other one hit `ENOMEM` again there and passed when run alone afterwards) | 3 |
+| `solana-runtime` | 707 (706 in the runner's count) | 0 (8 `ENOMEM` in parallel: 7 passed in the 1-thread re-run, the other one hit `ENOMEM` again there and passed when run alone afterwards) | 3 |
 | `solana-runtime-transaction` | 35 | 0 | 0 |
 | `solana-streamer` | 74 | 0 | 0 |
 | `solana-svm-feature-set` | 0 | 0 | 0 |
@@ -136,12 +142,13 @@ the ML-DSA work touches, with 4 test threads; `solana-core`'s `tests/snapshots.r
 | `x1-mldsa-identity` | 26 | 0 | 0 |
 | `x1-mldsa-program` | 20 | 0 | 0 |
 | `x1-mldsa-verify` | 18 | 0 | 0 |
-| **total** | **3,616** | **0** | **23** |
+| **total** | **3,620** (3,619 in the runner's count) | **0** (1 in the runner's count, `ENOMEM`, passed alone) | **23** |
 
-**Accepted failures (known environment limit).** Eleven `solana-runtime` snapshot tests failed with `ENOMEM` in the
-4-thread run (io_uring under the sandbox's small locked-memory limit); ten passed when re-run at 1 thread, and
-`test_bank_fields_from_snapshot::_allow_deprecated_storageaccess_mmap_expects` hit `ENOMEM` again there and passed
-when run alone. Two
+**Accepted failures (known environment limit).** The 4-thread run exits 101: eight `solana-runtime` snapshot tests
+failed with `ENOMEM` (io_uring under the sandbox's small locked-memory limit). The 1-thread re-run of those eight also
+exits 101: seven passed, and `test_bank_fields_from_snapshot::storageaccess_file_expects` hit `ENOMEM` again; it
+passed when run alone (`cargo test -p solana-runtime --lib -- --exact ...`, R9 run). The counts above are therefore
+after re-runs, not from a single clean parallel run. (R8: eleven in parallel, ten passed at 1 thread, one alone.) Two
 of the known memlock tests (`test_bank_fields_from_snapshot::storageaccess_file_expects`,
 `test_roundtrip_bank_to_and_from_incremental_snapshot`) have also failed with `ENOMEM` at 1 thread in earlier runs;
 `v4.1` fails them the same way in such a sandbox, and they pass with a normal memlock limit. The judge (`mldsa-tests/py/parse_unit.py`) accepts only `ENOMEM` failures that pass, or fail with `ENOMEM` again,
@@ -186,6 +193,27 @@ Identity anchor and slot signatures ([`IDENTITY-KEYS.md`](IDENTITY-KEYS.md)), te
   `solana-core` `test_dead_fork_invalid_last_tick` (gate on: the bank is held, not dead; gate off: `InvalidLastTick`).
 * `x1-mldsa-identity`: set / rotate instructions verify; an on-chain anchor takes precedence over gossip.
 * `solana-local-cluster` `mldsa_slot_signatures` (gate on, gate off; see above).
+
+Replay fails closed, first-set note, change-plus-set size (R9, third independent review;
+[`IDENTITY-KEYS.md`](IDENTITY-KEYS.md) §5 "Exception: a first set", "Identity change: the gap", §6 "What binds the
+signature to the block"), tests added or changed:
+
+* `solana-ledger` `shred::mldsa_slot_root::tests::blockstore_one_merkle_root_per_fec_set_every_untrusted_path`: the
+  blockstore keeps one merkle root per FEC set when the set's first shred is a coding shred, when both versions
+  arrive in one batch, when the other version arrives first, and when the other version's coding shreds arrive (no
+  data of it recovered); recovery of the right version gives its root by both walks; a trusted insert stores a
+  mixed set, which the per-shred walk refuses (`InconsistentFecSet`) and the per-set walk does not see.
+* `solana-ledger` `blockstore_processor::test_process_blockstore_mldsa_slot_signature`, now 16 cases:
+  `on_anchored_trusted_mixed_set`, `on_unanchored_trusted_mixed_set` (a signed slot whose data shred 1 is another
+  version's, with the same entry bytes, stored by a trusted insert) are dead at start-up ("shreds of FEC set 0
+  disagree on its merkle root"), while the per-set walk would have returned the signed root.
+* `solana-core` `consensus::progress_map::test_mldsa_slot_root_per_fec_set_only_for_other_leaders`: the replay
+  stage takes one proof per FEC set only for banks this node did not create as leader.
+* `solana-runtime` `test_mldsa_identity_anchor_set_rotate_and_rejections`: also builds (does not send) an identity
+  change plus the new identity's set in one transaction and asserts it is over 8,192 bytes: 15,236 B at -87,
+  8,262 B at -44.
+* local cluster: a set whose instruction omits the withdrawer's account is refused as well (simulated, both
+  variants).
 
 Withdrawer, anchor life and replay cost (R8, second independent review; [`IDENTITY-KEYS.md`](IDENTITY-KEYS.md) §5
 "Signatures", "Life binding", "Lockouts", §6 "Costs"), tests added or changed:
@@ -303,10 +331,10 @@ order, AWS-LC unexpected-failure handling and its counter.
 
 ## Since the e2e run
 
-Every result on this page except JS and differential is from the R8 code (`ef75949c51`). The commit after it
-changes docs only.
+Every result on this page except JS, differential and the replay cost timings is from the R9 code (`2048f2bedd`).
+The two commits after it change three test comments and the docs only.
 
-Earlier revisions' full runs (code head `4f1fdcd811`: e2e 545 / 545 over 15 runs, Rust 3,612 pass; code head `0229c1f5be`: e2e 543 / 543 over 15 runs, Rust 3,605 pass; code head `c2a7bb5514`: e2e 541 / 541 over 15 runs, Rust 3,596 pass at `a3a37e6ed1`;
+Earlier revisions' full runs (code head `ef75949c51`: e2e 547 / 547 over 15 runs, Rust 3,616 pass; code head `4f1fdcd811`: e2e 545 / 545 over 15 runs, Rust 3,612 pass; code head `0229c1f5be`: e2e 543 / 543 over 15 runs, Rust 3,605 pass; code head `c2a7bb5514`: e2e 541 / 541 over 15 runs, Rust 3,596 pass at `a3a37e6ed1`;
 code head `3d59bba6be`: e2e 529 / 529 over 12 runs, Rust 3,316 pass; code head `80f2ecdf2e`: e2e 336 / 336 over 10
 runs, Rust 3,056 pass) are in the history of this file.
 

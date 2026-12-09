@@ -282,10 +282,19 @@ same address (the address is a keypair's or a seed's), where the record sequence
 sequence alone, an identity change or close signed by a key during one life of the address could be replayed in a
 later life that anchored the same key again and reached the same sequence. Version 3 adds the stored record's
 anchored slot (the block that executed its set, kept by rotations and by retirement): two lives of one address that
-were anchored in different blocks never share a message (tested: a close authorization from an earlier life is
-refused, `test_mldsa_identity_anchor_set_rotate_and_rejections`). Two lives anchored in the **same** block (close and
-re-create and set again within one slot) are not told apart; that needs the same key, the same withdrawer and the
-same node identity to do all of it in one block. The record layout is unchanged (version 2).
+were anchored in different blocks never share a rotation, identity-change or close message (tested: a close
+authorization from an earlier life is refused, `test_mldsa_identity_anchor_set_rotate_and_rejections`). Two lives
+anchored in the **same** block (close and re-create and set again within one slot) are not told apart; that needs the
+same key, the same withdrawer and the same node identity to do all of it in one block. The record layout is
+unchanged (version 2).
+
+**Exception: a first set.** An account without a record has position (sequence 0, anchored slot 0) in every life,
+so the signed message of a **first set** is byte-identical in every life of the account, and the same signed set can
+land again on a re-created account (the runtime test lands one set in two lives). That is accepted, not fixed (round
+R9): landing it again needs the node identity's **and** the withdrawer's Ed25519 signatures again, so with Ed25519
+intact only the operator can do it; an Ed25519 forger could re-anchor an old key of the operator on a re-created
+account, but the same forger can already anchor a key of its own on any unanchored account, which is the anchor-first
+lockout (section 5, "Lockouts"). Rotation, identity change and close are bound to one life.
 
 **Versions and test clusters.** Record version 2 and message versions 2 and 3 replaced earlier layouts under the
 same gate ids, without a migration: the gate has never been active on a public cluster. A test cluster on which an
@@ -324,8 +333,9 @@ transactions (a proposal account that the final transaction only executes) may f
 signatures in the executing transaction will not. ML-DSA-44 leaves about 3.8 KB.
 
 **Replay protection**: the message includes the sequence, which every change increments, and the anchored slot of
-the stored record. A signed set, rotation, identity change or close is valid for exactly one change of one life of
-one vote account by one node identity on one cluster. A
+the stored record. A signed rotation, identity change or close is valid for exactly one change of one life of one
+vote account by one node identity on one cluster; a signed first set is valid for one vote account and node identity
+on one cluster, in any life of the account (above, "Exception: a first set"). A
 replayed set over an existing record is `AccountAlreadyInitialized`; a replayed rotation no longer matches the
 sequence (`MissingRequiredSignature`).
 
@@ -352,7 +362,10 @@ whose serialization would reach the record of an account that holds one (active 
 `AccountDataTooSmall` and writes nothing (an account without a record takes the upstream path unchanged), and the
 anchor instruction refuses to write a record into an account whose current state reaches it
 (`vote_state_never_overwrites_the_record`). Today's largest state ends 1,293 B before the record, so neither check
-can fire unless an upstream layout change grows the state. Without a record (never anchored, or
+can fire unless an upstream layout change grows the state. The `set_vote_account_state` check is **not behind the
+gate**: it keys on the record magic in the account's last 128 bytes. With the gate off no record can be written, and
+no real instruction grows a V4 state to the record (largest 2,341 B of 3,634), so gate-off behaviour is unchanged in
+practice; it is the one R8 change on a gate-off path. Without a record (never anchored, or
 retired) these instructions behave as before. **Gate off**: nothing is checked and nothing is retired; the vote
 program behaves exactly as without this code (`test_mldsa_identity_change_gate_off_unchanged`).
 
@@ -425,10 +438,12 @@ anchored key. Three things are unprotected for a while afterwards:
   it sets its own anchor (op 0, sequence continues) in a later transaction, and its slots in between need no
   signature. Send the set right after the change; the new identity has no leader slots before the first epoch whose
   schedule includes it, so a set that lands within the same epoch closes this gap before it matters.
-* **Not one transaction.** Change plus set would need two ML-DSA signatures (the anchored key's authorization and the
-  new key's proof of possession): about 12 KB at ML-DSA-87, over the 8 KB transaction limit (two -44 signatures
-  would fit). Closing the gap in one instruction would need a new instruction that carries the new commitment (its
-  own design and gate); not planned now.
+* **Not one transaction.** Change plus set needs two self-contained ML-DSA precompile instructions (the anchored
+  key's authorization and the new key's proof of possession), each with its public key, signature and 147-byte
+  message: about 7.4 KB each at ML-DSA-87. Built in the runtime test (round R9, the new identity paying, node
+  identity and withdrawer signing): **15,236 B at ML-DSA-87 and 8,262 B at ML-DSA-44**, both over the 8,192-byte
+  transaction limit (at -44 by 70 bytes). Closing the gap in one instruction would need a new instruction that
+  carries the new commitment (its own design and gate); not planned now.
 
 ### Lockouts (owner decision R8: kept as they are)
 
@@ -515,25 +530,38 @@ start-up / ledger-tool processing alike):
 
 The trailing set's `chained_merkle_root` field is only the trailer's **claim** about the root before it; it is covered
 by the leader's Ed25519 shred signature and nothing else. Replay therefore never takes the signed root from it.
-`check_mldsa_slot_signature` reads the slot's data shreds from the blockstore and `signed_slot_root_of_stored`
-recomputes the root:
+`check_mldsa_slot_signature` reads the slot's data shreds from the blockstore and recomputes the root:
 
 1. every shred is a merkle shred of the slot, all shreds of a FEC set agree on its merkle root and chained root,
-   FEC set 0 is present, the last-in-slot shred is in the last FEC set. The merkle root of each FEC set is recomputed
-   from the merkle proof of its first stored shred: the blockstore stores a data shred only if the root recomputed
-   from its own proof at insertion is the root recorded for its FEC set (`check_merkle_root_consistency`; a shred of
-   another version is refused and reported as a duplicate), so every stored shred of a set carries that proven root
-   (tested, `blockstore_keeps_one_merkle_root_per_fec_set`; `signed_slot_root`, which recomputes every shred's proof,
-   gives the same result on every chain test case). One proof per set instead of one per shred is the round-R8
-   speed-up (below, "Costs");
+   FEC set 0 is present, the last-in-slot shred is in the last FEC set. **Which proofs are recomputed** depends on
+   how the shreds reached the blockstore (round R9, third independent review, F-1: fail closed):
+   * **live replay of a slot this node did not lead** (`signed_slot_root_of_stored`): the merkle root of each FEC set
+     is recomputed from the proof of its first stored shred. Sound because these shreds arrive only through the
+     blockstore's untrusted insert path (turbine, repair, erasure recovery), which stores a data shred only if the
+     root recomputed from its own proof is the root recorded for its FEC set (`check_merkle_root_consistency`; a
+     shred of another version is refused and reported as a duplicate). Tested for every path:
+     `blockstore_keeps_one_merkle_root_per_fec_set` (the other version arrives later) and
+     `blockstore_one_merkle_root_per_fec_set_every_untrusted_path` (the set's first shred is a coding shred, both
+     versions in one batch, the other version first, coding shreds of the other version arriving to recover from,
+     and recovery of the right version). One proof per set is the round-R8 speed-up (below, "Costs");
+   * **everything else** (`signed_slot_root`, every shred's proof): start-up replay, `agave-ledger-tool verify`,
+     and a slot this node led. Trusted inserts (the leader's own broadcast) skip the consistency check, and the
+     check has one escape (the first shred named by the set's root record is missing, which needs blockstore
+     cleanup to have reached the slot, i.e. at or below the root, which live replay never replays). A set with mixed
+     roots stored that way is refused (tested: `on_anchored_trusted_mixed_set`, a signed slot whose data shred 1 is
+     another version's, with the same entry bytes, stored by a trusted insert, is dead at start-up, while the
+     per-set walk would have accepted it). The replay stage sets the choice per bank
+     (`ConfirmationProgress::mldsa_slot_root_per_fec_set`, false for its own leader slots); every other caller
+     gets the per-shred walk by default. Both walks give the same result on a blockstore that holds one root per
+     set; `blockstore.rs` carries a comment at both places that replay depends on the rule;
 2. every FEC set after the first chains to the merkle root of the FEC set before it (`BrokenChain` otherwise);
 3. the trailing set holds the record and nothing else: the FEC set before it ends a data range, and the trailing set's
    only data-complete shred is its last-in-slot shred;
 4. the signed root is the merkle root of the FEC set before the trailing set, the slot's last entry FEC set.
 
 Any failure makes the slot dead (`InvalidMlDsaSlotSignature`), in live replay, start-up replay and
-`agave-ledger-tool verify` alike (all three use `confirm_slot_with_entries`). Each shred's merkle proof ties it to its
-FEC set's root, and each root commits to the one before it, all SHA-256. So a valid ML-DSA signature covers every
+`agave-ledger-tool verify` alike (all three use `confirm_slot_with_entries`). Each shred's merkle proof (checked at
+insertion or in replay, as above) ties it to its FEC set's root, and each root commits to the one before it, all SHA-256. So a valid ML-DSA signature covers every
 entry the node replays, and the binding does not rest on Ed25519. It also does not depend on
 `validate_chained_block_id` (the window service's asynchronous chained-root duplicate check, which may or may not be
 active on a cluster): the check above is part of the replay verdict itself. Tested: a record copied from another
@@ -576,7 +604,7 @@ unchanged.
 
 * leader: one ML-DSA sign per own slot (866 µs at -87, measured; 0.2% of a core at 400 ms slots);
 * every node: one verify per slot (62 µs at -87), one more read of the slot's data shreds with one merkle proof per
-  FEC set to recompute the chain, and the pin lookup (measured below), plus the signature FEC set: 7,263 B of payload (3,776 B at -44),
+  FEC set to recompute the chain (one per shred at start-up replay and for the node's own slots), and the pin lookup (measured below), plus the signature FEC set: 7,263 B of payload (3,776 B at -44),
   shredded as one FEC set of 32 data and 32 coding shreds at either level (merkle FEC sets are padded to 32 data
   shreds): 32 × 1,203 + 32 × 1,228 = 77,792 B on the wire per slot, about 194 KB/s (1.6 Mbit/s) received per node at
   400 ms slots, plus the usual retransmit fan-out for nodes that retransmit. Every slot already carries at least one
@@ -592,16 +620,20 @@ unchanged.
   |---|---|---|---|
   | pin lookup, scan of the parent bank's vote accounts (`leader_identity_anchors`), per slot | 4-17 µs | 0.18-0.36 ms | 2.3-3.9 ms |
 
-  | signed slot (data shreds, FEC sets) | blockstore read | chain walk, proof per shred (R7) | chain walk, proof per FEC set (replay, R8) | total now (was) |
+  | signed slot (data shreds, FEC sets) | blockstore read (warm) | chain walk, proof per shred (R7; start-up replay, own slots) | chain walk, proof per FEC set (live replay, R8) | total live (per shred) |
   |---|---|---|---|---|
   | small block (64, 2) | 14-27 µs | 77-106 µs | 3-4.5 µs | 17-32 µs (91-133 µs) |
   | 1,024 shreds (1,024, 32) | 0.21-0.28 ms | 1.28-1.55 ms | 58-73 µs | 0.27-0.35 ms (1.5-1.8 ms) |
   | full-size block (32,096, 1,003; 38.6 MB) | 12.4-15.1 ms | 43-48 ms | 3.8-7.0 ms | 16-22 ms (55-63 ms) |
 
-  The per-shred merkle walk was the material part (about 45 ms per full-size signed slot, on the replay thread,
-  before the bank is frozen; any leader can trigger it by attaching a record). Replay now recomputes one proof per
-  FEC set (section 6, "What binds the signature to the block"): the walk is seven to ten times faster, the total
-  about three times; what remains is mostly the second read of the shreds from RocksDB. Reading only one shred per FEC set would also cut that, but it would make
+  The blockstore read is a **warm** read: the tests read the shreds back right after inserting them, in the same
+  process, which is the realistic case (replay has just read the same shreds for the entries); a cold read was not
+  measured. The per-shred merkle walk was the material part (about 45 ms per full-size signed slot, on the replay
+  thread, before the bank is frozen; any leader can trigger it by attaching a record). Live replay now recomputes one
+  proof per FEC set (section 6, "What binds the signature to the block"): the walk is seven to ten times faster, the
+  total about three times; what remains is mostly the second read of the shreds from RocksDB. Start-up replay,
+  `agave-ledger-tool verify` and the node's own slots keep the per-shred walk (the "was" column), where the cost
+  does not hold up the cluster (R9, fail closed). Reading only one shred per FEC set would also cut that, but it would make
   the verdict depend on which shreds of a set a node happens to hold (a leader can send stray coding shreds that
   only some nodes receive), so it is not done. The vote-account scan is linear in the number of vote accounts
   (about 25 µs per 1,000) and is kept: creating a vote account needs its node identity's signature and the
@@ -908,7 +940,8 @@ cases).
   ML-DSA precompile: missing node-identity signer, wrong identity, the withdrawer not signing, absent from the
   instruction, or another key in its place (R8, `MissingRequiredSignature`), tampered ML-DSA signature, a signature
   by another key, no ML-DSA instruction; set (signed by node identity and withdrawer; prints the transaction sizes:
-  7,804 / 7,900 B at -87, 4,317 / 4,413 B at -44, node identity paying / separate payer); replayed set; a "rotation"
+  7,804 / 7,900 B at -87, 4,317 / 4,413 B at -44, node identity paying / separate payer; and, built only, an
+  identity change plus the new identity's set in one transaction: 15,236 B at -87, 8,262 B at -44, both over 8,192); replayed set; a "rotation"
   signed by the new key itself; a rotation with a stale sequence or another anchored slot; a rotation without the
   withdrawer; a set signed for another cluster's genesis hash; rotation by the anchored key (anchored slot kept, checked
   in a child bank); replayed rotation. Decision 7, each a real transaction: `UpdateValidatorIdentity` without the
@@ -956,6 +989,12 @@ cases).
   variant (`signed_slot_root_of_stored`, one proof per FEC set) gives the same result in every case.
   `blockstore_keeps_one_merkle_root_per_fec_set`: a data shred of another version of the block (same slot and FEC
   set, another root) is refused at insertion; the stored shreds all carry the first version's root.
+  `blockstore_one_merkle_root_per_fec_set_every_untrusted_path` (R9): the same for a set whose first shred is a
+  coding shred, both versions in one batch, the other version first, coding shreds of the other version (nothing of
+  it recovered) and recovery of the right version (both walks give its root); a trusted insert stores a mixed set,
+  which the per-shred walk refuses and the per-set walk does not see. Replay (`solana-ledger` `blockstore_processor`):
+  `on_anchored_trusted_mixed_set`, `on_unanchored_trusted_mixed_set` dead at start-up; `solana-core`
+  `test_mldsa_slot_root_per_fec_set_only_for_other_leaders`.
 * **Replay cost timing** (`x1_measure_leader_identity_anchors_cost`, `x1_measure_signed_slot_root_cost`; ignored by
   default, release build): numbers in section 6, "Costs".
 * **Replay** (`solana-ledger` `blockstore_processor`, `test_process_blockstore_mldsa_slot_signature`, 14 cases
@@ -1001,18 +1040,20 @@ cases).
 * **Three-node local cluster** (`local-cluster/tests/mldsa_slot_signatures.rs`, every feature active, nodes 0 and 1
   with keys, node 2 without; anchors set on chain for all three through the RPC / TPU path; node 0 also has a next
   key and rotates to it), two variants:
-  * gate on (`test_mldsa_slot_signatures_three_nodes`, pass, R8 run): an anchor set signed by node 0's identity
+  * gate on (`test_mldsa_slot_signatures_three_nodes`, pass, R9 run): an anchor set signed by node 0's identity
     without its withdrawer (the vote keypair), simulated against the cluster, is refused
-    (`InstructionError(1, MissingRequiredSignature)`); the anchors are then set with both signatures. Before the
-    anchors every rooted slot of nodes 0 and 1 carried a verified signature set (58 + 58 slots) and node 2's unsigned
-    slots were accepted (22 rooted). Node 2's anchor landed mid-epoch in slot 141 (epoch 2). Every node 2 slot built
-    on 141 or a rooted descendant (142, 164, 176, 192, 224, 252, 260, 272) is dead on node 0, the first (142) right
-    after the anchor's block: enforced one block after the anchor (section 6a). None of its 30 later slots was rooted.
-    Node 0 rotated in slot 191 and signed its next leader slot with the new key; its rooted slots: 74 with the first
-    key, 20 with the next one. Nodes 0 and 1 kept rooting signed slots (36 + 67). An identity change of node 1's
-    anchored vote account (decision 7), simulated against the cluster: `MissingRequiredSignature` without the
-    anchored key's ML-DSA signature, no error with it. Signing in the debug build: 15-23 ms per logged slot;
-  * gate off (`..._gate_off`, pass): the same withdrawer refusal; the same anchors land, no slot carries a signature
+    (`InstructionError(1, MissingRequiredSignature)`), with the withdrawer's account present but not signing and
+    (R9) absent from the instruction; the anchors are then set with both signatures. Before the anchors every rooted
+    slot of nodes 0 and 1 carried a verified signature set (59 + 52 slots) and node 2's unsigned slots were accepted
+    (21 rooted). Node 2's anchor landed mid-epoch in slot 140 (epoch 2). Every node 2 slot built on 140 or a rooted
+    descendant (141, 164, 176, 192, 224, 252, 260, 272) is dead on node 0, the first (141) right after the anchor's
+    block: enforced one block after the anchor (section 6a). None of its 31 later slots was rooted. Node 0 rotated in
+    slot 190 and signed its next leader slot with the new key; its rooted slots: 74 with the first key, 21 with the
+    next one. Nodes 0 and 1 kept rooting signed slots (36 + 68). An identity change of node 1's anchored vote account
+    (decision 7), simulated against the cluster: `MissingRequiredSignature` without the anchored key's ML-DSA
+    signature, no error with it. Signing in the debug build: 7.5-24 ms per logged slot;
+  * gate off (`..._gate_off`, pass on its re-run in R9; the first run's six fresh clusters never rooted a slot,
+    the start-up flake below): the same withdrawer refusals; the same anchors land, no slot carries a signature
     set, node 2's slots keep being rooted after its anchor (21 of 21), nothing dead; the identity-change check
     behaves the same (it is part of the anchor gate, which is on).
 
@@ -1022,9 +1063,11 @@ cases).
   `ValidatorTpuConfig::new_for_tests` (local clusters) accepted TPU streams of at most 1,232 bytes, so every larger
   v1 transaction was silently dropped; it now accepts 8,192 bytes like the validator binary.
 * **e2e** (`mldsa-tests/e2e.sh`, single validator, then `agave-ledger-tool verify` over the whole ledger, which is the
-  follower's replay path), 18 rows, all pass (R8 run):
+  start-up replay path, every shred's proof walked), 18 rows, all pass (R9 run):
   * `anchor-on` (two keys, both gates on): A7, a set signed by the node identity and the ML-DSA key with another key
-    in the withdrawer's place, is refused (missing signature), nothing anchored; set in slot 36 with the node
+    in the withdrawer's place, is refused (missing signature), nothing anchored (the withdrawer's account present
+    but not signing, or absent from the instruction, are covered by the runtime test and the local-cluster
+    simulation; `mldsa-cli` always passes a signing withdrawer, so e2e does not build them); set in slot 36 with the node
     identity and the withdrawer (the vote keypair) signing (7,772-byte transaction, fee 441,680 lamports); a replayed
     set, a tampered signature, a rotation signed by a non-anchored key, a wrong node identity and a rotation signed
     for another anchored slot are refused with the record unchanged; rotation to the next key (sequence 2, anchored slot still 36), its replay refused; A6:
@@ -1062,6 +1105,10 @@ cases).
    withdrawer's signature**. BUILT (section 5, "Signatures"); the hot node identity key alone cannot anchor a key.
 9. Lockouts (round R8, owner default): **the lost-key and anchor-first lockouts are kept as they are**, documented
    (section 5, "Lockouts"). Recovery from either is a new identity and vote account.
+10. Third independent review (round R9, owner approved): **replay fails closed** where the blockstore's
+   one-root-per-FEC-set rule may not hold (start-up replay, ledger tool, the node's own slots walk every shred;
+   section 6, "What binds the signature to the block"), and **a reused first set is accepted and documented**
+   (section 5, "Exception: a first set").
 
 Open for the owner:
 

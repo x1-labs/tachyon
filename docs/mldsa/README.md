@@ -19,7 +19,7 @@ code computes the same bank hashes, fees and block costs as `v4.1`. Validators a
 
 | document | read it for |
 |---|---|
-| [`WHITEPAPER.md`](WHITEPAPER.md) | why: the quantum threat, design goals, threat model, migration path, comparison with other chains |
+| [`WHITEPAPER.md`](WHITEPAPER.md) | why: the quantum threat, design goals, validator identity keys (overview), threat model, migration path, comparison with other chains |
 | [`TECH-DESIGN-GUIDE.md`](TECH-DESIGN-GUIDE.md) | how it works, as an engineering reference: architecture, crate map, byte layouts, addresses, signing payloads, fees, verification paths, RPC, QUIC, CLI/SDK, test suite, how to recognize each ML-DSA transaction on chain, activation |
 | [`DESIGN.md`](DESIGN.md) | the precompile specification (`MLDSASigVerify11111111111111111111111111111`) |
 | [`native-accounts.md`](native-accounts.md) | native ML-DSA accounts: marker signature slot, auth program, address derivation v2, re-sign protection |
@@ -142,18 +142,22 @@ Checked against `mldsa-cli --help` and the `x1-mldsa-sdk` exports at this head.
 
 ## Tests
 
-e2e at code head `ef75949c51` (identity anchor signed by node identity, withdrawer and ML-DSA key, message bound to
-the cluster and to one life of the vote account, slot signatures, replay rule over the FEC-set chain, one-block
-anchor activation, pinned primary vote account, identity change needing the anchored key):
+e2e at code head `2048f2bedd` (identity anchor signed by node identity, withdrawer and ML-DSA key, message bound to
+the cluster and, for rotation, identity change and close, to one life of the vote account, slot signatures, replay
+rule over the FEC-set chain with every shred's proof outside live replay of other leaders' slots, one-block anchor
+activation, pinned primary vote account, identity change needing the anchored key):
 **547/547** rows over 15 validator runs, including `anchor-on` / `anchor-nokey` / `anchor-off`, each ending with a
 ledger replay from genesis (a set without the withdrawer is refused; the slot right after the anchor's block is the
 first one rejected; a rotation switches the leader's key in the next block; identity change and close refused
-without the anchored key); the three-node local cluster passes with the gate on (a set without the withdrawer is
-refused, an anchor set mid-epoch is enforced from the next block, the anchored leader without a key is never rooted
-again, a leader rotates with both keys and keeps rooting, an anchored account's identity change is refused without
-the ML-DSA signature) and off. Rust unit tests at the same code: **3,616 pass, 0 fail, 23 ignored** (29 crates); 11
-`ENOMEM` snapshot tests passed at 1 thread or alone (accepted). Replay cost, release build: a full-size signed slot
-adds 16-22 ms (second shred read and chain walk), the pin lookup 0.18-0.36 ms at 10k vote accounts. The `solana-unified-scheduler-pool` tests
+without the anchored key); the three-node local cluster passes with the gate on (a set without the withdrawer, its
+account present or absent, is refused, an anchor set mid-epoch is enforced from the next block, the anchored leader
+without a key is never rooted again, a leader rotates with both keys and keeps rooting, an anchored account's
+identity change is refused without the ML-DSA signature) and off (on a re-run: the first run's six fresh clusters
+never rooted, the known start-up flake). Rust unit tests at the same code: **3,620 pass, 0 fail, 23 ignored** after
+re-runs (29 crates): the 4-thread run and its 1-thread re-run exited 101 on `ENOMEM` snapshot tests (8, then 1),
+which passed at 1 thread or alone (accepted). Replay cost, release build (R8): a full-size signed slot adds 16-22 ms
+in live replay (second shred read and chain walk, one proof per FEC set; 55-63 ms with one proof per shred at
+start-up), the pin lookup 0.18-0.36 ms at 10k vote accounts. The `solana-unified-scheduler-pool` tests
 have a known upstream hang (also at `9dab8a22b5`), handled by a watchdog and one re-run. JS **29/29** and differential AWS-LC vs RustCrypto on x86_64 (dispatched 11 + 7, portable 7)
 at `80f2ecdf2e`, unchanged since. Clippy with the repository flags is clean; `cargo sort`, lockfiles,
 `ci/nits.sh`, crate order and dev-context checks pass. Details and how to rerun: [`TESTING.md`](TESTING.md).

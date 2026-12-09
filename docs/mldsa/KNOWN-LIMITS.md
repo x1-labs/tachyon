@@ -97,23 +97,34 @@ lost-key and anchor-first lockouts are kept as they are (decided).
   native-account path, unchanged here.
 * **Identity change gap.** After a node identity change (with the anchored key): the old identity's remaining leader
   slots (current and next epoch) are unprotected, since no vote account names it any more; the new identity is
-  unanchored until its own set lands; and change + set do not fit in one 8 KB transaction at ML-DSA-87 (two
-  signatures, about 12 KB). Send the set right after the change; keep the old keys two epochs. Closing the gap needs
+  unanchored until its own set lands; and change + set do not fit in one 8 KB transaction (two self-contained
+  precompile signatures, about 7.4 KB each at ML-DSA-87; built and measured in R9: 15,236 B at -87, 8,262 B at -44,
+  both over 8,192). Send the set right after the change; keep the old keys two epochs. Closing the gap needs
   a new instruction (own gate); not planned ([`IDENTITY-KEYS.md`](IDENTITY-KEYS.md) section 5).
-* **Anchor messages bind one life of the vote account** (message version 3: the stored record's anchored slot), so an
-  authorization from an earlier life of a re-created account is refused. Two lives anchored in the same block are not
-  told apart.
+* **Anchor messages bind one life of the vote account** (message version 3: the stored record's anchored slot), so a
+  rotation, identity change or close authorized in an earlier life of a re-created account is refused. Two lives
+  anchored in the same block are not told apart. **A first set is not bound to a life** (R9, third independent review,
+  F-2): with no record the position is (0, 0) in every life, so a signed first set can land again on a re-created
+  account; it needs the node identity's and the withdrawer's signatures again, so its impact is the anchor-first
+  lockout above. Accepted, documented.
 * **Multisig or program withdrawers** reach the anchor, identity change and close through CPI (the precompile
   instruction is found at the top level; not tested), but at ML-DSA-87 the ML-DSA part is about 7.3 KB of the 8 KB
   transaction, leaving under 400 bytes for the multisig program; ML-DSA-44 leaves about 3.8 KB.
 * **Test clusters that activated `enable_mldsa_identity_anchor` on an older build must be reset**: record version 2
   and message versions 2 and 3 replaced earlier layouts under the same gate id.
+* **The vote-state size guard is not behind the gate.** `set_vote_account_state` refuses a state that would reach the
+  record of an account holding one (keyed on the record magic at the tail). With the gate off no record can be
+  written, and no real instruction grows a V4 state past 2,341 B, so gate-off behaviour is unchanged in practice.
 * **Replay costs per slot (review F-4, measured in a release build).** The pin lookup scans every vote
   account of the parent bank: 0.18-0.36 ms at 10k vote accounts, 2.3-3.9 ms at 100k (kept; creating vote accounts
   costs rent). A signed slot's data shreds are read a second time and its FEC-set chain is walked: on a full-size
-  block (32,096 data shreds) 55-63 ms with one merkle proof per shred, 16-22 ms after R8's change to one proof per
-  FEC set (the blockstore already holds one root per set); the rest is the second read. Details:
-  [`IDENTITY-KEYS.md`](IDENTITY-KEYS.md) section 6, "Costs".
+  block (32,096 data shreds) 55-63 ms with one merkle proof per shred, 16-22 ms with one proof per FEC set; the
+  rest is the second read, measured warm (right after the shreds were written, as in replay; a cold read was not
+  measured). Live replay of another leader's slot uses one proof per FEC set, relying on the blockstore's rule that
+  untrusted inserts keep one merkle root per FEC set; start-up replay, `agave-ledger-tool verify` and the node's own
+  slots walk every shred (R9, third independent review, F-1: fail closed where trusted inserts or the rule's cleanup
+  escape could be in play). Details: [`IDENTITY-KEYS.md`](IDENTITY-KEYS.md) section 6, "What binds the signature to
+  the block" and "Costs".
 * **The slot signature covers the last entry FEC set's root, not the block id** (the trailing set's root). Under
   TowerBFT a re-wrapped trailing set is a duplicate-block nuisance with the same entries; an Alpenglow port must sign
   the block id instead.
