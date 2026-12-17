@@ -246,6 +246,14 @@ validator's gossip, its shreds as leader and its votes. The design, with measure
   also the withdrawer (8,166 B, asserted in the runtime test); an Ed25519 forger can delay, not forge, an anchored
   leader's slot; the live per-set branch is covered by the local cluster only. The owner decided the five open
   items the same evening ([`DECISIONS.md`](DECISIONS.md), R9b).
+* **Fifth independent review** (round R9b scope, verdict approve, one LOW wording item, INFO notes, docs and comments
+  only): of the two rules named after the fourth review, "a leader never starts a slot that already has shreds"
+  holds only for data shreds, so the conclusion that no trusted insert lands in a set holding another root does not
+  follow (one coding shred of another version stored first is enough). Corrected in the `progress_map.rs` comment,
+  [`IDENTITY-KEYS.md`](IDENTITY-KEYS.md) §6 and the PR body, which now name what soundness rests on there: a
+  conflicting untrusted shred marks an unfinished slot dead, the entries are bound by the chained roots and PoH,
+  and start-up replay and `agave-ledger-tool verify` walk every shred. The "over 8 KB" sizes now say "with a
+  separate withdrawer" everywhere.
 * **Gossip signing** (phased): per-value ML-DSA does not fit a packet, and batched roots cost about 690 KB/s per
   node at 1,000 validators. ML-DSA stays on the binding, with ContactInfo later.
 * **Votes** (decided Dec 8: wait for a post-quantum Alpenglow certificate; not built): per-vote ML-DSA-87 at 1,000

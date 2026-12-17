@@ -110,17 +110,17 @@ Earlier Dec 8 decisions, all built: durable anchor yes; trailing signature FEC s
 
 ## 5. Where to look (by review priority)
 
-Paths are from `git diff --numstat v4.1...HEAD`.
+Paths and counts are from `git diff --numstat v4.1...HEAD` at the branch head (the comment-only wording fixes after the reviewed head add a few lines).
 
 ### Priority 1: consensus-critical
 
 | File | Change | What to check |
 |---|---|---|
-| `ledger/src/blockstore_processor.rs` | +1,225 / -9 | `leader_identity_anchors` (parent-bank pin lookup, line ~1842), `check_mldsa_slot_signature` (~1878): record present / missing, anchored-key match, dead-slot marking |
+| `ledger/src/blockstore_processor.rs` | +1,229 / -9 | `leader_identity_anchors` (parent-bank pin lookup, line ~1846), `check_mldsa_slot_signature` (~1882): record present / missing, anchored-key match, dead-slot marking |
 | `ledger/src/shred/mldsa_slot_root.rs` (new) | +1,486 | record format; `signed_slot_root` (every shred, ~190) and `signed_slot_root_of_stored` (per FEC set, ~210); chain checks; `select_slot_signing_key` (~414); `check_slot_signature` (~454) |
 | `ledger/src/blockstore.rs` | +119 / -15 | one root per FEC set on untrusted inserts, and the comments on trusted inserts; the record hidden from entry readers |
 | `core/src/replay_stage.rs` | +71 / -23 | no freeze until the slot is full and the signature is checked; the walk choice passed down |
-| `core/src/consensus/progress_map.rs` | +43 / -3 | `mldsa_slot_root_per_fec_set = !is_leader_slot`, and the comment naming what the per-set walk rests on (section 7) |
+| `core/src/consensus/progress_map.rs` | +48 / -3 | `mldsa_slot_root_per_fec_set = !is_leader_slot`, and the comment naming what the per-set walk rests on (section 7) |
 | `turbine/src/broadcast_stage/standard_broadcast_run.rs` | +242 / -3 | producing the trailing set; last-in-slot placement; `TooManyShreds` path |
 | `programs/vote/src/mldsa_identity_anchor.rs` (new) | +263 | signer checks (node identity, withdrawer, ML-DSA precompile instruction found at top level); set / rotate / identity change / close |
 | `programs/vote/src/vote_processor.rs` | +518 / -1 | dispatch of the new instruction; identity change and full withdraw gated on an active record |

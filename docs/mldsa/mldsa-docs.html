@@ -6928,7 +6928,9 @@ targets; the validator plus a release build fit in 16 GB of memory.</p></article
 <p>PR #71 went through four review passes on 2026-12-07: an internal review of the first combined head, an external
 review, a second internal review of the revised head, and an internal re-review of the fixes. Each finding is
 listed with how it was resolved and the commit that resolved it (<code>git log</code> on <code>feat/mldsa-v41-combined</code>).
-Earlier reviews of the individual PRs #62-#70 are reflected in those PRs and in the state #71 started from.</p>
+Earlier reviews of the individual PRs #62-#70 are reflected in those PRs and in the state #71 started from.
+The later independent reviews of the validator identity work (the first to the fifth, rounds R7 to R9b) are not
+repeated here: see <a href="#review-answers"><code>REVIEW-ANSWERS.md</code></a> §15 and, for the decisions, <a href="#decisions"><code>DECISIONS.md</code></a>.</p>
 <table>
 <thead>
 <tr>
@@ -7506,6 +7508,14 @@ validator's gossip, its shreds as leader and its votes. The design, with measure
   also the withdrawer (8,166 B, asserted in the runtime test); an Ed25519 forger can delay, not forge, an anchored
   leader's slot; the live per-set branch is covered by the local cluster only. The owner decided the five open
   items the same evening (<a href="#decisions"><code>DECISIONS.md</code></a>, R9b).</li>
+<li><strong>Fifth independent review</strong> (round R9b scope, verdict approve, one LOW wording item, INFO notes, docs and comments
+  only): of the two rules named after the fourth review, "a leader never starts a slot that already has shreds"
+  holds only for data shreds, so the conclusion that no trusted insert lands in a set holding another root does not
+  follow (one coding shred of another version stored first is enough). Corrected in the <code>progress_map.rs</code> comment,
+  <a href="#identity-keys"><code>IDENTITY-KEYS.md</code></a> §6 and the PR body, which now name what soundness rests on there: a
+  conflicting untrusted shred marks an unfinished slot dead, the entries are bound by the chained roots and PoH,
+  and start-up replay and <code>agave-ledger-tool verify</code> walk every shred. The "over 8 KB" sizes now say "with a
+  separate withdrawer" everywhere.</li>
 <li><strong>Gossip signing</strong> (phased): per-value ML-DSA does not fit a packet, and batched roots cost about 690 KB/s per
   node at 1,000 validators. ML-DSA stays on the binding, with ContactInfo later.</li>
 <li><strong>Votes</strong> (decided Dec 8: wait for a post-quantum Alpenglow certificate; not built): per-vote ML-DSA-87 at 1,000

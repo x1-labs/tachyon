@@ -1478,11 +1478,15 @@ pub struct ConfirmationProgress {
     pub mldsa_slot_signature_checked: bool,
     /// X1: replay may compute the ML-DSA signed root with one merkle proof
     /// per FEC set (`shred::mldsa_slot_root::signed_slot_root_of_stored`)
-    /// instead of one per data shred. Only sound when every data shred of the
-    /// slot went through the blockstore's untrusted insert path, which stores
-    /// one merkle root per FEC set: set by the replay stage for slots this
-    /// node did not create as leader (their shreds come from turbine, repair
-    /// and erasure recovery only). Default `false`: start-up replay, ledger
+    /// instead of one per data shred. The untrusted insert path (turbine,
+    /// repair, erasure recovery) stores one merkle root per FEC set. Set by
+    /// the replay stage for slots this node did not create as leader, whose
+    /// shreds come through that path, except a slot this node led under
+    /// another identity before a restart, or a ledger copied with
+    /// `agave-ledger-tool blockstore copy`: those can hold trusted inserts
+    /// and a FEC set with mixed roots that this walk accepts; what soundness
+    /// rests on there is named at `ForkProgress::new` (solana-core,
+    /// `consensus/progress_map.rs`). Default `false`: start-up replay, ledger
     /// tool and every other caller check every shred (fail closed).
     pub mldsa_slot_root_per_fec_set: bool,
     async_verification: Option<AsyncVerificationProgress>,

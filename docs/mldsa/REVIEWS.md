@@ -4,6 +4,8 @@ PR #71 went through four review passes on 2026-12-07: an internal review of the 
 review, a second internal review of the revised head, and an internal re-review of the fixes. Each finding is
 listed with how it was resolved and the commit that resolved it (`git log` on `feat/mldsa-v41-combined`).
 Earlier reviews of the individual PRs #62-#70 are reflected in those PRs and in the state #71 started from.
+The later independent reviews of the validator identity work (the first to the fifth, rounds R7 to R9b) are not
+repeated here: see [`REVIEW-ANSWERS.md`](REVIEW-ANSWERS.md) §15 and, for the decisions, [`DECISIONS.md`](DECISIONS.md).
 
 | pass | reviewed head | verdict | findings |
 |---|---|---|---|
