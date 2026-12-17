@@ -4144,11 +4144,18 @@ by the leader's Ed25519 shred signature and nothing else. Replay therefore never
      root recomputed from its own proof is the root recorded for its FEC set (<code>check_merkle_root_consistency</code>; a
      shred of another version is refused and reported as a duplicate). Not literally all of them: a slot the node
      led under another identity before a restart, or a ledger copied with <code>agave-ledger-tool blockstore copy</code>, can
-     hold trusted inserts. The property then rests on two more rules (upstream behaviour, R9b note): a trusted
-     insert also records the FEC set's <code>MerkleRootMeta</code> (<code>check_insert_data_shred</code>), so every later untrusted shred
-     of that set is checked against the leader's own root; and a leader never starts a slot that already has
-     shreds (<code>PohRecorder</code>, <code>has_existing_shreds_for_slot</code>), so no trusted insert lands in a set that already holds
-     another root. Tested for every path:
+     hold trusted inserts, and there a FEC set can hold mixed roots that this walk accepts (R9b note, corrected
+     after the fifth review). A trusted insert records the FEC set's <code>MerkleRootMeta</code> (<code>check_insert_data_shred</code>)
+     only if the set has none yet, so later untrusted shreds are checked against whichever root came first. A
+     leader does not start a slot that already has <strong>data</strong> shreds (<code>PohRecorder</code>, <code>has_existing_shreds_for_slot</code>
+     reads <code>SlotMeta::received</code>, which only data shreds update), but a coding shred records its set's root without
+     touching the slot meta: with one coding shred of another version stored first, the leader starts the slot and
+     its trusted data shreds land in a set whose recorded root is the other version's. Soundness there rests on
+     other rules: a conflicting untrusted shred marks an unfinished slot dead (<code>mark_slot_dead_if_not_full</code>), the
+     entries are bound by the chained roots and PoH, and every start-up replay and <code>agave-ledger-tool verify</code> run
+     walks every shred (below). What remains is the delay stated in KNOWN-LIMITS, plus a possible split verdict on
+     that one node (accepted live, dead at start-up) in a case the review could not construct. Tested for every
+     untrusted path:
      <code>blockstore_keeps_one_merkle_root_per_fec_set</code> (the other version arrives later) and
      <code>blockstore_one_merkle_root_per_fec_set_every_untrusted_path</code> (the set's first shred is a coding shred, both
      versions in one batch, the other version first, coding shreds of the other version arriving to recover from,
@@ -6779,8 +6786,8 @@ signature to the block"), tests added or changed:</p>
 <li>R9b: the runtime test also builds the -44 change + set with the new identity as the withdrawer: 8,166 B, under
   8,192 (asserted; 15,140 B at -87, over).</li>
 <li><code>solana-runtime</code> <code>test_mldsa_identity_anchor_set_rotate_and_rejections</code>: also builds (does not send) an identity
-  change plus the new identity's set in one transaction and asserts it is over 8,192 bytes: 15,236 B at -87,
-  8,262 B at -44.</li>
+  change plus the new identity's set in one transaction and asserts it is over 8,192 bytes with a separate
+  withdrawer: 15,236 B at -87, 8,262 B at -44.</li>
 <li>local cluster: a set whose instruction omits the withdrawer's account is refused as well (simulated, both
   variants).</li>
 </ul>
@@ -7492,7 +7499,7 @@ validator's gossip, its shreds as leader and its votes. The design, with measure
   the node's own slots walk every shred's proof; live replay of other leaders' slots keeps one proof per set), with
   tests for every untrusted insert path and for a mixed set stored by a trusted insert; a reused first set is
   documented as accepted (it needs the node identity and the withdrawer again); the change-plus-set transaction is
-  built and measured (15,236 B at -87, 8,262 B at -44, both over 8 KB); the size guard's gate-off path, the warm
+  built and measured (15,236 B at -87, 8,262 B at -44, both over 8 KB with a separate withdrawer); the size guard's gate-off path, the warm
   timing read and the parallel unit run's <code>ENOMEM</code> failures are stated.</li>
 <li><strong>Fourth independent review</strong> (round R9b, verdict approve, four INFO notes, all docs): the per-set walk's
   dependence on two more blockstore / PoH rules is named; the -44 change-plus-set fits when the new identity is

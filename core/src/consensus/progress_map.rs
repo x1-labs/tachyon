@@ -137,11 +137,16 @@ impl ForkProgress {
         // if it is ever replayed from the blockstore, the ML-DSA slot
         // signature check walks every shred. Other slots' shreds arrive
         // through the untrusted insert path, except a slot this node led
-        // under another identity before a restart, or a copied ledger. Those
-        // stay sound by two more blockstore / PoH rules: a trusted insert also
-        // records the FEC set's merkle root meta, so later untrusted shreds
-        // of the set are checked against it, and a leader never starts a slot
-        // that already has shreds (`PohRecorder`, `has_existing_shreds_for_slot`).
+        // under another identity before a restart, or a copied ledger. There a
+        // FEC set can hold mixed roots that the per-set walk accepts: a
+        // trusted insert records the set's merkle root meta only if the set
+        // has none yet, and a leader does not start a slot that already has
+        // data shreds (`PohRecorder`, `has_existing_shreds_for_slot`), but a
+        // slot holding only coding shreds of another version counts as empty.
+        // Soundness then rests on: a conflicting untrusted shred marks an
+        // unfinished slot dead (`mark_slot_dead_if_not_full`), the entries are
+        // bound by the chained roots and PoH, and start-up replay and
+        // `agave-ledger-tool verify` walk every shred.
         replay_progress.mldsa_slot_root_per_fec_set = !is_leader_slot;
         Self {
             is_dead: false,

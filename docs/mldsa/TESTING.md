@@ -215,8 +215,8 @@ signature to the block"), tests added or changed:
 * R9b: the runtime test also builds the -44 change + set with the new identity as the withdrawer: 8,166 B, under
   8,192 (asserted; 15,140 B at -87, over).
 * `solana-runtime` `test_mldsa_identity_anchor_set_rotate_and_rejections`: also builds (does not send) an identity
-  change plus the new identity's set in one transaction and asserts it is over 8,192 bytes: 15,236 B at -87,
-  8,262 B at -44.
+  change plus the new identity's set in one transaction and asserts it is over 8,192 bytes with a separate
+  withdrawer: 15,236 B at -87, 8,262 B at -44.
 * local cluster: a set whose instruction omits the withdrawer's account is refused as well (simulated, both
   variants).
 

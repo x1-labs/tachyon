@@ -239,7 +239,7 @@ validator's gossip, its shreds as leader and its votes. The design, with measure
   the node's own slots walk every shred's proof; live replay of other leaders' slots keeps one proof per set), with
   tests for every untrusted insert path and for a mixed set stored by a trusted insert; a reused first set is
   documented as accepted (it needs the node identity and the withdrawer again); the change-plus-set transaction is
-  built and measured (15,236 B at -87, 8,262 B at -44, both over 8 KB); the size guard's gate-off path, the warm
+  built and measured (15,236 B at -87, 8,262 B at -44, both over 8 KB with a separate withdrawer); the size guard's gate-off path, the warm
   timing read and the parallel unit run's `ENOMEM` failures are stated.
 * **Fourth independent review** (round R9b, verdict approve, four INFO notes, all docs): the per-set walk's
   dependence on two more blockstore / PoH rules is named; the -44 change-plus-set fits when the new identity is

@@ -545,11 +545,18 @@ by the leader's Ed25519 shred signature and nothing else. Replay therefore never
      root recomputed from its own proof is the root recorded for its FEC set (`check_merkle_root_consistency`; a
      shred of another version is refused and reported as a duplicate). Not literally all of them: a slot the node
      led under another identity before a restart, or a ledger copied with `agave-ledger-tool blockstore copy`, can
-     hold trusted inserts. The property then rests on two more rules (upstream behaviour, R9b note): a trusted
-     insert also records the FEC set's `MerkleRootMeta` (`check_insert_data_shred`), so every later untrusted shred
-     of that set is checked against the leader's own root; and a leader never starts a slot that already has
-     shreds (`PohRecorder`, `has_existing_shreds_for_slot`), so no trusted insert lands in a set that already holds
-     another root. Tested for every path:
+     hold trusted inserts, and there a FEC set can hold mixed roots that this walk accepts (R9b note, corrected
+     after the fifth review). A trusted insert records the FEC set's `MerkleRootMeta` (`check_insert_data_shred`)
+     only if the set has none yet, so later untrusted shreds are checked against whichever root came first. A
+     leader does not start a slot that already has **data** shreds (`PohRecorder`, `has_existing_shreds_for_slot`
+     reads `SlotMeta::received`, which only data shreds update), but a coding shred records its set's root without
+     touching the slot meta: with one coding shred of another version stored first, the leader starts the slot and
+     its trusted data shreds land in a set whose recorded root is the other version's. Soundness there rests on
+     other rules: a conflicting untrusted shred marks an unfinished slot dead (`mark_slot_dead_if_not_full`), the
+     entries are bound by the chained roots and PoH, and every start-up replay and `agave-ledger-tool verify` run
+     walks every shred (below). What remains is the delay stated in KNOWN-LIMITS, plus a possible split verdict on
+     that one node (accepted live, dead at start-up) in a case the review could not construct. Tested for every
+     untrusted path:
      `blockstore_keeps_one_merkle_root_per_fec_set` (the other version arrives later) and
      `blockstore_one_merkle_root_per_fec_set_every_untrusted_path` (the set's first shred is a coding shred, both
      versions in one batch, the other version first, coding shreds of the other version arriving to recover from,

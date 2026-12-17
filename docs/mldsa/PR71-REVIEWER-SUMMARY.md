@@ -87,7 +87,7 @@ Once a slot is full, in `confirm_slot_with_entries` (live replay, start-up repla
 | Live replay of a slot this node did **not** lead (`signed_slot_root_of_stored`) | one merkle proof per FEC set | These shreds come through the blockstore's untrusted insert path (turbine, repair, erasure recovery), which stores a data shred only if its proven root is the root recorded for its FEC set. |
 | Start-up replay, `agave-ledger-tool verify`, and slots this node led (`signed_slot_root`) | **every shred's** proof | Trusted inserts (the leader's own broadcast) skip the consistency check, and the check has a cleanup escape below the root. |
 
-The choice is `ConfirmationProgress::mldsa_slot_root_per_fec_set`. It defaults to false (every shred) and is set to `!is_leader_slot` only in `ForkProgress::new`. The cheaper walk also relies on two further rules for slots that hold trusted inserts after a restart under another identity, or in a copied ledger. One of them is the open wording item in section 7.
+The choice is `ConfirmationProgress::mldsa_slot_root_per_fec_set`. It defaults to false (every shred) and is set to `!is_leader_slot` only in `ForkProgress::new`. Slots that hold trusted inserts after a restart under another identity, or in a copied ledger, can hold a FEC set with mixed roots that the cheaper walk accepts; section 7 names what soundness rests on there (the fifth review's LOW wording item, now corrected).
 
 ### 3.6 Parent-bank anchor lookup, pin and rotation timing
 
@@ -120,7 +120,7 @@ Paths are from `git diff --numstat v4.1...HEAD`.
 | `ledger/src/shred/mldsa_slot_root.rs` (new) | +1,486 | record format; `signed_slot_root` (every shred, ~190) and `signed_slot_root_of_stored` (per FEC set, ~210); chain checks; `select_slot_signing_key` (~414); `check_slot_signature` (~454) |
 | `ledger/src/blockstore.rs` | +119 / -15 | one root per FEC set on untrusted inserts, and the comments on trusted inserts; the record hidden from entry readers |
 | `core/src/replay_stage.rs` | +71 / -23 | no freeze until the slot is full and the signature is checked; the walk choice passed down |
-| `core/src/consensus/progress_map.rs` | +43 / -3 | `mldsa_slot_root_per_fec_set = !is_leader_slot`, and the comment with the open wording item (section 7) |
+| `core/src/consensus/progress_map.rs` | +43 / -3 | `mldsa_slot_root_per_fec_set = !is_leader_slot`, and the comment naming what the per-set walk rests on (section 7) |
 | `turbine/src/broadcast_stage/standard_broadcast_run.rs` | +242 / -3 | producing the trailing set; last-in-slot placement; `TooManyShreds` path |
 | `programs/vote/src/mldsa_identity_anchor.rs` (new) | +263 | signer checks (node identity, withdrawer, ML-DSA precompile instruction found at top level); set / rotate / identity change / close |
 | `programs/vote/src/vote_processor.rs` | +518 / -1 | dispatch of the new instruction; identity change and full withdraw gated on an active record |
@@ -184,18 +184,18 @@ Three independent review rounds of the identity work all **approved**:
 | Fourth (R9 scope) | `1be9d8441a` | APPROVE | All four leftovers handled. INFO only: what the per-set walk depends on; the -44 change-plus-set size with one signer fewer; forger suppression not stated. |
 | Fifth (R9b scope) | `7f931f9811` | APPROVE | Code part is comment-only and test-only. One LOW wording item (below) and INFO notes. |
 
-**Remaining LOW item (wording only, no code change needed for safety).** A comment in `core/src/consensus/progress_map.rs` (lines 141 to 144) and `docs/mldsa/IDENTITY-KEYS.md` section 6 say "a leader never starts a slot that already has shreds". This holds only for **data** shreds. With one coding shred of another version stored first, a trusted insert can land in a set whose recorded root is the other version's, and a mixed set that the per-set walk accepts can be stored. This was built in a throwaway test during the review.
+**LOW item (wording only, no code change needed for safety; corrected).** A comment in `core/src/consensus/progress_map.rs` and `docs/mldsa/IDENTITY-KEYS.md` section 6 said "a leader never starts a slot that already has shreds", so no trusted insert lands in a set that already holds another root. The first part holds only for **data** shreds, and the second does not follow. With one coding shred of another version stored first, a trusted insert can land in a set whose recorded root is the other version's, and a mixed set that the per-set walk accepts can be stored. This was built in a throwaway test during the review.
 
 The review found this cannot become an accepted forged block: a conflicting shred marks an unfinished slot dead (`mark_slot_dead_if_not_full`), the entries are bound by the chained roots and PoH, and every restart and ledger-tool run walks every shred.
 
-What remains is the delay the docs already state, plus a possible split verdict on that one node (accepted live, dead at start-up) in a case the review could not construct. The suggested fix is to say "data shreds" and name what the soundness actually rests on.
+What remains is the delay the docs already state, plus a possible split verdict on that one node (accepted live, dead at start-up) in a case the review could not construct. The wording is corrected as the review suggested: the comment and IDENTITY-KEYS section 6 now say "data shreds", drop the claim that no trusted insert lands in a set holding another root, and name these three rules instead (comments and docs only, no behaviour change).
 
 **INFO items:**
 * The combined change-plus-set transaction is built for its size but never executed. The set is signed for the record position before the change, so it would be refused if sent. "Fits" is a size statement only.
-* Two older doc lines still give "both over 8 KB" without "with a separate withdrawer".
+* Two older doc lines gave "both over 8 KB" without "with a separate withdrawer" (REVIEW-ANSWERS, TESTING); the qualifier is now added.
 * The -44 layout that fits makes the new node identity the withdrawer, which puts the withdraw authority on the hot key.
 
-The owner has not yet decided on the LOW wording fix.
+The LOW wording item and the size qualifier are fixed in docs and comments only.
 
 ## 8. Known limitations and not covered
 
@@ -230,5 +230,4 @@ The owner has not yet decided on the LOW wording fix.
 2. Is the one-block activation delay acceptable for operator rotations, given that a leader must restart to load the next key?
 3. Is marking a slot **dead** (rather than holding it incomplete) the right response to a missing or invalid slot signature?
 4. Are the kept lockouts (anchor-first, lost key) acceptable until withdrawers can be ML-DSA accounts?
-5. Should the LOW wording item be fixed before or after any further review round?
-6. Could the TowerBFT slot-signature design conflict with a later Alpenglow port?
+5. Could the TowerBFT slot-signature design conflict with a later Alpenglow port?
