@@ -935,7 +935,7 @@ pub struct PooledScheduler<TH: TaskHandler> {
 #[derive(Debug)]
 pub struct PooledSchedulerInner<S: SpawnableScheduler<TH>, TH: TaskHandler> {
     thread_manager: ThreadManager<S, TH>,
-    usage_queue_loader: UsageQueueLoader,
+    usage_queue_loader: Arc<UsageQueueLoader>,
 }
 
 impl<S, TH> Drop for ThreadManager<S, TH>
@@ -1148,6 +1148,7 @@ impl<S: SpawnableScheduler<TH>, TH: TaskHandler> ThreadManager<S, TH> {
         context: SchedulingContext,
         mut result_with_timings: ResultWithTimings,
         handler_context: HandlerContext,
+        usage_queue_loader: Arc<UsageQueueLoader>,
     ) {
         let mut current_slot = context.slot();
         let (mut is_finished, mut session_ending) = (false, false);
@@ -1503,7 +1504,19 @@ impl<S: SpawnableScheduler<TH>, TH: TaskHandler> ThreadManager<S, TH> {
                 // in propagation of thread abortion to the external threads.
                 drop(new_task_receiver);
 
-                // We will now exit this thread finally... Good bye.
+                // Signal the handlers to stop before walking the cache. Any queue still holding
+                // tasks remains cached because those tasks also hold a reference to the queue.
+                drop(finished_blocked_task_receiver);
+                drop(finished_idle_task_receiver);
+                drop(runnable_task_sender);
+                state_machine.discard(
+                    usage_queue_loader
+                        .usage_queue_loader()
+                        .usage_queues
+                        .iter()
+                        .map(|entry| entry.value().clone()),
+                );
+
                 sleepless_testing::at(CheckPoint::SchedulerThreadAborted);
             }
         };
@@ -1811,8 +1824,13 @@ impl<TH: TaskHandler> SpawnableScheduler<TH> for PooledScheduler<TH> {
     ) -> Self {
         let mut thread_manager = ThreadManager::new(pool.clone());
         let handler_context = pool.create_handler_context();
-        let usage_queue_loader = handler_context.usage_queue_loader_for_newly_spawned();
-        thread_manager.start_threads(context.clone(), result_with_timings, handler_context);
+        let usage_queue_loader = Arc::new(handler_context.usage_queue_loader_for_newly_spawned());
+        thread_manager.start_threads(
+            context.clone(),
+            result_with_timings,
+            handler_context,
+            usage_queue_loader.clone(),
+        );
         let inner = Self::Inner {
             thread_manager,
             usage_queue_loader,
@@ -2427,6 +2445,94 @@ mod tests {
         ) {
             *result = Err(TransactionError::AccountNotFound);
         }
+    }
+
+    #[test]
+    fn test_scheduler_releases_blocked_tasks_on_abort() {
+        use solana_keypair::Signer;
+
+        let _progress = sleepless_testing::setup(&[
+            &CheckPoint::BufferedOrDroppedTask(2),
+            &TestCheckPoint::AfterBufferedTask,
+            &CheckPoint::SchedulerThreadAborted,
+            &TestCheckPoint::AfterSchedulerThreadAborted,
+        ]);
+
+        #[derive(Debug)]
+        struct AbortingHandler;
+        impl TaskHandler for AbortingHandler {
+            fn handle(
+                result: &mut Result<()>,
+                _timings: &mut ExecuteTimings,
+                _scheduling_context: &SchedulingContext,
+                task: &Task,
+                _handler_context: &HandlerContext,
+            ) {
+                assert_eq!(task.task_id(), 0);
+                sleepless_testing::at(TestCheckPoint::AfterBufferedTask);
+                *result = Err(TransactionError::AccountNotFound);
+            }
+        }
+
+        let GenesisConfigInfo {
+            genesis_config,
+            mint_keypair,
+            ..
+        } = create_genesis_config(10_000);
+        let bank = Bank::new_for_tests(&genesis_config);
+        let (bank, _bank_forks) = setup_dummy_fork_graph(bank);
+        let pool = SchedulerPool::<PooledScheduler<AbortingHandler>, _>::new_for_verification(
+            None, None, None, None, None,
+        );
+        let scheduler = pool.do_take_scheduler(SchedulingContext::new(bank.clone()));
+        let first_recipient = Keypair::new();
+        let second_recipient = Keypair::new();
+        let task_refs: Vec<_> = [
+            (&mint_keypair, first_recipient.pubkey()),
+            (&first_recipient, second_recipient.pubkey()),
+            (&second_recipient, solana_pubkey::new_rand()),
+        ]
+        .into_iter()
+        .zip(0..)
+        .map(|((payer, recipient), task_id)| {
+            let transaction = RuntimeTransaction::from_transaction_for_tests(
+                system_transaction::transfer(payer, &recipient, 2, genesis_config.hash()),
+            );
+            let task = SchedulingStateMachine::create_task(transaction, task_id, &mut |pubkey| {
+                scheduler.inner.usage_queue_loader.load(pubkey)
+            });
+            let task_ref = Arc::downgrade(&task);
+            scheduler.inner.thread_manager.send_task(task).unwrap();
+            task_ref
+        })
+        .collect();
+        sleepless_testing::at(TestCheckPoint::AfterSchedulerThreadAborted);
+
+        let transaction_after_abort =
+            RuntimeTransaction::from_transaction_for_tests(system_transaction::transfer(
+                &mint_keypair,
+                &solana_pubkey::new_rand(),
+                2,
+                genesis_config.hash(),
+            ));
+        assert_matches!(
+            scheduler.schedule_execution(transaction_after_abort, 3),
+            Err(SchedulerAborted)
+        );
+
+        let ((result, _timings), uninstalled_scheduler) =
+            Box::new(scheduler).wait_for_termination(false);
+        assert_matches!(result, Err(TransactionError::AccountNotFound));
+        drop(uninstalled_scheduler);
+
+        let retained_task_ids: Vec<_> = task_refs
+            .iter()
+            .filter_map(|task| task.upgrade().map(|task| task.task_id()))
+            .collect();
+        assert!(
+            retained_task_ids.is_empty(),
+            "tasks still alive after scheduler destruction: {retained_task_ids:?}"
+        );
     }
 
     fn do_test_scheduler_drop_abort(abort_case: AbortCase) {
