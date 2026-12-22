@@ -1651,6 +1651,26 @@ mod tests {
                 - remaining_allowed_growth as i64,
         );
 
+        // An access the remaining growth budget can't cover is denied, and leaves the
+        // account and the transaction's resize total unchanged
+        let resize_delta_before = transaction_context.accounts().resize_delta();
+        memory_mapping
+            .store::<u32>(0, account_start_offsets[2] + 0x800)
+            .unwrap_err();
+        assert_eq!(
+            transaction_context
+                .accounts()
+                .try_borrow(2)
+                .unwrap()
+                .data()
+                .len(),
+            0,
+        );
+        assert_eq!(
+            transaction_context.accounts().resize_delta(),
+            resize_delta_before,
+        );
+
         // Writing beyond empty writable accounts current size
         // only grows it to fill up MAX_PERMITTED_ACCOUNTS_DATA_ALLOCATIONS_PER_TRANSACTION
         memory_mapping

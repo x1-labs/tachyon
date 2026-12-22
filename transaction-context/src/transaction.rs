@@ -543,16 +543,11 @@ impl<'ix_data> TransactionContext<'ix_data> {
                     debug_assert!(false);
                     return;
                 };
-                if accounts.touch(index_in_transaction).is_err() {
-                    debug_assert!(false);
-                    return;
-                }
-
                 let remaining_allowed_growth = MAX_ACCOUNT_DATA_GROWTH_PER_TRANSACTION
                     .saturating_sub(accounts.resize_delta())
                     .max(0) as usize;
 
-                if requested_length > region.len as usize {
+                let new_len = if requested_length > region.len as usize {
                     // Realloc immediately here to fit the requested access,
                     // then later in CPI or deserialization realloc again to the
                     // account length the program stored in AccountInfo.
@@ -562,12 +557,27 @@ impl<'ix_data> TransactionContext<'ix_data> {
                         .min(old_len.saturating_add(remaining_allowed_growth));
                     // The last two min operations ensure the following:
                     debug_assert!(accounts.can_data_be_resized(old_len, new_len).is_ok());
-                    if accounts
-                        .update_accounts_resize_delta(old_len, new_len)
-                        .is_err()
+                    // If the growth still can't cover the access, leave the account
+                    // untouched: the access fails as if the region was readonly.
+                    if requested_length > new_len
+                        || accounts
+                            .update_accounts_resize_delta(old_len, new_len)
+                            .is_err()
                     {
                         return;
                     }
+                    Some(new_len)
+                } else {
+                    None
+                };
+
+                // Only mark the account as touched once every check has passed.
+                if accounts.touch(index_in_transaction).is_err() {
+                    debug_assert!(false);
+                    return;
+                }
+
+                if let Some(new_len) = new_len {
                     account.resize(new_len, 0);
                     region.len = new_len as u64;
                 }
