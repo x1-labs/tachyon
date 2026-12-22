@@ -4275,7 +4275,12 @@ fn run_test_cluster_partition(num_partitions: usize, is_alpenglow: bool) {
         empty,
         on_partition_resolved,
         None,
-        false,
+        // TowerBFT: start all nodes together (wait for a supermajority at slot 0)
+        // and let any of them lead. Otherwise only the bootstrap node may lead, and
+        // it counts genesis as its own leader slot holding exactly 1/3 of the stake.
+        // When its first leader slot is 4 or more slots after genesis, the
+        // propagation check on genesis never passes and no block is ever produced.
+        !is_alpenglow,
         vec![],
         is_alpenglow,
     )
