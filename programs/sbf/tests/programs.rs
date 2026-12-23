@@ -3788,6 +3788,7 @@ fn test_program_fees() {
         &sanitized_message,
         fee_structure.lamports_per_signature,
         prioritization_fee,
+        0, // read only for v1 transactions
         bank.feature_set.as_ref().into(),
     );
     bank_client
@@ -3819,6 +3820,7 @@ fn test_program_fees() {
         &sanitized_message,
         fee_structure.lamports_per_signature,
         prioritization_fee,
+        0, // read only for v1 transactions
         bank.feature_set.as_ref().into(),
     );
     assert!(expected_normal_fee < expected_prioritized_fee);

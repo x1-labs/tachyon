@@ -227,6 +227,7 @@ mod tests {
             &runtime_tx,
             bank.fee_structure().lamports_per_signature,
             transaction_configuration.priority_fee_lamports,
+            transaction_configuration.compute_unit_limit,
             solana_fee::FeeFeatures::from(bank.feature_set.as_ref()),
         );
         assert!(fee_details.prioritization_fee() > 0);

@@ -9448,6 +9448,7 @@ fn calculate_test_fee(message: &impl SVMMessage, fee_structure: &FeeStructure) -
         message,
         fee_structure.lamports_per_signature,
         prioritization_fee,
+        0, // read only for v1 transactions
         FeeFeatures {
             enable_secp256r1_precompile: true,
             validate_fee_vote_transaction_instructions: true,

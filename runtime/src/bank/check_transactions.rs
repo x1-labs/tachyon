@@ -165,6 +165,7 @@ impl Bank {
                                 tx.borrow(),
                                 self.fee_structure.lamports_per_signature,
                                 config.priority_fee_lamports,
+                                config.compute_unit_limit,
                                 fee_features,
                             );
                             if let Some(compute_budget) = self.compute_budget {

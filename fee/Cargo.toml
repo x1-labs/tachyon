@@ -31,6 +31,7 @@ solana-packet = { workspace = true }
 solana-pubkey = { workspace = true }
 solana-sdk-ids = { workspace = true }
 solana-svm-transaction = { workspace = true }
+solana-transaction = { workspace = true }
 solana-vote-interface = { workspace = true, features = ["bincode"] }
 
 [dev-dependencies]

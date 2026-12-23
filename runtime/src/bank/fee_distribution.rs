@@ -120,6 +120,7 @@ impl Bank {
             transaction,
             self.fee_structure().lamports_per_signature,
             transaction_configuration.priority_fee_lamports,
+            transaction_configuration.compute_unit_limit,
             FeeFeatures::from(self.feature_set.as_ref()),
         );
         let FeeDistribution {

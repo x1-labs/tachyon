@@ -6920,6 +6920,7 @@ dependencies = [
  "solana-pubkey 4.2.0",
  "solana-sdk-ids",
  "solana-svm-transaction",
+ "solana-transaction",
  "solana-vote-interface",
 ]
 

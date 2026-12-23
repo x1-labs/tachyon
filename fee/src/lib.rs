@@ -24,6 +24,7 @@ use {
         loader_v4, secp256k1_program, stake, system_program, vote,
     },
     solana_svm_transaction::svm_message::SVMStaticMessage,
+    solana_transaction::versioned::TransactionVersion,
     solana_vote_interface::instruction::VoteInstruction,
 };
 
@@ -180,6 +181,11 @@ fn is_vote_transaction(
     if message.num_lookup_tables() > 0 {
         return false;
     }
+    // A v1 transaction is never a simple vote. No gate of its own: v1 is
+    // rejected before fees until `enable_tx_v1` is active.
+    if is_v1(message) {
+        return false;
+    }
 
     let mut instructions = message.program_instructions_iter();
     let Some((program_id, instruction)) = instructions.next() else {
@@ -219,6 +225,10 @@ pub fn is_vote_fee_exempt(message: &impl SVMStaticMessage, fee_features: FeeFeat
     )
 }
 
+fn is_v1(message: &impl SVMStaticMessage) -> bool {
+    message.version() == TransactionVersion::Number(1)
+}
+
 /// Check if an instruction sets a custom compute unit limit.
 fn is_set_compute_unit_limit(program_id: &Pubkey, data: &[u8]) -> bool {
     if compute_budget::check_id(program_id) {
@@ -255,7 +265,15 @@ const MAX_BUILTIN_ALLOCATION_COMPUTE_UNIT_LIMIT: u64 = 3_000;
 /// builtin: the runtime grants a vote-program instruction 3,000 CU until SIMD-0387
 /// (`bls_pubkey_management_in_vote_account`) activates and the BPF default after.
 /// The fee follows the same gate.
-fn get_transaction_cost(message: &impl SVMStaticMessage, fee_features: &FeeFeatures) -> u64 {
+///
+/// A v1 transaction takes its limit from the message header and ignores
+/// `SetComputeUnitLimit`, so it is priced at `compute_unit_limit`, the limit the
+/// runtime grants.
+fn get_transaction_cost(
+    message: &impl SVMStaticMessage,
+    compute_unit_limit: u32,
+    fee_features: &FeeFeatures,
+) -> u64 {
     // Use all features enabled for compute budget processing
     let feature_set = FeatureSet::all_enabled();
 
@@ -289,7 +307,10 @@ fn get_transaction_cost(message: &impl SVMStaticMessage, fee_features: &FeeFeatu
     }
 
     // Override BPF costs if a custom compute unit limit was set
-    if bpf_costs > 0
+    if bpf_costs > 0 && is_v1(message) {
+        bpf_costs = u64::from(compute_unit_limit);
+        trace!("v1 header compute limit: {bpf_costs} CU");
+    } else if bpf_costs > 0
         && has_custom_compute_limit
         && let Ok(limits) =
             process_compute_budget_instructions(message.program_instructions_iter(), &feature_set)
@@ -314,17 +335,22 @@ fn get_transaction_cost(message: &impl SVMStaticMessage, fee_features: &FeeFeatu
 /// - Base fee = compute_units × BASE_FEE_MULTIPLIER
 /// - Total fee = base_fee + prioritization_fee
 ///
+/// `compute_unit_limit` is the limit from the transaction configuration. Only v1
+/// uses it: a v1 limit is in the header, which `SVMStaticMessage` does not show.
+///
 /// Vote transactions are exempt from fees.
 pub fn calculate_fee(
     message: &impl SVMStaticMessage,
     lamports_per_signature: u64,
     prioritization_fee: u64,
+    compute_unit_limit: u32,
     fee_features: FeeFeatures,
 ) -> u64 {
     calculate_fee_details(
         message,
         lamports_per_signature,
         prioritization_fee,
+        compute_unit_limit,
         fee_features,
     )
     .total_fee()
@@ -338,6 +364,7 @@ pub fn calculate_fee_details(
     message: &impl SVMStaticMessage,
     lamports_per_signature: u64,
     prioritization_fee: u64,
+    compute_unit_limit: u32,
     fee_features: FeeFeatures,
 ) -> FeeDetails {
     // A zero fee rate means a fee-less bank. Upstream used to signal this via a
@@ -360,7 +387,7 @@ pub fn calculate_fee_details(
         return FeeDetails::default();
     }
 
-    let compute_units = get_transaction_cost(message, &fee_features);
+    let compute_units = get_transaction_cost(message, compute_unit_limit, &fee_features);
     let mut base_fee = compute_units.saturating_mul(BASE_FEE_MULTIPLIER);
     if fee_features.enforce_minimum_transaction_fee {
         // Apply the minimum base fee so a transaction computing zero compute
@@ -389,7 +416,10 @@ mod tests {
         solana_hash::Hash,
         solana_instruction::Instruction,
         solana_keypair::Keypair,
-        solana_message::{Message, SanitizedMessage},
+        solana_message::{
+            Message, SanitizedMessage, SanitizedVersionedMessage, SimpleAddressLoader,
+            VersionedMessage, v1,
+        },
         solana_native_token::LAMPORTS_PER_SOL,
         solana_signer::Signer,
         solana_system_interface::instruction as system_instruction,
@@ -434,7 +464,7 @@ mod tests {
         ));
 
         // System transfer = 150 CU × 10 = 1500
-        let fee = calculate_fee(&message, 5000, 0, (&FeatureSet::all_enabled()).into());
+        let fee = calculate_fee(&message, 5000, 0, 0, (&FeatureSet::all_enabled()).into());
         assert_eq!(fee, 1500);
     }
 
@@ -482,6 +512,7 @@ mod tests {
             &message,
             5000,
             prioritization_fee,
+            0,
             (&FeatureSet::all_enabled()).into(),
         );
         assert_eq!(fee, expected);
@@ -507,16 +538,16 @@ mod tests {
         ));
 
         // Gate off: System (150) + BPF memo (200,000) = 200,150 × 10 = 2,001,500
-        let fee = calculate_fee(&message, 5000, 0, fee_features_granted(false));
+        let fee = calculate_fee(&message, 5000, 0, 0, fee_features_granted(false));
         assert_eq!(fee, 2001500);
 
         // Gate on: the memo can also spend the 3,000 CU the system instruction
         // grants, so System (150) + granted (3,000 + 200,000) = 203,150 × 10.
-        let fee = calculate_fee(&message, 5000, 0, fee_features_granted(true));
+        let fee = calculate_fee(&message, 5000, 0, 0, fee_features_granted(true));
         assert_eq!(fee, 2031500);
         assert_eq!(
             fee,
-            calculate_fee(&message, 5000, 0, (&FeatureSet::all_enabled()).into())
+            calculate_fee(&message, 5000, 0, 0, (&FeatureSet::all_enabled()).into())
         );
     }
 
@@ -557,6 +588,7 @@ mod tests {
             &message,
             5000,
             prioritization_fee,
+            0,
             (&FeatureSet::all_enabled()).into(),
         );
         assert_eq!(fee, expected);
@@ -588,11 +620,23 @@ mod tests {
         let message = new_sanitized_message(Message::new(&[ix], Some(&authorized_voter.pubkey())));
 
         // Fee-exempt with feature OFF (legacy behavior)
-        let fee = calculate_fee(&message, 5000, 0, fee_features_with_vote_validation(false));
+        let fee = calculate_fee(
+            &message,
+            5000,
+            0,
+            0,
+            fee_features_with_vote_validation(false),
+        );
         assert_eq!(fee, 0, "real vote tx should be fee-exempt with feature off");
 
         // Fee-exempt with feature ON (new behavior)
-        let fee = calculate_fee(&message, 5000, 0, fee_features_with_vote_validation(true));
+        let fee = calculate_fee(
+            &message,
+            5000,
+            0,
+            0,
+            fee_features_with_vote_validation(true),
+        );
         assert_eq!(fee, 0, "real vote tx should be fee-exempt with feature on");
     }
 
@@ -616,7 +660,13 @@ mod tests {
 
         let message = new_sanitized_message(Message::new(&[transfer_ix], Some(&sender.pubkey())));
 
-        let fee = calculate_fee(&message, 5000, 0, fee_features_with_vote_validation(false));
+        let fee = calculate_fee(
+            &message,
+            5000,
+            0,
+            0,
+            fee_features_with_vote_validation(false),
+        );
         assert_eq!(
             fee, 0,
             "legacy behavior exempts tx with vote program in accounts"
@@ -644,7 +694,13 @@ mod tests {
 
         let message = new_sanitized_message(Message::new(&[transfer_ix], Some(&sender.pubkey())));
 
-        let fee = calculate_fee(&message, 5000, 0, fee_features_with_vote_validation(true));
+        let fee = calculate_fee(
+            &message,
+            5000,
+            0,
+            0,
+            fee_features_with_vote_validation(true),
+        );
         assert_ne!(
             fee, 0,
             "instruction validation should require actual vote instruction"
@@ -666,7 +722,13 @@ mod tests {
             Some(&sender.pubkey()),
         ));
 
-        let fee = calculate_fee(&message, 5000, 0, fee_features_with_vote_validation(true));
+        let fee = calculate_fee(
+            &message,
+            5000,
+            0,
+            0,
+            fee_features_with_vote_validation(true),
+        );
         assert_ne!(fee, 0);
     }
 
@@ -693,7 +755,13 @@ mod tests {
         ));
 
         // With feature ON: multi-instruction tx is not a simple vote
-        let fee = calculate_fee(&message, 5000, 0, fee_features_with_vote_validation(true));
+        let fee = calculate_fee(
+            &message,
+            5000,
+            0,
+            0,
+            fee_features_with_vote_validation(true),
+        );
         assert_ne!(fee, 0, "vote + transfer should not be fee-exempt");
     }
 
@@ -781,11 +849,11 @@ mod tests {
         let message = new_sanitized_message(Message::new(&[], Some(&payer.pubkey())));
 
         // Without the floor gate the transaction is free.
-        let fee = calculate_fee(&message, 5000, 0, fee_features(true, false, false));
+        let fee = calculate_fee(&message, 5000, 0, 0, fee_features(true, false, false));
         assert_eq!(fee, 0, "zero-instruction tx is free without the floor gate");
 
         // With the floor gate it is charged the minimum base fee.
-        let fee = calculate_fee(&message, 5000, 0, fee_features(true, true, false));
+        let fee = calculate_fee(&message, 5000, 0, 0, fee_features(true, true, false));
         assert_eq!(
             fee, MINIMUM_BASE_FEE,
             "zero-instruction tx must pay the minimum base fee under the floor gate"
@@ -807,8 +875,8 @@ mod tests {
             Some(&sender.pubkey()),
         ));
 
-        let without_floor = calculate_fee(&message, 5000, 0, fee_features(true, false, false));
-        let with_floor = calculate_fee(&message, 5000, 0, fee_features(true, true, false));
+        let without_floor = calculate_fee(&message, 5000, 0, 0, fee_features(true, false, false));
+        let with_floor = calculate_fee(&message, 5000, 0, 0, fee_features(true, true, false));
         assert_eq!(without_floor, 1500);
         assert_eq!(with_floor, 1500, "floor must not change a normal transfer");
     }
@@ -826,12 +894,12 @@ mod tests {
         let message = new_sanitized_message(Message::new(&[ix], Some(&payer.pubkey())));
 
         assert_eq!(
-            calculate_fee(&message, 5000, 0, fee_features(true, false, false)),
+            calculate_fee(&message, 5000, 0, 0, fee_features(true, false, false)),
             0,
             "precompile-only tx is free without the floor gate"
         );
         assert_eq!(
-            calculate_fee(&message, 5000, 0, fee_features(true, true, false)),
+            calculate_fee(&message, 5000, 0, 0, fee_features(true, true, false)),
             MINIMUM_BASE_FEE,
             "precompile-only tx must pay the minimum base fee under the floor gate"
         );
@@ -855,14 +923,14 @@ mod tests {
 
         // Opcode gate off: a single vote-program instruction is fee-exempt.
         assert_eq!(
-            calculate_fee(&message, 5000, 0, fee_features(true, true, false)),
+            calculate_fee(&message, 5000, 0, 0, fee_features(true, true, false)),
             0,
             "withdraw is fee-exempt without the opcode gate"
         );
 
         // Opcode gate ON: withdraw must pay the vote-program builtin fee (2100 CU × 10).
         assert_eq!(
-            calculate_fee(&message, 5000, 0, fee_features(true, true, true)),
+            calculate_fee(&message, 5000, 0, 0, fee_features(true, true, true)),
             21_000,
             "withdraw must pay a fee once the opcode gate is active"
         );
@@ -884,12 +952,12 @@ mod tests {
         let message = new_sanitized_message(Message::new(&[ix], Some(&current_authority.pubkey())));
 
         assert_eq!(
-            calculate_fee(&message, 5000, 0, fee_features(true, true, false)),
+            calculate_fee(&message, 5000, 0, 0, fee_features(true, true, false)),
             0,
             "authorize is fee-exempt without the opcode gate"
         );
         assert_ne!(
-            calculate_fee(&message, 5000, 0, fee_features(true, true, true)),
+            calculate_fee(&message, 5000, 0, 0, fee_features(true, true, true)),
             0,
             "authorize must pay a fee once the opcode gate is active"
         );
@@ -906,7 +974,7 @@ mod tests {
         let message = new_sanitized_message(Message::new(&[ix], Some(&authorized_voter.pubkey())));
 
         assert_eq!(
-            calculate_fee(&message, 5000, 0, fee_features(true, true, true)),
+            calculate_fee(&message, 5000, 0, 0, fee_features(true, true, true)),
             0,
             "a real vote submission must remain fee-exempt with all gates active"
         );
@@ -934,14 +1002,14 @@ mod tests {
             new_sanitized_message(Message::new(&[ix], Some(&withdraw_authority.pubkey())));
 
         assert_eq!(
-            calculate_fee(&message, 5000, 0, fee_features(true, true, true)),
+            calculate_fee(&message, 5000, 0, 0, fee_features(true, true, true)),
             21_000,
             "vote program must be priced as a builtin"
         );
         // The pin must hold even when every gate is active (all-enabled
         // feature sets are common in tests and must not reprice votes).
         assert_eq!(
-            calculate_fee(&message, 5000, 0, (&FeatureSet::all_enabled()).into()),
+            calculate_fee(&message, 5000, 0, 0, (&FeatureSet::all_enabled()).into()),
             21_000,
             "vote fee pin must be independent of the feature set"
         );
@@ -961,7 +1029,7 @@ mod tests {
         let message = new_sanitized_message(Message::new(&[ix], Some(&authorized_voter.pubkey())));
 
         assert_eq!(
-            calculate_fee(&message, 5000, 0, fee_features(true, true, true)),
+            calculate_fee(&message, 5000, 0, 0, fee_features(true, true, true)),
             0,
             "TowerSync must remain fee-exempt with the opcode gate active"
         );
@@ -1007,7 +1075,7 @@ mod tests {
         fee_features: FeeFeatures,
     ) -> (u64, u64) {
         let message = new_sanitized_message(Message::new(instructions, Some(payer)));
-        let fee = calculate_fee(&message, 5000, 0, fee_features);
+        let fee = calculate_fee(&message, 5000, 0, 0, fee_features);
         let granted = process_compute_budget_instructions(
             SVMStaticMessage::program_instructions_iter(&message),
             &runtime_feature_set(&fee_features),
@@ -1184,5 +1252,69 @@ mod tests {
         // keeps its pinned builtin price.
         let (fee, _) = fee_and_granted(&[withdraw], &withdraw_authority.pubkey(), evicted);
         assert_eq!(fee, 21_000);
+    }
+
+    fn v1_message(
+        payer: &Pubkey,
+        instructions: &[Instruction],
+        config: v1::TransactionConfig,
+    ) -> SanitizedMessage {
+        let message =
+            v1::Message::try_compile_with_config(payer, instructions, Hash::default(), config)
+                .unwrap();
+        SanitizedMessage::try_new(
+            SanitizedVersionedMessage::try_from(VersionedMessage::V1(message)).unwrap(),
+            SimpleAddressLoader::Disabled,
+            &ReservedAccountKeys::empty_key_set(),
+        )
+        .unwrap()
+    }
+
+    /// The v1 limit is in the message header. `SetComputeUnitLimit` does not
+    /// change what a v1 transaction is granted, so it must not change its fee.
+    #[test_case(50_000, None; "small header limit")]
+    #[test_case(1_400_000, None; "max header limit")]
+    #[test_case(1_400_000, Some(1); "ignored limit instruction")]
+    #[test_case(0, None; "no header limit")]
+    fn test_v1_fee_follows_the_header_limit(limit: u32, ignored_limit: Option<u32>) {
+        let payer = Pubkey::new_unique();
+        let mut instructions = vec![Instruction::new_with_bytes(
+            Pubkey::new_unique(),
+            &[],
+            vec![],
+        )];
+        if let Some(units) = ignored_limit {
+            instructions.push(ComputeBudgetInstruction::set_compute_unit_limit(units));
+        }
+        let message = v1_message(
+            &payer,
+            &instructions,
+            v1::TransactionConfig::empty().with_compute_unit_limit(limit),
+        );
+        let builtin_cost = if ignored_limit.is_some() { 150 } else { 0 };
+        let expected = u64::from(limit)
+            .saturating_add(builtin_cost)
+            .saturating_mul(BASE_FEE_MULTIPLIER)
+            .max(MINIMUM_BASE_FEE);
+        let features = FeeFeatures::from(&FeatureSet::all_enabled());
+        assert_eq!(calculate_fee(&message, 5_000, 0, limit, features), expected);
+    }
+
+    #[test]
+    fn test_v1_vote_is_not_fee_exempt() {
+        let keypair = Keypair::new();
+        let vote = vote_instruction::vote(
+            &Pubkey::new_unique(),
+            &keypair.pubkey(),
+            Vote::new(vec![1], Hash::default()),
+        );
+        let features = FeeFeatures::from(&FeatureSet::all_enabled());
+        let legacy = new_sanitized_message(Message::new(
+            std::slice::from_ref(&vote),
+            Some(&keypair.pubkey()),
+        ));
+        assert!(is_vote_fee_exempt(&legacy, features));
+        let v1 = v1_message(&keypair.pubkey(), &[vote], v1::TransactionConfig::empty());
+        assert!(!is_vote_fee_exempt(&v1, features));
     }
 }
