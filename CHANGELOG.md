@@ -7,6 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 and follows a [Backwards Compatibility Policy](https://docs.anza.xyz/backwards-compatibility)
 
+## 4.2.4
+### Validator
+#### Changes
+* The fee of a v1 transaction (SIMD-0385) follows the compute unit limit in its message header. No
+  effect until `enable_tx_v1` is active.
+
 ## 4.2.3
 ### RPC
 #### Breaking
