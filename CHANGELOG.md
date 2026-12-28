@@ -7,6 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 and follows a [Backwards Compatibility Policy](https://docs.anza.xyz/backwards-compatibility)
 
+## 4.2.5
+### Validator
+#### Changes
+* Updated `anza-quinn` and `anza-quinn-proto` to 4.5.1-1.
+
 ## 4.2.4
 ### Validator
 #### Changes
