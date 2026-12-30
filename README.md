@@ -1,23 +1,22 @@
-<p align="center">
-  <a href="https://anza.xyz">
-    <img alt="Anza" src="https://i.postimg.cc/VkKTnMM9/agave-logo-talc-1.png" width="250" />
-  </a>
-</p>
+# Tachyon
 
-[![Agave validator](https://img.shields.io/crates/v/agave-validator.svg)](https://crates.io/crates/agave-validator)
-[![Agave documentation](https://docs.rs/agave-validator/badge.svg)](https://docs.rs/agave-validator)
-[![Build status](https://badge.buildkite.com/b2b925facfdbb575573084bb4b7e1f1ce7f395239672941bf7.svg?branch=master)](https://buildkite.com/anza/agave-secondary)
-[![Release status](https://github.com/anza-xyz/agave/actions/workflows/release.yml/badge.svg)](https://github.com/anza-xyz/agave/actions/workflows/release.yml)
-[![codecov](https://codecov.io/gh/anza-xyz/agave/branch/master/graph/badge.svg)](https://codecov.io/gh/anza-xyz/agave)
+Tachyon is the validator client for the [X1](https://x1.xyz) blockchain. It is based on [Agave](https://github.com/anza-xyz/agave).
+
+[![Release](https://img.shields.io/github/v/release/x1-labs/tachyon)](https://github.com/x1-labs/tachyon/releases/latest)
+
+* [Documentation](https://docs.x1.xyz)
+* [Which version to run](https://docs.x1.xyz/validating/network-upgrades)
+* [Releases](https://github.com/x1-labs/tachyon/releases)
+* [Report a security problem](SECURITY.md)
 
 # Building
 
 ## **1. Install rustc, cargo and rustfmt.**
 
 ```bash
-$ curl https://sh.rustup.rs -sSf | sh
-$ source $HOME/.cargo/env
-$ rustup component add rustfmt
+curl https://sh.rustup.rs -sSf | sh
+source $HOME/.cargo/env
+rustup component add rustfmt
 ```
 
 The `rust-toolchain.toml` file pins a specific rust version and ensures that
@@ -28,61 +27,66 @@ On Linux systems you may need to install libssl-dev, pkg-config, zlib1g-dev, pro
 
 On Ubuntu:
 ```bash
-$ sudo apt-get update
-$ sudo apt-get install libssl-dev libudev-dev pkg-config zlib1g-dev llvm clang cmake make libprotobuf-dev protobuf-compiler libclang-dev
+sudo apt-get update
+sudo apt-get install libssl-dev libudev-dev pkg-config zlib1g-dev llvm clang cmake make libprotobuf-dev protobuf-compiler libclang-dev
 ```
 
 On Fedora:
 ```bash
-$ sudo dnf install openssl-devel systemd-devel pkg-config zlib-devel llvm clang cmake make protobuf-devel protobuf-compiler perl-core libclang-dev
+sudo dnf install openssl-devel systemd-devel pkg-config zlib-devel llvm clang cmake make protobuf-devel protobuf-compiler perl-core clang-devel
 ```
 
 ## **2. Download the source code.**
 
 ```bash
-$ git clone https://github.com/anza-xyz/agave.git
-$ cd agave
+git clone https://github.com/x1-labs/tachyon.git
+cd tachyon
+```
+
+To run a validator, check out [the version for your network](https://docs.x1.xyz/validating/network-upgrades):
+
+```bash
+git checkout <version>
 ```
 
 ## **3. Build.**
 
-```bash
-$ ./cargo build
-```
-
-> [!NOTE]
-> Note that this builds a debug version that is **not suitable for running a testnet or mainnet validator**. Please read [the install guide](https://docs.anza.xyz/cli/install#build-from-source) for instructions to build a release version for test and production uses.
-
-## **4. Grant capabilities for XDP (Linux-only).**
-
-XDP transmit is enabled on Linux by default and requires extra capabilities. After building, grant them to the validator binary:
+To run a validator, build with the release profile:
 
 ```bash
-$ sudo setcap 'cap_net_admin,cap_net_raw+eip' <path-to-agave-validator-binary>
+cargo build --release
+./target/release/tachyon-validator --version
 ```
 
-For XDP zero-copy mode (`--xdp-zero-copy`), additional capabilities are needed:
+For development, `./cargo build` makes a debug build. It is **not suitable for running a testnet or mainnet validator**.
+
+## **4. Allow XDP (Linux, v4.2 and newer).**
+
+Tachyon sends shreds with XDP by default, and exits at startup if it isn't allowed to. Run this after every build:
 
 ```bash
-$ sudo setcap 'cap_net_admin,cap_net_raw,cap_bpf,cap_perfmon+eip' <path-to-agave-validator-binary>
+sudo setcap 'cap_net_admin,cap_net_raw+eip' target/release/tachyon-validator
 ```
+
+For XDP zero-copy mode (`--xdp-zero-copy`), it needs two more:
+
+```bash
+sudo setcap 'cap_net_admin,cap_net_raw,cap_bpf,cap_perfmon+eip' target/release/tachyon-validator
+```
+
+XDP also needs a higher locked memory limit. For that, for systemd, and for running without XDP, see [Tachyon v4.2](https://docs.x1.xyz/validating/network-upgrades/tachyon-v4.2).
 
 # Testing
 
 **Run the test suite:**
 
 ```bash
-$ ./cargo nextest run --profile ci  --cargo-profile ci --config-file .config/nextest.toml
+./cargo nextest run --profile ci --cargo-profile ci --config-file .config/nextest.toml
 ```
 
-### Starting a local testnet
+### Accessing the remote testnet cluster
 
-Start your own testnet locally, instructions are in the [online docs](https://docs.anza.xyz/clusters/benchmark).
-
-### Accessing the remote development cluster
-
-* `devnet` - stable public cluster for development accessible via
-devnet.solana.com. Runs 24/7. Learn more about the [public clusters](https://docs.anza.xyz/clusters)
+* `testnet` - stable public cluster for development accessible via https://rpc.testnet.x1.xyz
 
 # Benchmarking
 
@@ -90,26 +94,26 @@ First, install the nightly build of rustc. `cargo bench` requires the use of the
 unstable features only available in the nightly build.
 
 ```bash
-$ rustup install nightly
+rustup install nightly
 ```
 
 Run the benchmarks:
 
 ```bash
-$ cargo +nightly bench
+cargo +nightly bench
 ```
 
-# Release Process
+# Releases
 
-The release process for this project is described [here](RELEASE.md).
+Releases and their notes are on the [releases page](https://github.com/x1-labs/tachyon/releases).
 
 # Code coverage
 
 To generate code coverage statistics:
 
 ```bash
-$ scripts/coverage.sh
-$ open target/cov/lcov-local/index.html
+scripts/coverage.sh
+open target/cov/lcov-local/index.html
 ```
 
 Why coverage? While most see coverage as a code quality metric, we see it primarily as a developer
