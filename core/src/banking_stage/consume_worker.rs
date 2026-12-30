@@ -1132,6 +1132,7 @@ pub(crate) mod external {
             solana_keypair::Keypair,
             solana_leader_schedule::SlotLeader,
             solana_ledger::genesis_utils::GenesisConfigInfo,
+            solana_message::Instruction,
             solana_poh::{
                 record_channels::{RecordReceiver, record_channels},
                 transaction_recorder::TransactionRecorder,
@@ -1142,11 +1143,12 @@ pub(crate) mod external {
             solana_sdk_ids::system_program,
             solana_signer::Signer,
             solana_system_transaction::transfer,
-            solana_transaction::TransactionError,
+            solana_transaction::{Transaction, TransactionError},
             std::{
                 collections::HashSet,
                 sync::{RwLock, atomic::AtomicBool},
             },
+            test_case::test_case,
         };
 
         struct SharedBatch {
@@ -1927,6 +1929,102 @@ pub(crate) mod external {
                 responses[1].not_included_reason,
                 not_included_reasons::SANITIZE_FAILURE
             );
+
+            test_frame.free_batch(batch);
+        }
+
+        #[test_case(solana_sdk_ids::secp256k1_program::ID, 1 + 11; "secp256k1")]
+        #[test_case(solana_sdk_ids::ed25519_program::ID, 2 + 14; "ed25519")]
+        #[test_case(solana_sdk_ids::secp256r1_program::ID, 2 + 14; "secp256r1")]
+        fn test_translate_transaction_short_precompile_data(
+            program_id: Pubkey,
+            required_len: usize,
+        ) {
+            let bank = Bank::default_for_tests();
+            let payer = Keypair::new();
+            let translate = |data_len: usize| {
+                let mut data = vec![0; data_len];
+                data[0] = 1;
+                let transaction = Transaction::new_signed_with_payer(
+                    &[Instruction {
+                        program_id,
+                        accounts: vec![],
+                        data,
+                    }],
+                    Some(&payer.pubkey()),
+                    &[&payer],
+                    solana_hash::Hash::default(),
+                );
+                let mut bytes = wincode::serialize(&transaction).unwrap();
+                // SAFETY: `bytes` is valid for its whole length and outlives the pointer.
+                let transaction_ptr = unsafe {
+                    TransactionPtr::from_raw_parts(
+                        NonNull::new(bytes.as_mut_ptr()).unwrap(),
+                        bytes.len(),
+                    )
+                };
+                ExternalWorker::translate_transaction(
+                    transaction_ptr,
+                    &bank,
+                    bank.get_transaction_account_lock_limit(),
+                    &sanitize_config(true),
+                    false,
+                )
+                .map(|_| ())
+            };
+
+            assert!(translate(required_len).is_ok());
+            assert!(matches!(
+                translate(required_len - 1),
+                Err(PacketHandlingError::Sanitization)
+            ));
+        }
+
+        #[test_case(solana_sdk_ids::secp256k1_program::ID; "secp256k1")]
+        #[test_case(solana_sdk_ids::ed25519_program::ID; "ed25519")]
+        #[test_case(solana_sdk_ids::secp256r1_program::ID; "secp256r1")]
+        fn test_run_execute_short_precompile_data(program_id: Pubkey) {
+            let mut test_frame = setup_external_test_frame();
+            test_frame.enable_execution();
+
+            let transaction = Transaction::new_signed_with_payer(
+                &[Instruction {
+                    program_id,
+                    accounts: vec![],
+                    data: vec![255],
+                }],
+                Some(&test_frame.mint_keypair.pubkey()),
+                &[&test_frame.mint_keypair],
+                test_frame.bank.confirmed_last_blockhash(),
+            );
+            let recipient = Pubkey::new_unique();
+            let batch = test_frame.allocate_batch(&[
+                wincode::serialize(&transaction).unwrap(),
+                wincode::serialize(&transfer(
+                    &test_frame.mint_keypair,
+                    &recipient,
+                    1,
+                    test_frame.bank.confirmed_last_blockhash(),
+                ))
+                .unwrap(),
+            ]);
+            test_frame.send_message(PackToWorkerMessage {
+                flags: pack_message_flags::EXECUTE,
+                max_working_slot: test_frame.bank.slot(),
+                batch: batch.region,
+            });
+            test_frame.iterate().unwrap();
+            let response = test_frame.recv_response();
+            assert_eq!(response.processed_code, processed_codes::PROCESSED);
+            let responses = test_frame.execution_responses(&response.responses);
+            assert_eq!(responses.len(), 2);
+            assert_eq!(
+                responses[0].not_included_reason,
+                not_included_reasons::SANITIZE_FAILURE
+            );
+            // The rest of the batch is still included.
+            assert_eq!(responses[1].not_included_reason, not_included_reasons::NONE);
+            assert_eq!(test_frame.bank.get_balance(&recipient), 1);
 
             test_frame.free_batch(batch);
         }

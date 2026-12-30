@@ -652,7 +652,9 @@ mod tests {
         solana_signer::Signer,
         solana_system_interface::instruction as system_instruction,
         solana_system_transaction::transfer,
-        solana_transaction::{TransactionVerificationMode, versioned::VersionedTransaction},
+        solana_transaction::{
+            Transaction, TransactionVerificationMode, versioned::VersionedTransaction,
+        },
         std::sync::{Arc, RwLock},
         test_case::test_case,
     };
@@ -763,6 +765,144 @@ mod tests {
                 ),
                 Err(PacketHandlingError::Sanitization)
             ));
+        }
+    }
+
+    fn try_handle_instruction(
+        bank: &Bank,
+        payer: &Keypair,
+        instruction: Instruction,
+    ) -> Result<TransactionViewState, PacketHandlingError> {
+        let transaction = VersionedTransaction::from(Transaction::new_signed_with_payer(
+            &[instruction],
+            Some(&payer.pubkey()),
+            &[payer],
+            bank.last_blockhash(),
+        ));
+        TransactionViewReceiveAndBuffer::try_handle_packet(
+            Arc::new(wincode::serialize(&transaction).unwrap()),
+            bank,
+            bank,
+            bank.get_transaction_account_lock_limit(),
+            &sanitize_config(true),
+            implicit_read_locks_enabled(bank),
+            &HashSet::new(),
+        )
+    }
+
+    #[test]
+    fn test_try_handle_packet_accepts_valid_precompile_instructions() {
+        let message = b"sample";
+
+        let secp256k1_instruction = {
+            // Private key 1 and its well-known Ethereum address.
+            let mut private_key = [0; secp256k1::SECP256K1_PRIVATE_KEY_SIZE];
+            private_key[secp256k1::SECP256K1_PRIVATE_KEY_SIZE - 1] = 1;
+            let eth_address = [
+                0x7e, 0x5f, 0x45, 0x52, 0x09, 0x1a, 0x69, 0x12, 0x5d, 0x5d, 0xfc, 0xb7, 0xb8, 0xc2,
+                0x65, 0x90, 0x29, 0x39, 0x5b, 0xdf,
+            ];
+            let (signature, recovery_id) = secp256k1::sign_message(&private_key, message).unwrap();
+            secp256k1::new_secp256k1_instruction_with_signature(
+                message,
+                &signature,
+                recovery_id,
+                &eth_address,
+            )
+        };
+
+        let ed25519_instruction = {
+            let signer = Keypair::new();
+            ed25519::new_ed25519_instruction_with_signature(
+                message,
+                signer.sign_message(message).as_array(),
+                signer.pubkey().as_array(),
+            )
+        };
+
+        // RFC 6979 appendix A.2.5, P-256 with SHA-256 and message "sample", with `s` replaced by
+        // `order - s` because the precompile only accepts the low half.
+        let secp256r1_public_key = [
+            0x03, 0x60, 0xfe, 0xd4, 0xba, 0x25, 0x5a, 0x9d, 0x31, 0xc9, 0x61, 0xeb, 0x74, 0xc6,
+            0x35, 0x6d, 0x68, 0xc0, 0x49, 0xb8, 0x92, 0x3b, 0x61, 0xfa, 0x6c, 0xe6, 0x69, 0x62,
+            0x2e, 0x60, 0xf2, 0x9f, 0xb6,
+        ];
+        let secp256r1_signature = [
+            0xef, 0xd4, 0x8b, 0x2a, 0xac, 0xb6, 0xa8, 0xfd, 0x11, 0x40, 0xdd, 0x9c, 0xd4, 0x5e,
+            0x81, 0xd6, 0x9d, 0x2c, 0x87, 0x7b, 0x56, 0xaa, 0xf9, 0x91, 0xc3, 0x4d, 0x0e, 0xa8,
+            0x4e, 0xaf, 0x37, 0x16, 0x08, 0x34, 0xe3, 0x6a, 0xd2, 0x9a, 0x83, 0xbf, 0x2b, 0xc9,
+            0x38, 0x5e, 0x49, 0x1d, 0x60, 0x99, 0xc8, 0xfd, 0xf9, 0xd1, 0xed, 0x67, 0xaa, 0x7e,
+            0xa5, 0xf5, 0x1f, 0x93, 0x78, 0x28, 0x57, 0xa9,
+        ];
+        let secp256r1_instruction = secp256r1::new_secp256r1_instruction_with_signature(
+            message,
+            &secp256r1_signature,
+            &secp256r1_public_key,
+        );
+
+        let (bank_forks, mint_keypair) = test_bank_forks();
+        let bank = bank_forks.read().unwrap().root_bank();
+        for (program_id, instruction) in [
+            (secp256k1_program::ID, secp256k1_instruction),
+            (ed25519_program::ID, ed25519_instruction),
+            (secp256r1_program::ID, secp256r1_instruction),
+        ] {
+            assert_eq!(instruction.program_id, program_id);
+            assert!(
+                try_handle_instruction(&bank, &mint_keypair, instruction.clone()).is_ok(),
+                "{program_id} instruction should be accepted"
+            );
+
+            // The instruction is valid: its signature also verifies when executed.
+            let transaction = Transaction::new_signed_with_payer(
+                &[instruction],
+                Some(&mint_keypair.pubkey()),
+                &[&mint_keypair],
+                bank.last_blockhash(),
+            );
+            assert_eq!(bank.process_transaction(&transaction), Ok(()));
+        }
+    }
+
+    #[test_case(secp256k1_program::ID, 1, 11; "secp256k1")]
+    #[test_case(ed25519_program::ID, 2, 14; "ed25519")]
+    #[test_case(secp256r1_program::ID, 2, 14; "secp256r1")]
+    fn test_try_handle_packet_precompile_data_length(
+        program_id: Pubkey,
+        header_len: usize,
+        offsets_len: usize,
+    ) {
+        let (bank_forks, mint_keypair) = test_bank_forks();
+        let bank = bank_forks.read().unwrap().root_bank();
+
+        for num_signatures in [0u8, 1, 2, 8] {
+            let required_len = header_len + usize::from(num_signatures) * offsets_len;
+            let mut data = vec![0; required_len];
+            data[0] = num_signatures;
+
+            let instruction = Instruction {
+                program_id,
+                accounts: vec![],
+                data: data.clone(),
+            };
+            assert!(
+                try_handle_instruction(&bank, &mint_keypair, instruction).is_ok(),
+                "{num_signatures} signatures in {required_len} bytes should be accepted"
+            );
+
+            data.pop();
+            let instruction = Instruction {
+                program_id,
+                accounts: vec![],
+                data,
+            };
+            assert!(
+                matches!(
+                    try_handle_instruction(&bank, &mint_keypair, instruction),
+                    Err(PacketHandlingError::Sanitization)
+                ),
+                "{num_signatures} signatures in less than {required_len} bytes should be rejected"
+            );
         }
     }
 

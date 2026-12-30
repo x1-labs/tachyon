@@ -216,6 +216,7 @@ solana-poh = { path = "../poh", features = ["agave-unstable-api", "dev-context-o
 solana-program-binaries = { path = "../program-binaries", features = ["agave-unstable-api"] }
 solana-rent = { workspace = true }
 solana-rpc = { path = "../rpc", features = ["agave-unstable-api", "dev-context-only-utils"] }
+solana-secp256k1-program = { workspace = true, features = ["bincode"] }
 solana-signer-store = { workspace = true }
 solana-system-program = { path = "../programs/system", features = ["agave-unstable-api"] }
 solana-unified-scheduler-pool = { path = "../unified-scheduler-pool", features = ["agave-unstable-api", "dev-context-only-utils"] }
