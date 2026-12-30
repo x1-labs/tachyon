@@ -7,6 +7,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 and follows a [Backwards Compatibility Policy](https://docs.anza.xyz/backwards-compatibility)
 
+## 4.2.6
+### RPC
+#### Changes
+* A snapshot download that passes its transfer deadline now closes the snapshot file even when the
+  client has stopped reading.
+### Validator
+#### Changes
+* Block production drops transactions with a secp256k1, ed25519 or secp256r1 precompile instruction
+  whose data is too short for the number of signatures it declares. These transactions could not
+  succeed.
+* `tpu-client-next` connections no longer accept streams opened by the server.
+
 ## 4.2.5
 ### Validator
 #### Changes
