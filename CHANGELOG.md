@@ -7,6 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 and follows a [Backwards Compatibility Policy](https://docs.anza.xyz/backwards-compatibility)
 
+## 4.2.7
+### Validator
+#### Changes
+* XDP in copy mode now works with network cards that report a ring size that is not a power of two,
+  such as 511 on Broadcom (`bnxt_en`) cards. The validator crashed at startup on these cards.
+
 ## 4.2.6
 ### RPC
 #### Changes
