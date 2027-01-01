@@ -5,7 +5,8 @@
 3. [Security Bug Bounties](#bounty)
 
 <a id="reporting"></a>
-## Reporting security problems in the X1 Tachyon Validator
+<a id="reporting-security-problems-in-the-x1-tachyon-validator"></a>
+## Reporting security problems in X1 Labs software
 
 **DO NOT CREATE A GITHUB ISSUE** to report a security problem.
 
@@ -14,12 +15,15 @@ Provide a helpful title, detailed description of the vulnerability and an exploi
 proof-of-concept. Speculative submissions without proof-of-concept will be closed
 with no further consideration.
 
+This form takes reports for all X1 Labs software, not only Tachyon. Start the
+title with the product name, for example `[Warp Bridge]`.
+
 Create one GHSA per finding. GHSAs reporting multiple findings will be closed as
 invalid. Such reports will not be eligible for bug bounties and will not hold a
 position in duplicate report standings.
 
-For vulnerabilities regarding SPL programs, please refer to the repositories
-and their associated security policy within the [solana-program organization](https://github.com/solana-program).
+For vulnerabilities regarding SPL programs that X1 Labs does not build, please
+refer to the repositories and their associated security policy within the [solana-program organization](https://github.com/solana-program).
 
 If you haven't done so already, please **enable two-factor auth** in your GitHub account.
 
@@ -39,7 +43,8 @@ the team directly, referencing the fact that you submitted a security problem.
 ## Incident Response Process
 
 In case an incident is discovered or reported, the following process will be
-followed to contain, respond and remediate:
+followed to contain, respond and remediate. For products other than Tachyon, the
+fix and any follow-up issue are made in that product's own repository.
 
 ### 1. Accept the new report
 In response a newly reported security problem, a member of the
@@ -94,6 +99,19 @@ At its sole discretion, X1 Labs may offer a bounty for
 for more details. The submitter is not required to provide a
 mitigation to qualify.
 
+#### Scope:
+All software that X1 Labs builds is covered. The main products are:
+
+* Tachyon
+* Warp Bridge: its programs, guardians and API
+* XDEX: its on-chain programs
+* X1 Wallet
+* The on-chain programs for delegation, the X1 name service and the stake pool
+
+The reward categories and amounts below apply to the main products. For every
+other X1 Labs project, including websites and apps, X1 Labs decides the reward
+for each report by its impact until amounts are published.
+
 #### IMPORTANT | PLEASE NOTE
 - _Bug Bounty rewards are denominated in XNT tokens, rather than USD value._
 - _Categories have a discretionary range to distinguish the varying severity_
@@ -108,6 +126,8 @@ _Max: 25,000 XNT tokens. Min: 6,250 XNT tokens_
 * Theft of funds without users signature from any account
 * Theft of funds without users interaction in system, stake, vote programs
 * Theft of funds that requires users signature - creating a vote program that drains the delegated stakes.
+* Minting or releasing bridged tokens without a valid transfer
+* Getting a user's wallet keys or seed phrase through a flaw in X1 Wallet
 
 #### Consensus/Safety Violations:
 _Max: 12,500 XNT tokens. Min: 3,125 XNT tokens_
@@ -130,7 +150,7 @@ _Max: 1,250 XNT tokens. Min: 315 XNT tokens_
 #### Supply Chain Attacks:
 _Max: 1,250 XNT tokens. Min: 315 XNT tokens_
 
-* Non-social attacks against source code change management, automated testing, release build, release publication and release hosting infrastructure of the monorepo.
+* Non-social attacks against source code change management, automated testing, release build, release publication and release hosting infrastructure of the main products.
 
 #### RPC DoS/Crashes:
 _Max: 65 XNT tokens. Min: 20 XNT tokens_
@@ -149,31 +169,31 @@ disqualify the report.
 The following components and subjects are out of scope for the bounty program.
 Findings in these areas are urged to be reported as normal public issues against
 the repo.
-* Metrics: `/metrics` in the monorepo as well as any hosted metrics endpoints
+* Tachyon metrics: `/metrics` in the Tachyon repo as well as any hosted metrics endpoints
 * Any encrypted credentials, auth tokens, etc. checked into the repo
 * Bugs in dependencies. Please take them upstream!
 * Attacks that require social engineering
 * Any undeveloped automated tooling (ai, scanners, etc) results. (OK with developed PoC)
-* Any asset whose source code does not exist in this repository. Including, but
-not limited to;
-  * Any and all web properties
-  * [SPL member projects](https://github.com/solana-program) (See repo security tab)
-  * SDK crates, whether patched from [x1-labs/x1-sdk](https://github.com/x1-labs/x1-sdk)
-    or consumed upstream from [anza-xyz/solana-sdk](https://github.com/anza-xyz/solana-sdk)
-    (See the respective security tab)
-* Findings that require a Geyser plugin or `scheduler-bindings` external
+* Software that X1 Labs does not build. Please report these issues to the project
+that builds it. Including, but not limited to;
+  * [SPL projects of the solana-program organization](https://github.com/solana-program)
+    (See repo security tab). X1 Labs' own stake pool is in scope
+  * Upstream SDK crates from [anza-xyz/solana-sdk](https://github.com/anza-xyz/solana-sdk)
+    (See repo security tab). X1 Labs' own changes in
+    [x1-labs/x1-sdk](https://github.com/x1-labs/x1-sdk) are in scope
+* Findings that require a Tachyon Geyser plugin or `scheduler-bindings` external
 process to violate interface requirements. These integrations are operator-trusted
 components, and validator crashes or other instability caused by non-conforming
 implementations are out of scope.
 * Issues that have been previously disclosed in a public venue
-* Issues that affect node stability during the bootstrap phase and can be trivially
+* Issues that affect Tachyon node stability during the bootstrap phase and can be trivially
 mitigated by configuration adjustments. The bootstrap phase is defined as the time
 between process creation and completion of replay for the first block after the
 snapshot slot or genesis.
-* Issues involving maliciously crafted snapshots. Snapshots have historically been
+* Issues involving maliciously crafted Tachyon snapshots. Snapshots have historically been
 considered trust on first use and have many shortcomings with respect to consistency
 and verifiability as a result.
-* The in-built RPC service is not intended to be directly exposed to untrusted clients.
+* The in-built RPC service of Tachyon is not intended to be directly exposed to untrusted clients.
 Any environments which require features like authentication and rate-limiting _*MUST*_ be
 deployed behind a reverse proxy or similar. For the RPC DoS category, the following
 classes of issue are out of scope
@@ -195,6 +215,8 @@ functionality are disqualified from reports and bounties.
 * Only reports describing a [single finding](#reporting) will be considered eligible
 * The participant submitting the bug report shall follow the process outlined within this document
 * Valid exploits can be eligible even if they are not successfully executed on a public cluster
+* Test on your own setup or on testnet. Never use real users' funds or data, and never disturb live services. Breaking this rule disqualifies the report
+* An issue that X1 Labs already knew about before it was first reported is not eligible
 * Multiple submissions for the same class of exploit are still eligible for compensation, though may be compensated at a lower rate, however these will be assessed on a case-by-case basis
 * Participants must complete KYC and sign the participation agreement before tokens can be distributed. Contact security@x1.xyz for details. Security exploits will still be assessed and open for submission at all times.
 
